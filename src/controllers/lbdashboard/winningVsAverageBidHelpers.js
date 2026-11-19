@@ -1,3 +1,5 @@
+const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
+
 const toNumber = (value) => {
   if (value === null || value === undefined) return null;
   const parsed = parseFloat(value.toString());
@@ -37,7 +39,19 @@ const summarizeWinningVsAverageBids = ({
   limit = 10,
 }) => {
   const listingById = new Map(listings.map((l) => [String(l._id), l]));
-  const villageNameById = new Map(villages.map((v) => [String(v._id), v.name]));
+  // Listings may reference a village by ObjectId or, in existing data, by name
+  const villageByRef = new Map();
+  villages.forEach((v) => {
+    villageByRef.set(String(v._id), v);
+    if (v.name) villageByRef.set(v.name, v);
+  });
+  const resolveVillage = (ref) => {
+    if (!ref) return { villageId: null, villageName: null };
+    const raw = String(ref);
+    const doc = villageByRef.get(raw);
+    if (doc) return { villageId: String(doc._id), villageName: doc.name };
+    return { villageId: raw, villageName: OBJECT_ID_PATTERN.test(raw) ? 'Unknown village' : raw };
+  };
   const listingOptions = new Map();
   const villageOptions = new Map();
   const groups = new Map();
@@ -47,8 +61,7 @@ const summarizeWinningVsAverageBids = ({
     const listing = listingId ? listingById.get(listingId) : null;
     if (!listing) return;
 
-    const villageId = listing.village ? String(listing.village) : null;
-    const villageName = villageId ? villageNameById.get(villageId) || 'Unknown village' : null;
+    const { villageId, villageName } = resolveVillage(listing.village);
     listingOptions.set(listingId, { id: listingId, name: listing.title, villageId });
     if (villageId) villageOptions.set(villageId, { id: villageId, name: villageName });
 
@@ -111,4 +124,4 @@ const summarizeWinningVsAverageBids = ({
   };
 };
 
-module.exports = { summarizeWinningVsAverageBids, toNumber, isInRange };
+module.exports = { summarizeWinningVsAverageBids, toNumber, isInRange, OBJECT_ID_PATTERN };

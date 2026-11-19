@@ -53,4 +53,20 @@ describe('summarizeWinningVsAverageBids', () => {
     const { data } = summarizeWinningVsAverageBids({ deadlines, listings, villages, ids: ['x'] });
     expect(data).toEqual([]);
   });
+  it('resolves villages stored by name on the listing', () => {
+    const { data, filters } = summarizeWinningVsAverageBids({
+      deadlines,
+      listings: [
+        { _id: 'l1', title: 'Cabin A', village: 'Earthbag Village' },
+        { _id: 'l2', title: 'Cabin B', village: 'Tiny House Village' },
+      ],
+      villages: [{ _id: '64b000000000000000000001', name: 'Earthbag Village' }],
+      category: 'village',
+    });
+    expect(data.map((d) => [d.id, d.name])).toEqual([
+      ['64b000000000000000000001', 'Earthbag Village'],
+      ['Tiny House Village', 'Tiny House Village'],
+    ]);
+    expect(filters.villages.map((v) => v.name)).toEqual(['Earthbag Village', 'Tiny House Village']);
+  });
 });

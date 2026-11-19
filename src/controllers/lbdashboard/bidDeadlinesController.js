@@ -1,7 +1,10 @@
 const mongoose = require('mongoose');
 const Listings = require('../../models/lbdashboard/listings');
 const Village = require('../../models/lbdashboard/villages');
-const { summarizeWinningVsAverageBids } = require('./winningVsAverageBidHelpers');
+const {
+  summarizeWinningVsAverageBids,
+  OBJECT_ID_PATTERN,
+} = require('./winningVsAverageBidHelpers');
 
 const bidsDeadlineController = function (BidDeadlines) {
   const parseDate = (dateStr) => {
@@ -107,8 +110,9 @@ const bidsDeadlineController = function (BidDeadlines) {
             .map((id) => id.trim())
             .filter(Boolean)
         : [];
-      if (idList.some((id) => !mongoose.Types.ObjectId.isValid(id))) {
-        return res.status(400).json({ error: 'ids must be valid ObjectIds' });
+      // Village ids can be names for listings that store the village by name
+      if (category === 'property' && idList.some((id) => !OBJECT_ID_PATTERN.test(id))) {
+        return res.status(400).json({ error: 'ids must be valid listing ObjectIds' });
       }
 
       const deadlines = await BidDeadlines.find({ isActive: { $ne: false } })
@@ -127,7 +131,7 @@ const bidsDeadlineController = function (BidDeadlines) {
         .select('title village')
         .lean();
 
-      const villageIds = [
+      const villageRefs = [
         ...new Set(
           listings
             .map((l) => l.village)
@@ -135,9 +139,14 @@ const bidsDeadlineController = function (BidDeadlines) {
             .map(String),
         ),
       ];
-      const villages = await Village.find({ _id: { $in: villageIds } })
-        .select('name')
-        .lean();
+      const villageObjectIds = villageRefs.filter((ref) => OBJECT_ID_PATTERN.test(ref));
+      const villageNames = villageRefs.filter((ref) => !OBJECT_ID_PATTERN.test(ref));
+      const villageConditions = [];
+      if (villageObjectIds.length) villageConditions.push({ _id: { $in: villageObjectIds } });
+      if (villageNames.length) villageConditions.push({ name: { $in: villageNames } });
+      const villages = villageConditions.length
+        ? await Village.find({ $or: villageConditions }).select('name').lean()
+        : [];
 
       const result = summarizeWinningVsAverageBids({
         deadlines,
