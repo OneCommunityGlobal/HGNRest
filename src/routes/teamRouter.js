@@ -11,9 +11,8 @@ const router = function (team) {
     .post(controller.postTeam)
     .put(controller.updateTeamVisibility);
 
-  teamRouter
-  .route("/team/reports")
-  .post(controller.getAllTeamMembers);
+  teamRouter.route('/team/committed-hours').post(controller.getTeamsCommittedHours);
+  teamRouter.route('/team/reports').post(controller.getAllTeamMembers);
 
   teamRouter
     .route('/team/:teamId')
@@ -27,6 +26,8 @@ const router = function (team) {
     .get(controller.getTeamMembership);
 
   teamRouter.route('/teamCode').get(controller.getAllTeamCode);
+
+  teamRouter.route('/team-skills/:skill').get(controller.getTeamMembersSkillsAndContact);
 
   return teamRouter;
 };

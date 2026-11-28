@@ -1,147 +1,237 @@
-/* eslint-disable prefer-template */
-/* eslint-disable one-var */
+/* eslint-disable import/no-unresolved, import/no-extraneous-dependencies, import/no-cycle, import/order, import/no-self-import */
 const moment = require('moment');
 
-const costBreakdownController = (costBreakdown) => {
-  /**
-   * Get actual cost breakdown for a project
-   * @param {Object} req - Express request object
-   * @param {Object} res - Express response object
-   */
-  const getActualCostBreakdown = async (req, res) => {
+const controller = function (CostBreakdown) {
+  // Get cost breakdown for a specific project with optional date filtering
+  const getCostBreakdown = async (req, res) => {
     try {
-      const { id } = req.params;
+      const { projectId } = req.params;
       const { fromDate, toDate } = req.query;
 
-      // Create date filters
-      const dateFilter = {};
-      if (fromDate) dateFilter.$gte = new Date(fromDate);
-      if (toDate) dateFilter.$lte = new Date(toDate);
+      const sanitizedProjectId = Number(projectId);
+      if (Number.isNaN(sanitizedProjectId)) {
+        return res.status(400).json({ message: 'Invalid project ID' });
+      }
 
-      // Query for current period data
-      const filter = { projectId: id };
-      if (fromDate || toDate) filter.date = dateFilter;
-
-      const currentData = await costBreakdown.aggregate([
-        { $match: filter },
-        { $group: {
-            _id: '$category',
-            totalCost: { $sum: '$cost' }
-          }
-        }
-      ]);
-
-      // Create the result structure
-      const result = {
-        current: {
-          plumbing: 0,
-          electrical: 0,
-          structural: 0,
-          mechanical: 0
-        },
-        previousMonthTotal: 0
-      };
-
-      // Populate current data
-      currentData.forEach(item => {
-        const category = item._id.toLowerCase();
-        result.current[category] = item.totalCost;
+      // Find the cost breakdown for the project
+      const costBreakdown = await CostBreakdown.findOne({
+        $or: [{ projectId: String(sanitizedProjectId) }, { projectId: sanitizedProjectId }],
       });
 
-      // Calculate current total
-      const currentTotal = Object.values(result.current).reduce((sum, cost) => sum + cost, 0);
-
-      // Get previous month's data
-      let previousMonthStart, previousMonthEnd;
-
-      if (fromDate && toDate) {
-        const currentPeriodStart = moment(fromDate);
-        const currentPeriodEnd = moment(toDate);
-        const daysDiff = currentPeriodEnd.diff(currentPeriodStart, 'days');
-
-        previousMonthStart = moment(currentPeriodStart).subtract(daysDiff, 'days');
-        previousMonthEnd = moment(currentPeriodStart).subtract(1, 'day');
-      } else {
-        // Default to last month
-        previousMonthStart = moment().subtract(1, 'month').startOf('month');
-        previousMonthEnd = moment().subtract(1, 'month').endOf('month');
+      if (!costBreakdown) {
+        return res.status(404).json({
+          message: 'Cost breakdown not found for this project',
+          projectId: sanitizedProjectId,
+        });
       }
 
-      const previousMonthFilter = {
-        projectId: id,
-        date: {
-          $gte: previousMonthStart.toDate(),
-          $lte: previousMonthEnd.toDate()
-        }
+      let filteredCosts = costBreakdown.costs;
+
+      // Apply date filtering if provided
+      if (fromDate || toDate) {
+        filteredCosts = costBreakdown.costs.filter((cost) => {
+          const costDate = moment(cost.month, 'MMM YYYY');
+
+          if (fromDate && toDate) {
+            const from = moment(fromDate);
+            const to = moment(toDate);
+            return costDate.isBetween(from, to, 'month', '[]');
+          }
+          if (fromDate) {
+            const from = moment(fromDate);
+            return costDate.isSameOrAfter(from, 'month');
+          }
+          if (toDate) {
+            const to = moment(toDate);
+            return costDate.isSameOrBefore(to, 'month');
+          }
+
+          return true;
+        });
+      }
+
+      // Format the response
+      const responseData = {
+        projectId: Number(projectId),
+        actual: filteredCosts.map((cost) => ({
+          month: cost.month,
+          plumbing: cost.plumbing || 0,
+          electrical: cost.electrical || 0,
+          structural: cost.structural || 0,
+          mechanical: cost.mechanical || 0,
+        })),
       };
 
-      const previousMonthData = await costBreakdown.aggregate([
-        { $match: previousMonthFilter },
-        { $group: {
-            _id: null,
-            totalCost: { $sum: '$cost' }
-          }
-        }
-      ]);
-
-      if (previousMonthData.length > 0) {
-        result.previousMonthTotal = previousMonthData[0].totalCost;
-      }
-
-      // Add the current total to the result
-      result.currentTotal = currentTotal;
-
-      // Calculate percentage change
-      if (result.previousMonthTotal > 0) {
-        result.percentageChange = ((currentTotal - result.previousMonthTotal) / result.previousMonthTotal) * 100;
-      } else {
-        result.percentageChange = 100; // If previous is 0, assume 100% increase
-      }
-
-      res.json(result);
+      res.status(200).json(responseData);
     } catch (error) {
-      console.error('Error fetching cost breakdown:', error);
-      res.status(500).json({ error: 'Failed to fetch cost breakdown data' });
+      console.error('Error in getCostBreakdown:', error);
+      res.status(500).json({
+        message: 'Error fetching cost breakdown. Please try again.',
+        error: error.message,
+      });
     }
   };
 
-  /**
-   * Get all expenditure records
-   * @param {Object} req - Express request object
-   * @param {Object} res - Express response object
-   */
-  const getAllExpenditure = async (req, res) => {
+  // Create a new cost breakdown entry for a project
+  const createCostBreakdown = async (req, res) => {
     try {
-      const expenditures = await costBreakdown.find()
-        .select('projectId date category cost')
-        .lean()
-        .exec();
+      const { projectId, costs } = req.body;
 
-      // Transform data 
-      const transformedExpenditures = expenditures.map(expenditure => ({
-        projectId: expenditure.projectId,
-        date: expenditure.date,
-        category: expenditure.category,
-        cost: expenditure.cost,
-      }));
+      // Validate required fields
+      if (!projectId || !costs || !Array.isArray(costs)) {
+        return res.status(400).json({
+          message: 'Project ID and costs array are required',
+        });
+      }
+
+      // Check if cost breakdown already exists for this project
+      const existingBreakdown = await CostBreakdown.findOne({
+        projectId: Number(projectId),
+      });
+
+      if (existingBreakdown) {
+        return res.status(409).json({
+          message: 'Cost breakdown already exists for this project',
+        });
+      }
+
+      // Create new cost breakdown
+      const newCostBreakdown = new CostBreakdown({
+        projectId: Number(projectId),
+        costs,
+      });
+
+      const savedCostBreakdown = await newCostBreakdown.save();
+      res.status(201).json(savedCostBreakdown);
+    } catch (error) {
+      console.error('Error in createCostBreakdown:', error);
+      res.status(400).json({
+        message: error.message,
+      });
+    }
+  };
+
+  // Add a new cost entry to an existing project
+  const addCostEntry = async (req, res) => {
+    try {
+      const { projectId } = req.params;
+      const { month, plumbing, electrical, structural, mechanical } = req.body;
+
+      const costBreakdown = await CostBreakdown.findOne({
+        projectId: Number(projectId),
+      });
+
+      if (!costBreakdown) {
+        return res.status(404).json({
+          message: 'Cost breakdown not found for this project',
+        });
+      }
+
+      // Add new cost entry
+      costBreakdown.costs.push({
+        month,
+        plumbing: plumbing || 0,
+        electrical: electrical || 0,
+        structural: structural || 0,
+        mechanical: mechanical || 0,
+      });
+
+      const updatedCostBreakdown = await costBreakdown.save();
+      res.status(200).json(updatedCostBreakdown);
+    } catch (error) {
+      console.error('Error in addCostEntry:', error);
+      res.status(400).json({
+        message: error.message,
+      });
+    }
+  };
+
+  // Update a specific cost entry
+  const updateCostEntry = async (req, res) => {
+    try {
+      const { projectId, costId } = req.params;
+      const { month, plumbing, electrical, structural, mechanical } = req.body;
+
+      const costBreakdown = await CostBreakdown.findOne({
+        projectId: Number(projectId),
+      });
+
+      if (!costBreakdown) {
+        return res.status(404).json({
+          message: 'Cost breakdown not found for this project',
+        });
+      }
+
+      const costEntry = costBreakdown.costs.id(costId);
+      if (!costEntry) {
+        return res.status(404).json({
+          message: 'Cost entry not found',
+        });
+      }
+
+      // Update fields
+      if (month !== undefined) costEntry.month = month;
+      if (plumbing !== undefined) costEntry.plumbing = plumbing;
+      if (electrical !== undefined) costEntry.electrical = electrical;
+      if (structural !== undefined) costEntry.structural = structural;
+      if (mechanical !== undefined) costEntry.mechanical = mechanical;
+
+      const updatedCostBreakdown = await costBreakdown.save();
+      res.status(200).json(updatedCostBreakdown);
+    } catch (error) {
+      console.error('Error in updateCostEntry:', error);
+      res.status(400).json({
+        message: error.message,
+      });
+    }
+  };
+
+  // Get all cost breakdowns (for admin purposes)
+  const getAllCostBreakdowns = async (req, res) => {
+    try {
+      const costBreakdowns = await CostBreakdown.find();
+      res.status(200).json(costBreakdowns);
+    } catch (error) {
+      console.error('Error in getAllCostBreakdowns:', error);
+      res.status(500).json({
+        message: error.message,
+      });
+    }
+  };
+
+  // Delete a cost breakdown for a project
+  const deleteCostBreakdown = async (req, res) => {
+    try {
+      const { projectId } = req.params;
+      const deletedCostBreakdown = await CostBreakdown.findOneAndDelete({
+        projectId: Number(projectId),
+      });
+
+      if (!deletedCostBreakdown) {
+        return res.status(404).json({
+          message: 'Cost breakdown not found for this project',
+        });
+      }
 
       res.status(200).json({
-        success: true,
-        data: transformedExpenditures
+        message: 'Cost breakdown deleted successfully',
       });
-    } catch (err) {
-      console.error("Error in getAllExpenditure:", err);
+    } catch (error) {
+      console.error('Error in deleteCostBreakdown:', error);
       res.status(500).json({
-        success: false,
-        error: 'Server error ' + err.message
+        message: error.message,
       });
     }
   };
 
   return {
-    getActualCostBreakdown,
-    getAllExpenditure
+    getCostBreakdown,
+    createCostBreakdown,
+    addCostEntry,
+    updateCostEntry,
+    getAllCostBreakdowns,
+    deleteCostBreakdown,
   };
 };
 
-module.exports = costBreakdownController;
+module.exports = controller;

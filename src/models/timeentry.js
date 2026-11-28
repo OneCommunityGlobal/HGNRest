@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const { Schema } = mongoose;
 
 const TimeEntry = new Schema({
+  splitBatchId: { type: String },
   entryType: { type: String, required: true, default: 'default' },
   personId: { type: Schema.Types.ObjectId, ref: 'userProfile' },
   projectId: { type: Schema.Types.ObjectId, ref: 'project' },
@@ -19,5 +20,6 @@ const TimeEntry = new Schema({
 });
 TimeEntry.index({ personId: 1, dateOfWork: 1 });
 TimeEntry.index({ entryType: 1, teamId: 1, dateOfWork: 1, isActive: 1 });
+TimeEntry.index({ personId: 1, dateOfWork: 1 });
 
 module.exports = mongoose.model('timeEntry', TimeEntry, 'timeEntries');

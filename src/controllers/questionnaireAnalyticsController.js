@@ -1,50 +1,21 @@
-const { hasPermission } = require('../utilities/permissions');
+// const { hasPermission } = require('../utilities/permissions');
 const FormResponse = require('../models/hgnFormResponse');
-const userProfile = require('../models/userProfile');
-// const { getSkillsList } = require('../utilities/hgnformQuestions');
 
 const questionnaireAnalyticsController = function () {
   const getUsersBySkills = async function (req, res) {
     try {
-      const { skills, requestor } = req.body;
+      const { skills } = req.body;
       const { frontend, backend } = skills || {};
-      // payload check
+
       if (!skills || (!frontend?.length && !backend?.length)) {
-        res.status(400).json({ error: `Please provide 1 or more skills` });
-        return;
+        return res.status(400).json({ error: `Please provide 1 or more skills` });
       }
-      // permission check
-      // if (!(await hasPermission(requestor, 'seeQuestioneerAnalytics'))) {
-      //   res.status(403).json({ error: `you are not authorized to view skill rankings` });
-      //   return;
-      // }
-
-      // sample skills payload
-      //   {
-      //     "skills": {
-      //         "frontend": ["React", "Redux"],
-      //         "backend": ["MongoDB", "Deployment"]
-      //     }
-      //  }
-      // ['$frontend.React', '$frontend.Redux', '$backend.MongoDB', '$backend.Deployment'];
-
-      // const allSkillListPath = getSkillsList().map((skill) => {
-      //   const { title, subject } = skill;
-      //   return [
-      //     {
-      //       name: subject,
-      //       score: `$${title}.${subject}`,
-      //     },
-      //   ];
-      // });
 
       const skillPaths = Object.entries(skills).flatMap(([domain, list]) =>
         list.map((skill) => `$${domain}.${skill}`),
       );
 
-      const profile = await userProfile.findById(requestor.requestorId).lean();
-
-      const isSameTeam = req.query.isSameTeam === 'true';
+      const isSameTeamParam = req.query.isSameTeam?.toLowerCase();
 
       const basePipeline = [
         {
@@ -57,66 +28,121 @@ const questionnaireAnalyticsController = function () {
         },
         { $unwind: '$profile' },
         {
-          $unwind: {
-            path: '$profile.teams',
-            preserveNullAndEmptyArrays: true,
-          },
-        },
-        {
           $addFields: {
-            isSameTeam: { $in: ['$profile.teams', profile.teams] },
+            isSameTeam: {
+              $cond: {
+                if: { $isArray: '$profile.teams' },
+                then: { $gt: [{ $size: '$profile.teams' }, 0] },
+                else: false,
+              },
+            },
           },
         },
       ];
-      // filter through the same team users, if sameTeam is selected
-      if (isSameTeam) {
-        if (profile.teams?.length > 0) {
-          basePipeline.push({
-            $match: {
-              isSameTeam: true,
-            },
-          });
-        } else {
-          res.status(400).json({ error: `User is not part of any team` });
-          return;
-        }
+
+      if (isSameTeamParam === 'true') {
+        basePipeline.push({
+          $match: {
+            $expr: { $gt: [{ $size: { $ifNull: ['$profile.teams', []] } }, 0] },
+          },
+        });
+      } else if (isSameTeamParam === 'false') {
+        basePipeline.push({
+          $match: {
+            $expr: { $eq: [{ $size: { $ifNull: ['$profile.teams', []] } }, 0] },
+          },
+        });
       }
 
-      basePipeline.push(
-        {
-          $project: {
-            userInfo: 1,
-            profile: 1,
-            selectedSkillsSum: {
-              $sum: skillPaths.map((path) => ({ $toDouble: path })),
-            },
-            count: { $literal: skillPaths.length },
-            isSameTeam: 1,
+      // Calculate score
+      const addFieldsStage = { $addFields: {} };
+      skillPaths.forEach((path, index) => {
+        addFieldsStage.$addFields[`skill${index}`] = {
+          $convert: {
+            input: { $ifNull: [path, '0'] },
+            to: 'double',
+            onError: 0,
+            onNull: 0,
           },
-        },
+        };
+      });
+      const sumFields = skillPaths.map((_, index) => `$skill${index}`);
+
+      basePipeline.push(
+        addFieldsStage,
         {
           $addFields: {
-            avg_score: { $divide: ['$selectedSkillsSum', '$count'] },
+            selectedSkillsSum: { $add: sumFields },
+            count: sumFields.length,
+            avg_score: {
+              $cond: {
+                if: { $gt: [sumFields.length, 0] },
+                then: { $divide: [{ $add: sumFields }, sumFields.length] },
+                else: 0,
+              },
+            },
           },
         },
         { $sort: { avg_score: -1 } },
         {
           $project: {
-            userInfo: '$userInfo.name',
-            email: '$userInfo.name',
+            _id: 0,
+            userId: '$profile._id',
+            firstName: '$profile.firstName',
+            lastName: '$profile.lastName',
+            userEmail: '$userInfo.email',
+            phoneNumber: '$profile.phoneNumber',
             slack: '$userInfo.slack',
-            // firstname: '$profile.firstName',
-            // lastname: '$profile.lastName',
-            // email: '$profile.email',
+            github: '$userInfo.github',
             avg_score: 1,
             isSameTeam: 1,
+            frontend: 1,
+            backend: 1,
+            privacySettings: '$profile.privacySettings',
           },
         },
       );
 
       const users = await FormResponse.aggregate(basePipeline);
-      res.json(users);
+
+      // Calculate topSkills and build response in Node.js
+      const result = users.map((user) => {
+        // Build name
+        const name = `${user.firstName} ${user.lastName}`;
+
+        // Build all skills
+        const allSkills = { ...user.frontend, ...user.backend };
+        const skillsArray = Object.entries(allSkills)
+          .map(([k, v]) => ({ k, v: Number.parseFloat(v) || 0 }))
+          .sort((a, b) => b.v - a.v);
+        const topSkills = skillsArray.slice(0, 4).map((s) => s.k);
+
+        // Privacy enforcement
+        let email = null;
+        let phoneNumber = null;
+        if (user.privacySettings?.email === false) {
+          email = user.userEmail;
+        }
+        if (user.privacySettings?.phoneNumber === false) {
+          phoneNumber = user.phoneNumber;
+        }
+
+        return {
+          userId: user.userId,
+          name,
+          email,
+          phoneNumber,
+          slack: user.slack,
+          github: user.github,
+          avg_score: user.avg_score,
+          isSameTeam: user.isSameTeam,
+          topSkills,
+        };
+      });
+
+      res.json(result);
     } catch (err) {
+      console.error('Error in getUsersBySkills:', err);
       res.status(500).json({ error: `Failed to fetch details: ${err.message}` });
     }
   };
@@ -125,4 +151,5 @@ const questionnaireAnalyticsController = function () {
     getUsersBySkills,
   };
 };
+
 module.exports = questionnaireAnalyticsController;

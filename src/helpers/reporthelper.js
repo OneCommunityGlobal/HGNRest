@@ -1,6 +1,10 @@
+/* eslint-disable max-lines-per-function */
 /* eslint-disable quotes */
-const moment = require("moment-timezone");
-const userProfile = require("../models/userProfile");
+const moment = require('moment-timezone');
+const userProfile = require('../models/userProfile');
+const { getFinalWeekIndex } = require('../utilities/finalWeekIndex');
+
+const ISO_DATE_LENGTH = 10;
 
 /**
  *
@@ -9,9 +13,10 @@ const userProfile = require("../models/userProfile");
  * @returns The absolute value of the difference in weeks between the two input dates.
  */
 const absoluteDifferenceInWeeks = (dateOfWork, pstEnd) => {
-  dateOfWork = moment(dateOfWork).endOf("week");
-  pstEnd = moment(pstEnd).tz("America/Los_Angeles").endOf("week");
-  return Math.abs(dateOfWork.diff(pstEnd, "weeks"));
+  // Align BOTH sides to America/Los_Angeles so week boundaries match the UI tabs
+  const dowLA = moment(dateOfWork).tz('America/Los_Angeles').endOf('week');
+  const pstEndLA = moment(pstEnd).tz('America/Los_Angeles').endOf('week');
+  return Math.abs(dowLA.diff(pstEndLA, 'weeks'));
 };
 
 const reporthelper = function () {
@@ -24,96 +29,169 @@ const reporthelper = function () {
    */
   const weeklySummaries = async (startWeekIndex, endWeekIndex) => {
     const pstStart = moment()
-      .tz("America/Los_Angeles")
-      .startOf("week")
-      .subtract(startWeekIndex, "week")
+      .tz('America/Los_Angeles')
+      .startOf('week')
+      .subtract(startWeekIndex, 'week')
       .toDate();
     const pstEnd = moment()
-      .tz("America/Los_Angeles")
-      .endOf("week")
-      .subtract(endWeekIndex, "week")
+      .tz('America/Los_Angeles')
+      .endOf('week')
+      .subtract(endWeekIndex, 'week')
       .toDate();
+
+    const pstStartStr = moment(pstStart).tz('America/Los_Angeles').format('YYYY-MM-DD');
+    const pstEndStr = moment(pstEnd).tz('America/Los_Angeles').format('YYYY-MM-DD');
+
+    // Badge earnedDate values are stored as an array of date strings.
+    // Build the valid date strings for the requested week so each earned
+    // date can be checked individually.
+    const badgeEarnedDatesInRange = [];
+    const badgeDateCursor = moment(pstStart).tz('America/Los_Angeles').startOf('day');
+    const badgeDateEnd = moment(pstEnd).tz('America/Los_Angeles').startOf('day');
+
+    while (badgeDateCursor.isSameOrBefore(badgeDateEnd, 'day')) {
+      // Both padded and unpadded days exist in saved badge histories.
+      badgeEarnedDatesInRange.push(
+        badgeDateCursor.format('MMM-DD-YY'),
+        badgeDateCursor.format('MMM-D-YY'),
+        badgeDateCursor.format('YYYY-MM-DD'),
+      );
+      badgeDateCursor.add(1, 'day');
+    }
 
     const results = await userProfile.aggregate([
       {
-        $match: { isActive: true },
-      },
-      {
-        $lookup: {
-          from: "timeEntries",
-          localField: "_id",
-          foreignField: "personId",
-          as: "timeEntries",
+        // Active users, plus users who left during the requested weeks so
+        // their final week can still be reported. Paused users are
+        // excluded because they are expected to return.
+        $match: {
+          $or: [
+            { isActive: true },
+            {
+              isActive: false,
+              inactiveReason: { $ne: 'Paused' },
+              endDate: { $gte: pstStart, $lte: pstEnd },
+            },
+          ],
         },
       },
       {
-        $set: { totalTangibleHrs: { $objectToArray: "$hoursByCategory" } },
+        $lookup: {
+          from: 'timeEntries',
+          localField: '_id',
+          foreignField: 'personId',
+          as: 'timeEntries',
+        },
+      },
+      {
+        $set: { totalTangibleHrs: { $objectToArray: '$hoursByCategory' } },
       },
       {
         $project: {
           timeEntries: {
             $filter: {
-              input: "$timeEntries",
-              as: "timeEntry",
+              input: '$timeEntries',
+              as: 'timeEntry',
               cond: {
                 $and: [
-                  {
-                    $gte: [
-                      "$$timeEntry.dateOfWork",
-                      moment(pstStart).format("YYYY-MM-DD"),
-                    ],
-                  },
-                  {
-                    $lte: [
-                      "$$timeEntry.dateOfWork",
-                      moment(pstEnd).format("YYYY-MM-DD"),
-                    ],
-                  },
+                  { $gte: ['$$timeEntry.dateOfWork', pstStartStr] },
+                  { $lte: ['$$timeEntry.dateOfWork', pstEndStr] },
                 ],
               },
             },
           },
+          isActive: 1,
           firstName: 1,
           lastName: 1,
           role: 1,
           email: 1,
           mediaUrl: 1,
           createdDate: 1,
+          endDate: 1,
           weeklycommittedHours: 1,
           weeklycommittedHoursHistory: 1,
           weeklySummaryNotReq: 1,
           weeklySummaryOption: 1,
           adminLinks: 1,
+          filterColor: {
+            $cond: {
+              if: { $isArray: '$filterColor' },
+              then: '$filterColor',
+              else: {
+                $cond: {
+                  if: { $eq: [{ $type: '$filterColor' }, 'string'] },
+                  then: ['$filterColor'],
+                  else: [],
+                },
+              },
+            },
+          },
           bioPosted: 1,
+          toggleTrophyIcon: 1,
+          startDate: 1,
+          trophyFollowedUp: 1,
           badgeCollection: {
             $filter: {
-              input: "$badgeCollection",
-              as: "badge",
+              input: '$badgeCollection',
+              as: 'badge',
               cond: {
                 $or: [
                   {
-                    $and: [
-                      {
-                        $gte: [
-                          "$$badge.earnedDate",
-                          moment(pstStart).format("YYYY-MM-DD"),
-                        ],
+                    $anyElementTrue: {
+                      $map: {
+                        input: {
+                          $cond: [{ $isArray: '$$badge.earnedDate' }, '$$badge.earnedDate', []],
+                        },
+                        as: 'earnedDate',
+                        in: {
+                          $or: [
+                            { $in: ['$$earnedDate', badgeEarnedDatesInRange] },
+                            {
+                              $let: {
+                                vars: {
+                                  earnedTimestamp: {
+                                    $convert: {
+                                      input: '$$earnedDate',
+                                      to: 'date',
+                                      onError: null,
+                                      onNull: null,
+                                    },
+                                  },
+                                },
+                                in: {
+                                  $and: [
+                                    // Only timestamps use instant comparisons. Date-only values
+                                    // above must retain their day instead of being parsed as UTC midnight.
+                                    {
+                                      $cond: [
+                                        { $eq: [{ $type: '$$earnedDate' }, 'string'] },
+                                        {
+                                          $eq: [
+                                            { $substrCP: ['$$earnedDate', ISO_DATE_LENGTH, 1] },
+                                            'T',
+                                          ],
+                                        },
+                                        false,
+                                      ],
+                                    },
+                                    { $gte: ['$$earnedTimestamp', pstStart] },
+                                    { $lte: ['$$earnedTimestamp', pstEnd] },
+                                  ],
+                                },
+                              },
+                            },
+                          ],
+                        },
                       },
-                      {
-                        $lte: [
-                          "$$badge.earnedDate",
-                          moment(pstEnd).format("YYYY-MM-DD"),
-                        ],
-                      },
-                    ],
+                    },
                   },
                   {
                     $and: [
                       {
-                        $gte: ["$$badge.lastModified", pstStart],
+                        $gte: ['$$badge.lastModified', pstStart],
                       },
                       {
-                        $lte: ["$$badge.lastModified", pstEnd],
+                        $lte: ['$$badge.lastModified', pstEnd],
                       },
                     ],
                   },
@@ -124,24 +202,27 @@ const reporthelper = function () {
           teamCode: {
             $ifNull: ['$teamCode', ''],
           },
+          teamCodeWarning: {
+            $ifNull: ['$teamCodeWarning', false],
+          },
           timeOffFrom: {
             $ifNull: ['$timeOffFrom', null],
           },
           timeOffTill: {
             $ifNull: ['$timeOffTill', null],
           },
-          role: 1,
+          // role:1 duplicate entry removed
           weeklySummaries: {
             $filter: {
-              input: "$weeklySummaries",
-              as: "ws",
+              input: '$weeklySummaries',
+              as: 'ws',
               cond: {
                 $and: [
                   {
-                    $gte: ["$$ws.dueDate", pstStart],
+                    $gte: ['$$ws.dueDate', pstStart],
                   },
                   {
-                    $lte: ["$$ws.dueDate", pstEnd],
+                    $lte: ['$$ws.dueDate', pstEnd],
                   },
                 ],
               },
@@ -149,13 +230,13 @@ const reporthelper = function () {
           },
           weeklySummariesCount: 1,
           isTangible: 1,
-          totalTangibleHrs: { $sum: "$totalTangibleHrs.v" },
+          totalTangibleHrs: { $sum: '$totalTangibleHrs.v' },
           daysInTeam: {
             $dateDiff: {
-              startDate: "$createdDate",
+              startDate: '$createdDate',
               endDate: new Date(),
-              unit: "day",
-              timezone: "America/Los_Angeles",
+              unit: 'day',
+              timezone: 'America/Los_Angeles',
             },
           },
         },
@@ -164,39 +245,58 @@ const reporthelper = function () {
 
     // Logic too difficult to do using aggregation.
     results.forEach((result) => {
-      result.totalSeconds = [];
+      // create Array(4) to hold totalSeconds for each week
+      result.totalSeconds = [0, 0, 0, 0];
+      result.totalTangibleSeconds = [0, 0, 0, 0];
 
+      // Only users who have already left have a final week. Active users
+      // may carry an endDate for a scheduled separation; ignore it.
+      // Set before the early return below, so a user who logged no time in
+      // their final week still gets an index.
+      result.finalWeekIndex = result.isActive ? null : getFinalWeekIndex(result.endDate);
+
+      if (!result.timeEntries || result.timeEntries.length === 0) return;
+      const isSingleWeekRequest = startWeekIndex === endWeekIndex;
       result.timeEntries.forEach((entry) => {
-        const index = absoluteDifferenceInWeeks(entry.dateOfWork, pstEnd);
-        if (
-          result.totalSeconds[index] === undefined
-          || result.totalSeconds[index] === null
-        ) {
-          result.totalSeconds[index] = 0;
+        let index;
+
+        if (isSingleWeekRequest) index = startWeekIndex;
+        else {
+          index =
+            startWeekIndex === endWeekIndex
+              ? 0
+              : absoluteDifferenceInWeeks(entry.dateOfWork, pstEnd);
         }
 
-        if (entry.isTangible === true) {
-          result.totalSeconds[index] += entry.totalSeconds;
+        if (index >= 0 && index < 4) {
+          result.totalSeconds[index] =
+            (result.totalSeconds[index] || 0) + (entry.totalSeconds || 0);
+          if (entry.isTangible) {
+            result.totalTangibleSeconds[index] =
+              (result.totalTangibleSeconds[index] || 0) + (entry.totalSeconds || 0);
+          }
         }
       });
+
+      result.totalSeconds = result.totalSeconds.map((seconds) =>
+        seconds === 0 ? undefined : seconds,
+      );
+      result.totalTangibleSeconds = result.totalTangibleSeconds.map((seconds) =>
+        seconds === 0 ? undefined : seconds,
+      );
 
       delete result.timeEntries;
     });
 
     return results;
   };
+
   const getReportReceipents = () => {
     let mappedResults;
-    userProfile
-      .find({ getWeeklyReport: true }, { email: 1, _id: 0 })
-      .then((results) => {
-        mappedResults = results.map((ele) => ele.email);
-        mappedResults.push(
-          "onecommunityglobal@gmail.com",
-          "onecommunityhospitality@gmail.com",
-        );
-        console.log("results:", mappedResults);
-      });
+    userProfile.find({ getWeeklyReport: true }, { email: 1, _id: 0 }).then((results) => {
+      mappedResults = results.map((ele) => ele.email);
+      mappedResults.push('onecommunityglobal@gmail.com', 'onecommunityhospitality@gmail.com');
+    });
     return mappedResults;
   };
   /**
@@ -209,16 +309,16 @@ const reporthelper = function () {
    */
   const doesDateBelongToWeek = function (dueDate, weekIndex) {
     const pstStartOfWeek = moment()
-      .tz("America/Los_Angeles")
-      .startOf("week")
-      .subtract(weekIndex, "week");
+      .tz('America/Los_Angeles')
+      .startOf('week')
+      .subtract(weekIndex, 'week');
     const pstEndOfWeek = moment()
-      .tz("America/Los_Angeles")
-      .endOf("week")
-      .subtract(weekIndex, "week");
+      .tz('America/Los_Angeles')
+      .endOf('week')
+      .subtract(weekIndex, 'week');
     const fromDate = moment(pstStartOfWeek).toDate();
     const toDate = moment(pstEndOfWeek).toDate();
-    return moment(dueDate).isBetween(fromDate, toDate, undefined, "[]");
+    return moment(dueDate).isBetween(fromDate, toDate, undefined, '[]');
   };
 
   /**
@@ -248,34 +348,23 @@ const reporthelper = function () {
    * @param {Object} results An array of user objects with selected fields.
    * @return {Object} An array of user objects with properly sorted weeklySummaries by due date.
    */
+  // refactor that handles any week index without hardcoded cases
+
   const formatSummaries = function (results) {
     return results.map((user) => {
       const { weeklySummaries: wS } = user;
-      const wSummaries = [];
 
-      if (Array.isArray(wS) && wS.length && wS.length < 3) {
-        // Common cases for the first entry.
-        if (getTheWeek(wS[0].dueDate) === 0) wSummaries[0] = { ...wS[0] };
-        if (getTheWeek(wS[0].dueDate) === 1) {
-          wSummaries[0] = null;
-          wSummaries[1] = { ...wS[0] };
+      if (!Array.isArray(wS) || !wS.length || wS.length >= 3) return user;
+
+      const wSummaries = [];
+      wS.forEach((entry) => {
+        const weekIndex = getTheWeek(entry.dueDate);
+        if (weekIndex >= 0) {
+          wSummaries[weekIndex] = { ...entry };
         }
-        // When single entry.
-        if (wS.length === 1) {
-          // Special case when first entry belongs to week before last.
-          if (getTheWeek(wS[0].dueDate) === 2) {
-            wSummaries[0] = null;
-            wSummaries[1] = null;
-            wSummaries[2] = { ...wS[0] };
-          }
-        } else {
-          // When two entries.
-          if (getTheWeek(wS[1].dueDate) === 1) wSummaries[1] = { ...wS[1] };
-          if (getTheWeek(wS[1].dueDate) === 2) wSummaries[2] = { ...wS[1] };
-        }
-        user = { ...user, weeklySummaries: wSummaries };
-      }
-      return user;
+      });
+
+      return { ...user, weeklySummaries: wSummaries };
     });
   };
 

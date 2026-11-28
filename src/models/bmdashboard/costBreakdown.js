@@ -1,25 +1,48 @@
+/* eslint-disable import/no-unresolved, import/no-extraneous-dependencies, import/no-cycle, import/order, import/no-self-import */
 const mongoose = require('mongoose');
 
-const {Schema} = mongoose;
-
-const costBreakdownSchema = new Schema({
-  projectId: {
-    type: String,  // Changed from ObjectId to String to match your data
-    required: true
-  },
-  date: {
-    type: Date,
-    required: true
-  },
-  category: {
+const costBreakdownEntrySchema = new mongoose.Schema({
+  month: {
     type: String,
-    enum: ['Plumbing', 'Electrical', 'Structural', 'Mechanical'],
-    required: true
+    required: true,
   },
-  amount: {  // Changed from cost to amount to match your data
+  plumbing: {
     type: Number,
-    required: true
-  }
+    default: 0,
+  },
+  electrical: {
+    type: Number,
+    default: 0,
+  },
+  structural: {
+    type: Number,
+    default: 0,
+  },
+  mechanical: {
+    type: Number,
+    default: 0,
+  },
 });
 
-module.exports = mongoose.model('CostBreakdown', costBreakdownSchema);
+const costBreakdownSchema = new mongoose.Schema({
+  projectId: {
+    type: Number,
+    required: true,
+  },
+  costs: [costBreakdownEntrySchema],
+  createdAt: {
+    type: Date,
+    default: Date.now,
+  },
+  updatedAt: {
+    type: Date,
+    default: Date.now,
+  },
+});
+
+// Compound index to ensure unique projectId
+costBreakdownSchema.index({ projectId: 1 }, { unique: true });
+
+const CostBreakdown = mongoose.model('CostBreakdown', costBreakdownSchema);
+
+module.exports = CostBreakdown;

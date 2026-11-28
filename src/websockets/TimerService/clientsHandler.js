@@ -1,7 +1,9 @@
 /* eslint-disable no-multi-assign */
 /* eslint-disable radix */
+const { randomUUID } = require('node:crypto');
 const moment = require('moment');
 const Timer = require('../../models/timer');
+const TimelogTracking = require('../../models/timelogTracking');
 const logger = require('../../startup/logger');
 
 const getClient = async (clients, userId) => {
@@ -10,7 +12,16 @@ const getClient = async (clients, userId) => {
   if (!clients.has(userId)) {
     try {
       let timer = await Timer.findOne({ userId });
-      if (!timer) timer = await Timer.create({ userId });
+      if (!timer) timer = await Timer.create({ userId, loggingSessionId: randomUUID() });
+      if (!timer.loggingSessionId) {
+        // Initialize existing timers once; concurrent connections read the winner's key.
+        const initialized = await Timer.findOneAndUpdate(
+          { _id: timer._id, loggingSessionId: { $exists: false } },
+          { $set: { loggingSessionId: randomUUID() } },
+          { new: true },
+        );
+        timer = initialized || (await Timer.findById(timer._id));
+      }
       clients.set(userId, timer);
     } catch (e) {
       logger.logException(e);
@@ -25,7 +36,7 @@ const saveClient = async (client) => {
     await Timer.findOneAndUpdate({ userId: client.userId }, client);
   } catch (e) {
     logger.logException(e);
-    throw new Error(`Something happened when trying to save user timer to mongo, Error: ${e}`);
+    // Keep websocket timer controls responsive if persistence is temporarily unavailable.
   }
 };
 
@@ -39,6 +50,7 @@ const action = {
   ADD_GOAL: 'ADD_TO_GOAL',
   REMOVE_GOAL: 'REMOVE_FROM_GOAL',
   FORCED_PAUSE: 'FORCED_PAUSE',
+  WEEK_CLOSE_PAUSE: 'WEEK_CLOSE_PAUSE',
   ACK_FORCED: 'ACK_FORCED',
   START_CHIME: 'START_CHIME',
   HEARTBEAT: 'ping',
@@ -56,17 +68,33 @@ const updatedTimeSinceStart = (client) => {
   return updatedTime > 0 ? updatedTime : 0;
 };
 
-const startTimer = (client) => {
+const logTimelogEvent = (userId, eventType) => {
+  // Tracking is auxiliary; do not block timer actions on this database write.
+  TimelogTracking.create({
+    userId,
+    eventType,
+    timestamp: new Date(), // UTC timestamp
+  }).catch((error) => {
+    logger.logException(error);
+  });
+};
+
+const startTimer = async (client) => {
   client.startAt = moment.utc();
   client.paused = false;
   if (!client.started) {
+    client.loggingSessionId = randomUUID();
+    client.splitBatchId = null;
     client.started = true;
     client.time = client.goal;
   }
   if (client.forcedPause) client.forcedPause = false;
+
+  // Log the timelog resumed event
+  logTimelogEvent(client.userId, 'Timelog Resumed');
 };
 
-const pauseTimer = (client, forced = false) => {
+const pauseTimer = async (client, forced = false) => {
   if (client.paused) return;
 
   client.time = updatedTimeSinceStart(client);
@@ -74,6 +102,10 @@ const pauseTimer = (client, forced = false) => {
   client.startAt = moment.invalid(); // invalid can not be saved in database
   client.paused = true;
   if (forced) client.forcedPause = true;
+
+  // Log the appropriate pause event
+  const eventType = forced ? 'Automatic Pause' : 'Timelog Paused';
+  logTimelogEvent(client.userId, eventType);
 };
 
 const startChime = (client, msg) => {
@@ -87,8 +119,8 @@ const ackForcedPause = (client) => {
   client.startAt = moment.invalid();
 };
 
-const stopTimer = (client) => {
-  if (client.started) pauseTimer(client);
+const stopTimer = async (client) => {
+  if (client.started) await pauseTimer(client);
   client.startAt = moment.invalid();
   client.started = false;
   client.pause = false;
@@ -100,10 +132,15 @@ const stopTimer = (client) => {
   } else {
     client.goal = client.time;
   }
+
+  // Log the time logged event
+  logTimelogEvent(client.userId, 'Time Logged');
 };
 
-const clearTimer = (client) => {
-  stopTimer(client);
+const clearTimer = async (client) => {
+  await stopTimer(client);
+  client.loggingSessionId = randomUUID();
+  client.splitBatchId = null;
   client.goal = client.initialGoal;
   client.chiming = false;
   client.time = client.goal;
@@ -116,36 +153,48 @@ const setGoal = (client, msg) => {
   client.initialGoal = newGoal;
 };
 
+// The header +/- buttons are always visible, started or not (unlike the dropdown's
+// +/- row, which only shows while started). While idle *and fresh* (goal still
+// equals initialGoal - nothing logged yet), +/- is the equivalent of the
+// pencil/SET_GOAL edit - it should move the baseline (initialGoal) too, so Reset
+// doesn't discard it later. But stopTimer() leaves goal = time-left after a
+// partial log, diverging it from initialGoal while still idle - pressing +/- then
+// must only adjust that leftover goal/time, not drag the baseline along with it,
+// or Reset ends up on "time left +/- 15" instead of the real pre-session goal.
+// Once started, +/- only extends the current session either way. Must be read
+// before goal is mutated below, since it compares against the pre-update value.
 const addGoal = (client, msg) => {
   const duration = parseInt(msg.value);
+  const isFreshGoal = !client.started && client.goal === client.initialGoal;
   const goalAfterAddition = moment.duration(client.goal).add(duration, 'milliseconds').asHours();
 
   if (goalAfterAddition >= MAX_HOURS) {
     const oldGoal = client.goal;
     client.goal = MAX_HOURS * 60 * 60 * 1000;
-    client.time = moment
-      .duration(client.time)
-      .add(client.goal - oldGoal, 'milliseconds')
-      .asMilliseconds()
-      .toFixed();
+    client.time = Math.round(
+      moment
+        .duration(client.time)
+        .add(client.goal - oldGoal, 'milliseconds')
+        .asMilliseconds(),
+    );
 
+    if (isFreshGoal) client.initialGoal = client.goal;
     return;
   }
 
-  client.goal = moment
-    .duration(client.goal)
-    .add(duration, 'milliseconds')
-    .asMilliseconds()
-    .toFixed();
-  client.time = moment
-    .duration(client.time)
-    .add(duration, 'milliseconds')
-    .asMilliseconds()
-    .toFixed();
+  client.goal = Math.round(
+    moment.duration(client.goal).add(duration, 'milliseconds').asMilliseconds(),
+  );
+  client.time = Math.round(
+    moment.duration(client.time).add(duration, 'milliseconds').asMilliseconds(),
+  );
+
+  if (isFreshGoal) client.initialGoal = client.goal;
 };
 
 const removeGoal = (client, msg) => {
   const duration = parseInt(msg.value);
+  const isFreshGoal = !client.started && client.goal === client.initialGoal;
   const goalAfterRemoval = moment
     .duration(client.goal)
     .subtract(duration, 'milliseconds')
@@ -157,16 +206,14 @@ const removeGoal = (client, msg) => {
 
   if (goalAfterRemoval < MIN_MINS || timeAfterRemoval < 0) return;
 
-  client.goal = moment
-    .duration(client.goal)
-    .subtract(duration, 'milliseconds')
-    .asMilliseconds()
-    .toFixed();
-  client.time = moment
-    .duration(client.time)
-    .subtract(duration, 'milliseconds')
-    .asMilliseconds()
-    .toFixed();
+  client.goal = Math.round(
+    moment.duration(client.goal).subtract(duration, 'milliseconds').asMilliseconds(),
+  );
+  client.time = Math.round(
+    moment.duration(client.time).subtract(duration, 'milliseconds').asMilliseconds(),
+  );
+
+  if (isFreshGoal) client.initialGoal = client.goal;
 };
 
 const handleMessage = async (msg, clients, userId) => {
@@ -176,10 +223,12 @@ const handleMessage = async (msg, clients, userId) => {
 
   const client = await getClient(clients, userId);
   let resp = null;
+  let timelogEvent = null; // Track if a timelog event was created
 
   switch (msg.action) {
     case action.START_TIMER:
-      startTimer(client);
+      await startTimer(client);
+      timelogEvent = { eventType: 'Timelog Resumed', timestamp: new Date() };
       break;
     case action.GET_TIMER:
       resp = client;
@@ -197,19 +246,29 @@ const handleMessage = async (msg, clients, userId) => {
       startChime(client, msg);
       break;
     case action.PAUSE_TIMER:
-      pauseTimer(client);
+      await pauseTimer(client);
+      timelogEvent = { eventType: 'Timelog Paused', timestamp: new Date() };
       break;
     case action.FORCED_PAUSE:
-      pauseTimer(client, true);
+      await pauseTimer(client, true);
+      timelogEvent = { eventType: 'Automatic Pause', timestamp: new Date() };
+      break;
+    case action.WEEK_CLOSE_PAUSE:
+      pauseTimer(client);
       break;
     case action.ACK_FORCED:
       ackForcedPause(client);
       break;
     case action.CLEAR_TIMER:
-      clearTimer(client);
+      await clearTimer(client);
       break;
     case action.STOP_TIMER:
-      stopTimer(client);
+      if (msg.loggingSessionId && msg.loggingSessionId !== client.loggingSessionId) {
+        resp = { ...(client.toObject ? client.toObject() : client), stopRejected: true };
+        break;
+      }
+      await stopTimer(client);
+      timelogEvent = { eventType: 'Time Logged', timestamp: new Date() };
       break;
     default:
       resp = {
@@ -222,7 +281,22 @@ const handleMessage = async (msg, clients, userId) => {
   saveClient(client);
   clients.set(userId, client);
   if (resp === null) resp = client;
-  return JSON.stringify(resp);
+
+  const timerResponse = JSON.parse(JSON.stringify(resp));
+  // Echoing requestId back for any action (not just STOP_TIMER) lets the client build a
+  // general request/response confirmation - e.g. GET_TIMER needs this too, to resync with
+  // the server's current state right before logging time, so a stale tab can tell whether
+  // its own session was already stopped/logged elsewhere instead of trusting a local flag
+  // that may not have caught up yet.
+  if (msg.requestId) {
+    timerResponse.requestId = msg.requestId;
+  }
+
+  // Return both the timer response and any timelog event
+  return {
+    timerResponse: JSON.stringify(timerResponse),
+    timelogEvent: timelogEvent ? { ...timelogEvent, userId } : null,
+  };
 };
 
 module.exports = {

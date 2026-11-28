@@ -1,8 +1,10 @@
+/* eslint-disable no-unused-vars */
 const moment = require('moment-timezone');
 const mongoose = require('mongoose');
 const userProfile = require('../models/userProfile');
 const timeentry = require('../models/timeentry');
 const team = require('../models/team');
+const HelpRequest = require('../models/helpRequest');
 const { hasPermission } = require('../utilities/permissions');
 
 const dashboardhelper = function () {
@@ -199,6 +201,9 @@ const dashboardhelper = function () {
             timeOffFrom: 1,
             timeOffTill: 1,
             endDate: 1,
+            createdDate: 1,
+            trophyFollowedUp: 1,
+            startDate: 1,
             missedHours: 1,
           },
         );
@@ -216,6 +221,9 @@ const dashboardhelper = function () {
             timeOffFrom: 1,
             timeOffTill: 1,
             endDate: 1,
+            createdDate: 1,
+            trophyFollowedUp: 1,
+            startDate: 1,
             missedHours: 1,
           },
         );
@@ -262,7 +270,7 @@ const dashboardhelper = function () {
           isVisible: teamMember.isVisible,
           hasSummary:
             teamMember.weeklySummaries?.length > 0
-              ? teamMember.weeklySummaries[0].summary !== ''
+              ? (teamMember.weeklySummaries[0]?.summary ?? '') !== ''
               : false,
           weeklycommittedHours: teamMember.weeklycommittedHours,
           missedHours: teamMember.missedHours ?? 0,
@@ -283,6 +291,9 @@ const dashboardhelper = function () {
           timeOffFrom: teamMember.timeOffFrom || null,
           timeOffTill: teamMember.timeOffTill || null,
           endDate: teamMember.endDate || null,
+          createdDate: teamMember.createdDate || null,
+          trophyFollowedUp: teamMember.trophyFollowedUp || false,
+          startDate: teamMember.startDate || null,
         };
         leaderBoardData.push(obj);
       });
@@ -304,7 +315,7 @@ const dashboardhelper = function () {
       return sortedLBData;
     } catch (error) {
       console.log(error);
-      return new Error(error);
+      throw error;
     }
   };
 
@@ -349,7 +360,12 @@ const dashboardhelper = function () {
           personId: userId,
           role: user.role,
           isVisible: user.isVisible,
-          hasSummary: user.weeklySummaries[0].summary !== '',
+          createdDate: user.createdDate,
+          trophyFollowedUp: user.trophyFollowedUp,
+          hasSummary:
+            user.weeklySummaries?.length > 0
+              ? (user.weeklySummaries[0]?.summary ?? '') !== ''
+              : false,
           weeklycommittedHours: user.weeklycommittedHours,
           name: `${user.firstName} ${user.lastName}`,
           totaltime_hrs: (tangibleSeconds + intangibleSeconds) / 3600,
@@ -613,6 +629,167 @@ const dashboardhelper = function () {
     ]);
   };
 
+  const validateOwnUserId = (req, userId) => {
+    if (!userId) {
+      return { status: 400, body: { message: 'userId is required' } };
+    }
+
+    if (!/^[0-9a-fA-F]{24}$/.test(String(userId))) {
+      return { status: 400, body: { message: 'userId is invalid' } };
+    }
+
+    const requestorId = req.user?.requestorId ?? req.body?.requestor?.requestorId;
+
+    if (!requestorId || String(requestorId) !== String(userId)) {
+      return { status: 403, body: { message: 'You can only act on your own feedback' } };
+    }
+
+    return null;
+  };
+
+  const requestFeedback = async (req) => {
+    try {
+      const {
+        userId,
+        haveYouRecievedHelpLastWeek,
+        peopleYouContacted,
+        additionalComments,
+        foundHelpSomeWhereClosePermanently,
+        daterequestedFeedback,
+      } = req.body;
+
+      const rejection = validateOwnUserId(req, userId);
+      if (rejection) {
+        return rejection;
+      }
+
+      const feedback = {
+        haveYouRecievedHelpLastWeek,
+        peopleYouContacted,
+        additionalComments,
+        foundHelpSomeWhereClosePermanently,
+        daterequestedFeedback: daterequestedFeedback || new Date(),
+      };
+
+      const updatedUser = await userProfile.findOneAndUpdate(
+        { _id: mongoose.Types.ObjectId(userId) },
+        { $set: { questionaireFeedback: feedback } },
+        { new: true },
+      );
+
+      if (!updatedUser) {
+        return { status: 404, body: { message: 'User not found' } };
+      }
+
+      // Both writes are idempotent, so a client retry after a failed second write is safe.
+      await HelpRequest.updateMany(
+        {
+          userId: mongoose.Types.ObjectId(userId),
+          requestedAt: { $lte: moment().subtract(7, 'days').toDate() },
+          feedbackSubmitted: false,
+        },
+        { feedbackSubmitted: true },
+      );
+
+      return {
+        status: 200,
+        body: { message: 'Feedback submitted successfully', data: updatedUser },
+      };
+    } catch (error) {
+      console.error('Error saving feedback:', error);
+      return { status: 500, body: { message: 'Internal server error' } };
+    }
+  };
+
+  const getNamesFromProfiles = async (/* req */) => {
+    try {
+      const users = await userProfile.find(
+        {}, // no filter, fetch all
+        { firstName: 1, lastName: 1, isActive: 1, _id: 0 }, // projection
+      );
+
+      return users;
+    } catch (error) {
+      console.error('Error getting names from profiles:', error);
+      return { message: 'Internal server error' };
+    }
+  };
+
+  const checkQuestionaireModal = async (req) => {
+    const { userId } = req.params;
+
+    const rejection = validateOwnUserId(req, userId);
+    if (rejection) {
+      return rejection;
+    }
+
+    let user;
+    try {
+      user = await userProfile.findOne(
+        { _id: mongoose.Types.ObjectId(userId) },
+        { questionaireFeedback: 1 },
+      );
+    } catch (error) {
+      console.error('Error checking questionaire modal:', error);
+      return { status: 500, body: { message: 'Internal server error' } };
+    }
+
+    if (!user) {
+      return { status: 404, body: { message: 'User not found' } };
+    }
+
+    const { questionaireFeedback } = user;
+
+    if (questionaireFeedback && questionaireFeedback.foundHelpSomeWhereClosePermanently) {
+      return { status: 200, body: { showModal: false } };
+    }
+
+    const oneWeekAgo = moment().subtract(7, 'days').toDate();
+
+    try {
+      const pendingHelpRequest = await HelpRequest.exists({
+        userId: mongoose.Types.ObjectId(userId),
+        requestedAt: { $lte: oneWeekAgo },
+        feedbackSubmitted: false,
+      });
+
+      return { status: 200, body: { showModal: Boolean(pendingHelpRequest) } };
+    } catch (error) {
+      console.error('Error checking pending help requests:', error);
+      return { status: 500, body: { message: 'Internal server error' } };
+    }
+  };
+
+  const checkQuestionaireFeedback = async (req) => {
+    try {
+      const { userId, foundHelpSomeWhereClosePermanently } = req.body;
+
+      if (!userId) {
+        return { message: 'userId is required' };
+      }
+
+      const updatedUser = await userProfile.findOneAndUpdate(
+        { _id: mongoose.Types.ObjectId(userId) },
+        {
+          $set: {
+            'questionaireFeedback.foundHelpSomeWhereClosePermanently':
+              foundHelpSomeWhereClosePermanently,
+          },
+        },
+        { new: true },
+      );
+
+      if (!updatedUser) {
+        return { message: 'User not found' };
+      }
+
+      return { message: 'request submitted successfully' };
+    } catch (error) {
+      console.error('Error saving feedback:', error);
+      return { message: 'Internal server error' };
+    }
+  };
+
   return {
     personaldetails,
     getUserLaborData,
@@ -621,6 +798,10 @@ const dashboardhelper = function () {
     laborthismonth,
     laborthisweek,
     laborThisWeekByCategory,
+    requestFeedback,
+    getNamesFromProfiles,
+    checkQuestionaireModal,
+    checkQuestionaireFeedback,
   };
 };
 
