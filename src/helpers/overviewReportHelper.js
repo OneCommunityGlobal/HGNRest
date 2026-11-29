@@ -963,7 +963,10 @@ const overviewReportHelper = function () {
       totalMembers: currentTotalMembers,
       usersInTeam: currentUsersInTeam,
       usersNotInTeam: currentUsersNotInTeam,
-    } = await getData(isoEndDate);
+      // Current period: no createdDate filter, so Team Stats counts the same
+      // population as the Active Volunteers card (active, non-mentor, >= 1 committed hour).
+      // The comparison period below still counts members created by its end date.
+    } = await getData(null);
 
     // Calculate percentages out of total
     const percentageOutOfTotalInTeam =

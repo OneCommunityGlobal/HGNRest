@@ -497,3 +497,49 @@ describe('getTotalSummariesSubmitted', () => {
     expect(result.comparisonPercentage).toBeDefined();
   });
 });
+
+describe('getTeamMembersCount', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  // Same filters as the Active Volunteers card (getVolunteerNumberStats).
+  const ACTIVE_VOLUNTEER_FILTERS = {
+    isActive: true,
+    weeklycommittedHours: { $gte: 1 },
+    role: { $ne: 'Mentor' },
+  };
+  const facetResult = (total, inTeam) => [
+    { totalMembers: [{ count: total }], inTeam: [{ count: inTeam }] },
+  ];
+  const endDate = new Date('2026-11-21T23:59:59Z');
+  const comparisonEndDate = new Date('2026-11-14T23:59:59Z');
+
+  it('counts the current period with the Active Volunteers filters (no createdDate filter)', async () => {
+    const aggregateSpy = jest
+      .spyOn(UserProfile, 'aggregate')
+      .mockResolvedValueOnce(facetResult(2596, 1000))
+      .mockResolvedValueOnce(facetResult(2548, 961));
+
+    const { getTeamMembersCount } = overviewReportHelper();
+    const result = await getTeamMembersCount(endDate, comparisonEndDate);
+
+    expect(aggregateSpy.mock.calls[0][0][0].$match).toEqual(ACTIVE_VOLUNTEER_FILTERS);
+    expect(result.inTeam.count).toBe(1000);
+    expect(result.notInTeam.count).toBe(1596);
+    expect(result.inTeam.count + result.notInTeam.count).toBe(2596);
+  });
+
+  it('still limits the comparison period to members created by its end date', async () => {
+    const aggregateSpy = jest
+      .spyOn(UserProfile, 'aggregate')
+      .mockResolvedValueOnce(facetResult(2596, 1000))
+      .mockResolvedValueOnce(facetResult(2548, 961));
+
+    const { getTeamMembersCount } = overviewReportHelper();
+    await getTeamMembersCount(endDate, comparisonEndDate);
+
+    expect(aggregateSpy.mock.calls[1][0][0].$match).toEqual({
+      ...ACTIVE_VOLUNTEER_FILTERS,
+      $or: [{ createdDate: { $exists: false } }, { createdDate: { $lte: comparisonEndDate } }],
+    });
+  });
+});
