@@ -167,13 +167,19 @@ const setGoal = (client, msg) => {
 // Reaching 0 auto-pauses the timer and sets chiming (see pauseTimer below, triggered
 // by the client's own checkRemainingTime()) - but none of the three ways to add more
 // time at that point (header +/-, the dropdown's +15/+30/+1h, and the "Time
-// Complete" modal's "Add More Time" button) used to clear that paused/chiming state,
-// so the countdown stayed frozen at the new goal instead of resuming - this looked
-// exactly like a reset rather than an extension (reported by Jae). Only auto-resume
-// the "ran out of time" case (chiming) - a deliberate mid-session pause the user
-// chose themselves should NOT be silently resumed just because they adjusted goal.
-const resumeIfChiming = (client) => {
-  if (client.chiming) {
+// Complete" modal's "Add More Time" button) used to clear that paused state, so the
+// countdown stayed frozen at the new goal instead of resuming - this looked exactly
+// like a reset rather than an extension (reported by Jae). Only auto-resume the "ran
+// out of time" case - a deliberate mid-session pause the user chose themselves
+// should NOT be silently resumed just because they adjusted goal.
+//
+// Checking client.time === 0 rather than client.chiming: closing the "Time
+// Complete!" modal sends START_CHIME false to the server before the add-time
+// request arrives (Timer.jsx), which already clears chiming by the time this runs.
+// Callers must pass whether time was still 0 *before* they added to it - by the time
+// this runs, client.time has already been bumped to the new (nonzero) value.
+const resumeIfChiming = (client, wasAtZero) => {
+  if (client.paused && wasAtZero) {
     client.chiming = false;
     client.paused = false;
     client.startAt = moment.utc();
@@ -183,6 +189,7 @@ const resumeIfChiming = (client) => {
 const addGoal = (client, msg) => {
   const duration = parseInt(msg.value);
   const isFreshGoal = !client.started && client.goal === client.initialGoal;
+  const wasAtZero = client.time === 0;
   const goalAfterAddition = moment.duration(client.goal).add(duration, 'milliseconds').asHours();
 
   if (goalAfterAddition >= MAX_HOURS) {
@@ -196,7 +203,7 @@ const addGoal = (client, msg) => {
     );
 
     if (isFreshGoal) client.initialGoal = client.goal;
-    resumeIfChiming(client);
+    resumeIfChiming(client, wasAtZero);
     return;
   }
 
@@ -208,12 +215,13 @@ const addGoal = (client, msg) => {
   );
 
   if (isFreshGoal) client.initialGoal = client.goal;
-  resumeIfChiming(client);
+  resumeIfChiming(client, wasAtZero);
 };
 
 const removeGoal = (client, msg) => {
   const duration = parseInt(msg.value);
   const isFreshGoal = !client.started && client.goal === client.initialGoal;
+  const wasAtZero = client.time === 0;
   const goalAfterRemoval = moment
     .duration(client.goal)
     .subtract(duration, 'milliseconds')
@@ -233,7 +241,7 @@ const removeGoal = (client, msg) => {
   );
 
   if (isFreshGoal) client.initialGoal = client.goal;
-  resumeIfChiming(client);
+  resumeIfChiming(client, wasAtZero);
 };
 
 const handleMessage = async (msg, clients, userId) => {

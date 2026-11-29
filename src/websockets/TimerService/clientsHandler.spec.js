@@ -230,7 +230,18 @@ describe('initializing server logging keys for existing timers', () => {
 });
 
 describe('clientsHandler ADD_TO_GOAL / REMOVE_FROM_GOAL resume when chiming (bug: "added time, it reset")', () => {
-  it('adding goal while paused+chiming at 0 resumes the timer instead of leaving it frozen', async () => {
+  // Reproduces the real "Time Complete!" modal-close sequence: the frontend (Timer.jsx)
+  // sends START_CHIME false *before* the add-time request reaches the server, so by the
+  // time ADD_GOAL/REMOVE_GOAL runs, client.chiming is already false. A fix that only
+  // checked client.chiming would never fire here - this is exactly what the reviewer
+  // caught: the earlier tests passed only because they injected chiming:true directly
+  // and never exercised this ordering.
+  const simulateModalCloseThenAddGoal = async (clients, addGoalMsg) => {
+    await handleMessage({ action: action.START_CHIME, value: false }, clients, USER_ID);
+    await handleMessage(addGoalMsg, clients, USER_ID);
+  };
+
+  it('adding goal after the modal-close START_CHIME(false) already cleared chiming still resumes the timer', async () => {
     const TWO_MIN_MS = 2 * 60 * 1000;
     const FIFTEEN_MIN_MS = 15 * 60 * 1000;
     const clients = makeClients({
@@ -243,7 +254,10 @@ describe('clientsHandler ADD_TO_GOAL / REMOVE_FROM_GOAL resume when chiming (bug
       initialGoal: TWO_MIN_MS,
     });
 
-    await handleMessage({ action: action.ADD_GOAL, value: FIFTEEN_MIN_MS }, clients, USER_ID);
+    await simulateModalCloseThenAddGoal(clients, {
+      action: action.ADD_GOAL,
+      value: FIFTEEN_MIN_MS,
+    });
 
     const client = clients.get(USER_ID);
     expect(client.chiming).toBe(false);
@@ -253,7 +267,7 @@ describe('clientsHandler ADD_TO_GOAL / REMOVE_FROM_GOAL resume when chiming (bug
     expect(moment(client.startAt).isValid()).toBe(true);
   });
 
-  it('adding goal past the 5h cap while paused+chiming at 0 still resumes the timer', async () => {
+  it('adding goal past the 5h cap after the modal-close START_CHIME(false) still resumes the timer', async () => {
     const clients = makeClients({
       started: true,
       paused: true,
@@ -264,11 +278,10 @@ describe('clientsHandler ADD_TO_GOAL / REMOVE_FROM_GOAL resume when chiming (bug
       initialGoal: FIVE_HOURS_MS - 60000,
     });
 
-    await handleMessage(
-      { action: action.ADD_GOAL, value: 30 * 60 * 1000 }, // way past the cap
-      clients,
-      USER_ID,
-    );
+    await simulateModalCloseThenAddGoal(clients, {
+      action: action.ADD_GOAL,
+      value: 30 * 60 * 1000, // way past the cap
+    });
 
     const client = clients.get(USER_ID);
     expect(client.chiming).toBe(false);
