@@ -250,4 +250,55 @@ describe('canRequestorUpdateUser', () => {
 
     expect(result).toBe(true);
   });
+  it('denies access when the target user does not exist', async () => {
+    mockServerCache.hasCache.mockReturnValue(true);
+
+    mockServerCache.getCache.mockImplementation((key) => {
+      if (key === 'protectedEmailAccountIds') {
+        return ['known-protected-id'];
+      }
+      if (key === 'allowedEmailAccountIds') {
+        return ['authorized-requestor-id'];
+      }
+      return null;
+    });
+
+    UserProfile.findById.mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue(null),
+        }),
+      }),
+    });
+
+    const result = await canRequestorUpdateUser('ordinary-requestor-id', 'nonexistent-target-id');
+
+    expect(result).toBe(false);
+  });
+  it('denies access when verifying the target account throws an error', async () => {
+    mockServerCache.hasCache.mockReturnValue(true);
+
+    mockServerCache.getCache.mockImplementation((key) => {
+      if (key === 'protectedEmailAccountIds') {
+        return ['known-protected-id'];
+      }
+      if (key === 'allowedEmailAccountIds') {
+        return ['authorized-requestor-id'];
+      }
+      return null;
+    });
+
+    UserProfile.findById.mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockRejectedValue(new Error('Database lookup failed')),
+        }),
+      }),
+    });
+
+    const result = await canRequestorUpdateUser('ordinary-requestor-id', 'ordinary-target-id');
+
+    expect(result).toBe(false);
+    expect(UserProfile.findById).toHaveBeenCalledWith('ordinary-target-id');
+  });
 });
