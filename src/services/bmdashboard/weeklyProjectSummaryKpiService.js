@@ -1,9 +1,20 @@
 const mongoose = require('mongoose');
+const TimeLog = require('../../models/bmdashboard/buildingTimeLogger');
+const BuildingMaterial = require('../../models/bmdashboard/buildingMaterial');
+require('../../models/bmdashboard/buildingInventoryType');
+const { validateKpiQuery } = require('../../utilities/weeklyProjectSummaryKpiValidation');
+const {
+  calculateDatedMetrics,
+  calculateStockHealth,
+} = require('./weeklyProjectSummaryKpiCalculations');
 
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
 const OBJECT_ID_LENGTH = 24;
+const DATE_LENGTH = 10;
 const AVAILABILITY = {
   CURRENT_ONLY: 'CURRENT_ONLY',
+  PERIOD_COMPARABLE: 'PERIOD_COMPARABLE',
+  PARTIAL: 'PARTIAL',
   UNAVAILABLE: 'UNAVAILABLE',
 };
 
@@ -62,14 +73,17 @@ function buildProjectKpiSnapshot(project) {
       ),
       equipmentCost: unavailableMetric(
         'USD',
-        'Reliable project equipment costs are not available.',
+        'Equipment records lack prices; the existing equipment-cost aggregate uses tools.',
       ),
       wastePercentage: unavailableMetric(
         '%',
         'A project waste percentage formula has not been approved.',
       ),
       members,
-      rentals: unavailableMetric(null, 'Reliable rental status and due dates are not available.'),
+      rentals: unavailableMetric(
+        null,
+        'Rental records do not establish whether an item has been returned or is still active.',
+      ),
       mostBoughtMaterial: unavailableMetric(
         null,
         'A consistent comparison across material units has not been established.',
@@ -82,4 +96,39 @@ function buildProjectKpiSnapshot(project) {
   };
 }
 
-module.exports = { buildProjectKpiSnapshot, AVAILABILITY };
+/**
+ * Loads data for exactly one independently authorized project. Dates are inclusive UTC days.
+ * The existing synchronous snapshot remains available for callers that do not request data.
+ */
+async function buildProjectKpiReport(project, { startDate, endDate } = {}) {
+  const snapshot = buildProjectKpiSnapshot(project);
+  const error = validateKpiQuery({
+    projectId: snapshot.projectId,
+    startDate,
+    endDate,
+    trendDays: '90',
+  });
+  if (error) throw new TypeError(error);
+  if (endDate > new Date().toISOString().slice(0, DATE_LENGTH)) {
+    throw new TypeError('endDate must not be in the future');
+  }
+
+  const projectId = new mongoose.Types.ObjectId(snapshot.projectId);
+  const [logs, materials] = await Promise.all([
+    TimeLog.find({ project: projectId }).lean(),
+    BuildingMaterial.find({ project: projectId })
+      .populate({ path: 'itemType', select: '_id name unit' })
+      .lean(),
+  ]);
+  const dated = calculateDatedMetrics(logs, materials, startDate, endDate);
+  return {
+    ...snapshot,
+    metrics: {
+      ...snapshot.metrics,
+      ...dated,
+      stockHealth: calculateStockHealth(materials),
+    },
+  };
+}
+
+module.exports = { buildProjectKpiSnapshot, buildProjectKpiReport, AVAILABILITY };
