@@ -3,11 +3,18 @@
 const mockAggregate = jest.fn();
 const mockFindById = jest.fn();
 const mockFindOneAndUpdate = jest.fn();
+const mockFind = jest.fn();
+const mockDistinct = jest.fn();
 
 jest.mock('../../../models/bmdashboard/buildingProject', () => ({
   aggregate: mockAggregate,
   findById: mockFindById,
   findOneAndUpdate: mockFindOneAndUpdate,
+  find: mockFind,
+}));
+
+jest.mock('../../../models/bmdashboard/buildingIssue', () => ({
+  distinct: mockDistinct,
 }));
 
 // const mongoose = require('mongoose');
@@ -615,6 +622,71 @@ describe('Building Manager Project Controller', () => {
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({
         message: 'Failed to update task labor budget.',
+      });
+    });
+  });
+
+  describe('fetchProjectsNames', () => {
+    const projectId1 = '507f1f77bcf86cd799439011';
+    const projectId2 = '507f1f77bcf86cd799439012';
+
+    beforeEach(() => {
+      req.query = {};
+      mockFind.mockReset();
+    });
+
+    it('returns all active project names', async () => {
+      BuildingProject.find.mockResolvedValue([
+        { _id: projectId1, name: 'Project One' },
+        { _id: projectId2, name: 'Project Two' },
+      ]);
+
+      await controller.fetchProjectsNames(req, res);
+
+      expect(BuildingProject.find).toHaveBeenCalledWith({ isActive: true }, { _id: 1, name: 1 });
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith([
+        { projectId: projectId1, projectName: 'Project One' },
+        { projectId: projectId2, projectName: 'Project Two' },
+      ]);
+    });
+
+    it('returns only projects with issues when requested', async () => {
+      req.query.withIssuesOnly = 'true';
+
+      BuildingProject.find.mockResolvedValue([
+        { _id: projectId1, name: 'Project One' },
+        { _id: projectId2, name: 'Project Two' },
+      ]);
+
+      mockDistinct.mockResolvedValue([projectId2]);
+
+      await controller.fetchProjectsNames(req, res);
+
+      expect(mockDistinct).toHaveBeenCalledWith('projectId');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith([
+        { projectId: projectId2, projectName: 'Project Two' },
+      ]);
+    });
+
+    it('returns an empty array when there are no active projects', async () => {
+      BuildingProject.find.mockResolvedValue([]);
+
+      await controller.fetchProjectsNames(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith([]);
+    });
+
+    it('returns 500 when the database query fails', async () => {
+      BuildingProject.find.mockRejectedValue(new Error('Database error'));
+
+      await controller.fetchProjectsNames(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Internal Server Error',
       });
     });
   });
