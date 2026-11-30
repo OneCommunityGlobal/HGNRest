@@ -2,10 +2,12 @@
 // Mock the BuildingProject model
 const mockAggregate = jest.fn();
 const mockFindById = jest.fn();
+const mockFindOneAndUpdate = jest.fn();
 
 jest.mock('../../../models/bmdashboard/buildingProject', () => ({
   aggregate: mockAggregate,
   findById: mockFindById,
+  findOneAndUpdate: mockFindOneAndUpdate,
 }));
 
 // const mongoose = require('mongoose');
@@ -137,6 +139,482 @@ describe('Building Manager Project Controller', () => {
       expect(res.status).toHaveBeenCalledWith(404);
       expect(res.json).toHaveBeenCalledWith({
         message: 'Project not found.',
+      });
+    });
+  });
+
+  describe('updateMemberHourlyRate', () => {
+    it('should successfully update a member hourly rate', async () => {
+      const projectId = '507f1f77bcf86cd799439011';
+      const memberId = '507f1f77bcf86cd799439012';
+      const managerId = '507f191e810c19729de860ea';
+
+      req.params = { projectId, memberId };
+      req.body = { hourlyRate: 25 };
+      req.user = { userid: managerId, role: 'Administrator' };
+
+      mockFindById.mockReturnValue({
+        select: jest.fn().mockResolvedValue({
+          buildingManager: managerId,
+        }),
+      });
+
+      mockFindOneAndUpdate.mockResolvedValue({ _id: projectId });
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(mockFindOneAndUpdate).toHaveBeenCalledWith(
+        { _id: projectId, 'members.user': memberId },
+        { $set: { 'members.$.hourlyRate': 25 } },
+        { new: true, runValidators: true },
+      );
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Hourly rate updated successfully.',
+      });
+    });
+    it('should reject a negative hourly rate', async () => {
+      req.params = {
+        projectId: '507f1f77bcf86cd799439011',
+        memberId: '507f1f77bcf86cd799439012',
+      };
+      req.body = { hourlyRate: -10 };
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Hourly rate must be a non-negative number.',
+      });
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+    it('should reject an invalid project ID', async () => {
+      req.params = {
+        projectId: 'invalid-id',
+        memberId: '507f1f77bcf86cd799439012',
+      };
+      req.body = { hourlyRate: 25 };
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Invalid project or member ID.',
+      });
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+    it('should return 404 when the project does not exist', async () => {
+      req.params = {
+        projectId: '507f1f77bcf86cd799439011',
+        memberId: '507f1f77bcf86cd799439012',
+      };
+      req.body = { hourlyRate: 25 };
+
+      mockFindById.mockReturnValue({
+        select: jest.fn().mockResolvedValue(null),
+      });
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Project not found.',
+      });
+      expect(mockFindOneAndUpdate).not.toHaveBeenCalled();
+    });
+    it('should deny access to an unauthorized administrator', async () => {
+      const projectId = '507f1f77bcf86cd799439011';
+      const memberId = '507f1f77bcf86cd799439012';
+
+      req.params = { projectId, memberId };
+      req.body = { hourlyRate: 25 };
+      req.user = {
+        userid: '507f191e810c19729de860ea',
+        role: 'Administrator',
+      };
+
+      mockFindById.mockReturnValue({
+        select: jest.fn().mockResolvedValue({
+          buildingManager: '507f191e810c19729de860eb',
+        }),
+      });
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Access denied for this project.',
+      });
+      expect(mockFindOneAndUpdate).not.toHaveBeenCalled();
+    });
+    it('should return 404 when the member is not found', async () => {
+      const projectId = '507f1f77bcf86cd799439011';
+      const memberId = '507f1f77bcf86cd799439012';
+      const managerId = '507f191e810c19729de860ea';
+
+      req.params = { projectId, memberId };
+      req.body = { hourlyRate: 25 };
+      req.user = { userid: managerId, role: 'Administrator' };
+
+      mockFindById.mockReturnValue({
+        select: jest.fn().mockResolvedValue({
+          buildingManager: managerId,
+        }),
+      });
+
+      mockFindOneAndUpdate.mockResolvedValue(null);
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Project or member not found.',
+      });
+    });
+    it('should return 500 when the database update fails', async () => {
+      const projectId = '507f1f77bcf86cd799439011';
+      const memberId = '507f1f77bcf86cd799439012';
+      const managerId = '507f191e810c19729de860ea';
+
+      req.params = { projectId, memberId };
+      req.body = { hourlyRate: 25 };
+      req.user = { userid: managerId, role: 'Administrator' };
+
+      mockFindById.mockReturnValue({
+        select: jest.fn().mockResolvedValue({
+          buildingManager: managerId,
+        }),
+      });
+
+      mockFindOneAndUpdate.mockRejectedValue(new Error('Database error'));
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Failed to update hourly rate.',
+      });
+    });
+  });
+  describe('updateTaskLaborBudget', () => {
+    it('should successfully add a task labor budget', async () => {
+      const projectId = '507f1f77bcf86cd799439011';
+      const managerId = '507f191e810c19729de860ea';
+
+      req.params = { projectId };
+      req.body = { task: 'Electrical Work', budget: 500 };
+      req.user = { userid: managerId, role: 'Administrator' };
+
+      const project = {
+        buildingManager: managerId,
+        laborBudgets: [],
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+
+      mockFindById.mockResolvedValue(project);
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(project.laborBudgets).toEqual([{ task: 'Electrical Work', budget: 500 }]);
+      expect(project.save).toHaveBeenCalledTimes(1);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Task labor budget updated successfully.',
+        laborBudgets: [{ task: 'Electrical Work', budget: 500 }],
+      });
+    });
+    it('should update an existing task labor budget', async () => {
+      const projectId = '507f1f77bcf86cd799439011';
+      const managerId = '507f191e810c19729de860ea';
+
+      req.params = { projectId };
+      req.body = { task: 'Electrical Work', budget: 800 };
+      req.user = { userid: managerId, role: 'Administrator' };
+
+      const project = {
+        buildingManager: managerId,
+        laborBudgets: [{ task: 'Electrical Work', budget: 500 }],
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+
+      mockFindById.mockResolvedValue(project);
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(project.laborBudgets).toEqual([{ task: 'Electrical Work', budget: 800 }]);
+      expect(project.save).toHaveBeenCalledTimes(1);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Task labor budget updated successfully.',
+        laborBudgets: [{ task: 'Electrical Work', budget: 800 }],
+      });
+    });
+    it('should reject a negative task labor budget', async () => {
+      req.params = {
+        projectId: '507f1f77bcf86cd799439011',
+      };
+      req.body = {
+        task: 'Electrical Work',
+        budget: -100,
+      };
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Budget must be a non-negative number.',
+      });
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+    it('should reject an empty task name', async () => {
+      req.params = {
+        projectId: '507f1f77bcf86cd799439011',
+      };
+      req.body = {
+        task: '',
+        budget: 500,
+      };
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Task name is required.',
+      });
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+    it('should reject an invalid project ID', async () => {
+      req.params = {
+        projectId: 'invalid-id',
+      };
+      req.body = {
+        task: 'Electrical Work',
+        budget: 500,
+      };
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Invalid project ID.',
+      });
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+    it('should return 404 when the project does not exist', async () => {
+      req.params = {
+        projectId: '507f1f77bcf86cd799439011',
+      };
+      req.body = {
+        task: 'Electrical Work',
+        budget: 500,
+      };
+
+      mockFindById.mockResolvedValue(null);
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Project not found.',
+      });
+    });
+    it('should deny an unauthorized administrator', async () => {
+      const projectId = '507f1f77bcf86cd799439011';
+
+      req.params = { projectId };
+      req.body = { task: 'Electrical Work', budget: 500 };
+      req.user = {
+        userid: '507f191e810c19729de860ea',
+        role: 'Administrator',
+      };
+
+      const project = {
+        buildingManager: '507f191e810c19729de860eb',
+        laborBudgets: [],
+        save: jest.fn(),
+      };
+
+      mockFindById.mockResolvedValue(project);
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Access denied for this project.',
+      });
+      expect(project.save).not.toHaveBeenCalled();
+    });
+    it('should return 500 when saving the labor budget fails', async () => {
+      const projectId = '507f1f77bcf86cd799439011';
+      const managerId = '507f191e810c19729de860ea';
+
+      req.params = { projectId };
+      req.body = { task: 'Electrical Work', budget: 500 };
+      req.user = { userid: managerId, role: 'Administrator' };
+
+      const project = {
+        buildingManager: managerId,
+        laborBudgets: [],
+        save: jest.fn().mockRejectedValue(new Error('Database error')),
+      };
+
+      mockFindById.mockResolvedValue(project);
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(project.save).toHaveBeenCalledTimes(1);
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Failed to update task labor budget.',
+      });
+    });
+  });
+
+  describe('additional labor cost validation tests', () => {
+    const projectId = '507f1f77bcf86cd799439011';
+    const memberId = '507f1f77bcf86cd799439012';
+    const managerId = '507f191e810c19729de860ea';
+
+    it.each([
+      ['missing', undefined],
+      ['null', null],
+      ['string', '25'],
+      ['NaN', NaN],
+      ['Infinity', Infinity],
+    ])('rejects a %s hourly rate', async (description, hourlyRate) => {
+      req.params = { projectId, memberId };
+      req.body = { hourlyRate };
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Hourly rate must be a non-negative number.',
+      });
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid member ID', async () => {
+      req.params = { projectId, memberId: 'invalid-id' };
+      req.body = { hourlyRate: 25 };
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+
+    it('allows an Owner to update a member hourly rate', async () => {
+      req.params = { projectId, memberId };
+      req.body = { hourlyRate: 0 };
+      req.user = { userid: managerId, role: 'Owner' };
+
+      mockFindById.mockReturnValue({
+        select: jest.fn().mockResolvedValue({
+          buildingManager: '507f191e810c19729de860eb',
+        }),
+      });
+      mockFindOneAndUpdate.mockResolvedValue({ _id: projectId });
+
+      await controller.updateMemberHourlyRate(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(mockFindOneAndUpdate).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['null', null],
+      ['string', '500'],
+      ['NaN', NaN],
+      ['Infinity', Infinity],
+    ])('rejects a %s task labor budget', async (description, budget) => {
+      req.params = { projectId };
+      req.body = { task: 'Electrical Work', budget };
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Budget must be a non-negative number.',
+      });
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+
+    it('rejects a task name containing only spaces', async () => {
+      req.params = { projectId };
+      req.body = { task: '   ', budget: 500 };
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(mockFindById).not.toHaveBeenCalled();
+    });
+
+    it('trims the task name before saving', async () => {
+      req.params = { projectId };
+      req.body = { task: '  Electrical Work  ', budget: 500 };
+      req.user = { userid: managerId, role: 'Administrator' };
+
+      const project = {
+        buildingManager: managerId,
+        laborBudgets: [],
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+
+      mockFindById.mockResolvedValue(project);
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(project.laborBudgets).toEqual([{ task: 'Electrical Work', budget: 500 }]);
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it('allows an Owner to update a task labor budget', async () => {
+      req.params = { projectId };
+      req.body = { task: 'Electrical Work', budget: 0 };
+      req.user = { userid: managerId, role: 'Owner' };
+
+      const project = {
+        buildingManager: '507f191e810c19729de860eb',
+        laborBudgets: [],
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+
+      mockFindById.mockResolvedValue(project);
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(project.save).toHaveBeenCalledTimes(1);
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    it('handles database errors when fetching hourly rates', async () => {
+      req.params = { projectId };
+      req.user = { userid: managerId, role: 'Administrator' };
+
+      mockFindById.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        populate: jest.fn().mockRejectedValue(new Error('Database error')),
+      });
+
+      await controller.fetchProjectHourlyRates(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(500);
+    });
+
+    it('handles database errors when loading a project for a budget update', async () => {
+      req.params = { projectId };
+      req.body = { task: 'Electrical Work', budget: 500 };
+
+      mockFindById.mockRejectedValue(new Error('Database error'));
+
+      await controller.updateTaskLaborBudget(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Failed to update task labor budget.',
       });
     });
   });
