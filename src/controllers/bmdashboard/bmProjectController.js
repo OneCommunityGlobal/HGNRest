@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 const Task = require('../../models/task');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const BuildingIssue = require('../../models/bmdashboard/buildingIssue');
+const { logException } = require('../../startup/logger');
 // TODO: uncomment when executing auth checks
 // const jwt = require('jsonwebtoken');
 // const config = require('../../config');
@@ -257,6 +258,7 @@ const bmMProjectController = function () {
 
       return res.status(200).json({ members });
     } catch (error) {
+      logException(error, 'fetchProjectHourlyRates');
       return res.status(500).json({ message: 'Unable to fetch hourly rates.' });
     }
   };
@@ -295,12 +297,13 @@ const bmMProjectController = function () {
         { new: true, runValidators: true },
       );
 
-      if (!project) {
+      if (!updatedProject) {
         return res.status(404).json({ message: 'Project or member not found.' });
       }
 
       return res.status(200).json({ message: 'Hourly rate updated successfully.' });
     } catch (error) {
+      logException(error, 'updateMemberHourlyRate');
       return res.status(500).json({ message: 'Failed to update hourly rate.' });
     }
   };
@@ -350,6 +353,7 @@ const bmMProjectController = function () {
         laborBudgets: project.laborBudgets,
       });
     } catch (error) {
+      logException(error, 'updateTaskLaborBudget');
       return res.status(500).json({ message: 'Failed to update task labor budget.' });
     }
   };

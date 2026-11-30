@@ -195,7 +195,7 @@ const bmDashboardPrototypeController = function (
           },
         },
         totalLaborCost: {
-          value: parseFloat((laborCostEstimate / 1000).toFixed(1)),
+          value: Number.parseFloat((laborCostEstimate / 1000).toFixed(1)),
           trend: {
             value: previousWeekMetrics?.metrics?.totalLaborCost?.value
               ? calculateTrend(
@@ -255,7 +255,7 @@ const bmDashboardPrototypeController = function (
           },
         },
         totalLaborHours: {
-          value: parseFloat(((laborStats[0]?.totalLaborHours ?? 0) / 1000).toFixed(1)),
+          value: Number.parseFloat(((laborStats[0]?.totalLaborHours ?? 0) / 1000).toFixed(1)),
           trend: {
             value: previousMonthMetrics?.metrics?.totalLaborHours?.value
               ? calculateTrend(

@@ -371,16 +371,6 @@ const validateAndParseDateRange = (dateRangeParam) => {
   return { dateRange, startDate, endDate };
 };
 
-// Constants for date manipulation
-const START_OF_DAY_HOUR = 0;
-const START_OF_DAY_MINUTE = 0;
-const START_OF_DAY_SECOND = 0;
-const START_OF_DAY_MS = 0;
-const END_OF_DAY_HOUR = 23;
-const END_OF_DAY_MINUTE = 59;
-const END_OF_DAY_SECOND = 59;
-const END_OF_DAY_MS = 999;
-
 /**
  * Sanitizes an array of user-provided strings for safe use in MongoDB query filters.
  * Converts each element to a plain string primitive and removes any values beginning
@@ -392,61 +382,13 @@ const sanitizeStringArrayForQuery = (arr) =>
   arr.map(String).filter((item) => !item.startsWith('$'));
 
 /**
- * Builds MongoDB query filter from parsed and sanitized parameters
- */
-const buildQueryFilter = ({ projectsArray, tasksArray, dateRange, startDate, endDate }) => {
-  const queryFilter = {};
-
-  // Build date filter
-  if (dateRange !== null) {
-    if (startDate !== null || endDate !== null) {
-      queryFilter.date = {};
-      if (startDate !== null) {
-        const start = new Date(startDate);
-        start.setUTCHours(
-          START_OF_DAY_HOUR,
-          START_OF_DAY_MINUTE,
-          START_OF_DAY_SECOND,
-          START_OF_DAY_MS,
-        );
-        queryFilter.date.$gte = start;
-      }
-      if (endDate !== null) {
-        const end = new Date(endDate);
-        end.setUTCHours(END_OF_DAY_HOUR, END_OF_DAY_MINUTE, END_OF_DAY_SECOND, END_OF_DAY_MS);
-        queryFilter.date.$lte = end;
-      }
-    }
-  }
-
-  // Build project filter — sanitize to prevent NoSQL injection via MongoDB operator strings
-  const sanitizedProjects = sanitizeStringArrayForQuery(projectsArray);
-  if (sanitizedProjects.length > 0) {
-    queryFilter.project_name = { $in: sanitizedProjects };
-  }
-
-  // Build task filter — sanitize to prevent NoSQL injection via MongoDB operator strings
-  const sanitizedTasks = sanitizeStringArrayForQuery(tasksArray);
-  if (sanitizedTasks.length > 0) {
-    queryFilter.task = { $in: sanitizedTasks };
-  }
-
-  return queryFilter;
-};
-
-/**
- * Fetches labor cost records from the database using a validated filter.
- * This function must only be called with validated/sanitized parameters (from
- * validateAndParseProjects, validateAndParseTasks, validateAndParseDateRange)
- * so that the query is not constructed from raw user-controlled data.
+ * Calculates labor hours and cost for a time log within the specified date range.
  *
- * @param {Object} validatedFilter - Validated filter parameters
- * @param {string[]} validatedFilter.projectsArray - Validated project names
- * @param {string[]} validatedFilter.tasksArray - Validated task names
- * @param {Object|null} validatedFilter.dateRange - Validated date range object
- * @param {string|null} validatedFilter.startDate - Validated start date string
- * @param {string|null} validatedFilter.endDate - Validated end date string
- * @returns {Promise<Object[]>} Labor cost records
+ * @param {Object} timeLog - Time log containing work intervals
+ * @param {number} hourlyRate - Member's hourly pay rate
+ * @param {string|null} startDate - Start date filter
+ * @param {string|null} endDate - End date filter
+ * @returns {{hours: number, cost: number}|null} Calculated labor cost or null
  */
 const calculateTimeLogCost = (timeLog, hourlyRate, startDate, endDate) => {
   if (typeof hourlyRate !== 'number' || !Number.isFinite(hourlyRate) || hourlyRate < 0) {
@@ -508,7 +450,6 @@ const fetchActualLaborCosts = async ({ projectsArray, tasksArray, startDate, end
   const timeLogs = await BMTimeLog.find(timeLogFilter).lean().exec();
   const records = [];
   const countedBudgets = new Set();
-  const missingRateMembers = new Set();
 
   for (const timeLog of timeLogs) {
     const project = projectMap.get(String(timeLog.project));
@@ -521,7 +462,6 @@ const fetchActualLaborCosts = async ({ projectsArray, tasksArray, startDate, end
     const result = calculateTimeLogCost(timeLog, member?.hourlyRate, startDate, endDate);
 
     if (!result) {
-      missingRateMembers.add(String(timeLog.member));
       continue;
     }
 
@@ -548,27 +488,13 @@ const fetchActualLaborCosts = async ({ projectsArray, tasksArray, startDate, end
 
   return records.sort((a, b) => new Date(a.date) - new Date(b.date));
 };
-const findLaborCostByValidatedFilter = async ({
-  projectsArray,
-  tasksArray,
-  dateRange,
-  startDate,
-  endDate,
-}) => {
-  const queryFilter = buildQueryFilter({
-    projectsArray,
-    tasksArray,
-    dateRange,
-    startDate,
-    endDate,
-  });
-  return fetchActualLaborCosts({
+const findLaborCostByValidatedFilter = ({ projectsArray, tasksArray, startDate, endDate }) =>
+  fetchActualLaborCosts({
     projectsArray,
     tasksArray,
     startDate,
     endDate,
   });
-};
 
 /**
  * Formats response data and calculates total cost

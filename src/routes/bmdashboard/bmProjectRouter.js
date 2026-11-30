@@ -2,6 +2,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const config = require('../../config');
 const UserProfile = require('../../models/userProfile');
+const { logException } = require('../../startup/logger');
 
 const authorizePayRateUpdate = async (req, res, next) => {
   const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
@@ -36,6 +37,7 @@ const authorizePayRateUpdate = async (req, res, next) => {
     req.user = { userid: decoded.userid, role: user.role };
     return next();
   } catch (error) {
+    logException(error, 'authorizePayRateUpdate');
     return res.status(401).json({ message: 'Invalid authentication token.' });
   }
 };
