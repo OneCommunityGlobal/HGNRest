@@ -32,12 +32,14 @@ jest.mock('../utilities/nodeCache', () =>
 );
 
 const mongoose = require('mongoose');
+const moment = require('moment');
 const logger = require('../startup/logger');
 const UserProfile = require('../models/userProfile');
 const Project = require('../models/project');
 const Task = require('../models/task');
 const emailSender = require('../utilities/emailSender');
 const { hasPermission } = require('../utilities/permissions');
+const { COMPANY_TZ } = require('../constants/company');
 const timeEntryController = require('./timeEntryController');
 
 const oid = () => new mongoose.Types.ObjectId().toString();
@@ -112,7 +114,7 @@ describe('timeEntryController.postTimeEntry duplicate detection', () => {
     wbsId: null,
     taskId: null,
     teamId: null,
-    dateOfWork: '2025-01-02',
+    dateOfWork: moment(NOW).tz(COMPANY_TZ).format('YYYY-MM-DD'),
     hours: 1,
     minutes: 30,
     notes: NOTES,
