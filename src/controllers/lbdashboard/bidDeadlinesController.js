@@ -3,6 +3,7 @@ const Listings = require('../../models/lbdashboard/listings');
 const Village = require('../../models/lbdashboard/villages');
 const {
   summarizeWinningVsAverageBids,
+  parseWinningVsAverageQuery,
   OBJECT_ID_PATTERN,
 } = require('./winningVsAverageBidHelpers');
 
@@ -84,36 +85,11 @@ const bidsDeadlineController = function (BidDeadlines) {
   };
   const getWinningVsAverageBids = async (req, res) => {
     try {
-      const { startDate, endDate, category = 'property', ids, limit } = req.query;
-
-      if (!['property', 'village'].includes(category)) {
-        return res.status(400).json({ error: 'category must be "property" or "village"' });
+      const query = parseWinningVsAverageQuery(req.query);
+      if (query.error) {
+        return res.status(400).json({ error: query.error });
       }
-
-      const start = startDate ? new Date(startDate) : null;
-      const end = endDate ? new Date(endDate) : null;
-      if ((start && Number.isNaN(start.getTime())) || (end && Number.isNaN(end.getTime()))) {
-        return res.status(400).json({ error: 'Invalid startDate or endDate' });
-      }
-      if (start && end && start > end) {
-        return res.status(400).json({ error: 'startDate must be before endDate' });
-      }
-
-      const parsedLimit = limit === undefined ? 10 : parseInt(limit, 10);
-      if (Number.isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 50) {
-        return res.status(400).json({ error: 'limit must be between 1 and 50' });
-      }
-
-      const idList = ids
-        ? String(ids)
-            .split(',')
-            .map((id) => id.trim())
-            .filter(Boolean)
-        : [];
-      // Village ids can be names for listings that store the village by name
-      if (category === 'property' && idList.some((id) => !OBJECT_ID_PATTERN.test(id))) {
-        return res.status(400).json({ error: 'ids must be valid listing ObjectIds' });
-      }
+      const { start, end, category, ids, limit } = query;
 
       const deadlines = await BidDeadlines.find({ isActive: { $ne: false } })
         .select('listingId endDate biddingHistory isClosed')
@@ -155,8 +131,8 @@ const bidsDeadlineController = function (BidDeadlines) {
         start,
         end,
         category,
-        ids: idList,
-        limit: parsedLimit,
+        ids,
+        limit,
       });
       return res.status(200).json(result);
     } catch (error) {

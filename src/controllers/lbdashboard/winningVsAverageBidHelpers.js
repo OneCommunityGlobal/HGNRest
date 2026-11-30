@@ -1,5 +1,51 @@
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 50;
+
+const parseDateParam = (value) => (value ? new Date(value) : null);
+const isInvalidDate = (date) => date !== null && Number.isNaN(date.getTime());
+
+const parseIdList = (ids) =>
+  ids
+    ? String(ids)
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+    : [];
+
+/**
+ * Validates and normalizes the winning vs average bid query string.
+ * Returns { error } for bad input, otherwise { start, end, category, ids, limit }.
+ */
+const parseWinningVsAverageQuery = ({ startDate, endDate, category = 'property', ids, limit }) => {
+  if (!['property', 'village'].includes(category)) {
+    return { error: 'category must be "property" or "village"' };
+  }
+
+  const start = parseDateParam(startDate);
+  const end = parseDateParam(endDate);
+  if (isInvalidDate(start) || isInvalidDate(end)) {
+    return { error: 'Invalid startDate or endDate' };
+  }
+  if (start && end && start > end) {
+    return { error: 'startDate must be before endDate' };
+  }
+
+  const parsedLimit = limit === undefined ? DEFAULT_LIMIT : Number.parseInt(limit, 10);
+  if (Number.isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > MAX_LIMIT) {
+    return { error: `limit must be between 1 and ${MAX_LIMIT}` };
+  }
+
+  const idList = parseIdList(ids);
+  // Village ids can be names for listings that store the village by name
+  if (category === 'property' && idList.some((id) => !OBJECT_ID_PATTERN.test(id))) {
+    return { error: 'ids must be valid listing ObjectIds' };
+  }
+
+  return { start, end, category, ids: idList, limit: parsedLimit };
+};
+
 const toNumber = (value) => {
   if (value === null || value === undefined) return null;
   const parsed = parseFloat(value.toString());
@@ -124,4 +170,10 @@ const summarizeWinningVsAverageBids = ({
   };
 };
 
-module.exports = { summarizeWinningVsAverageBids, toNumber, isInRange, OBJECT_ID_PATTERN };
+module.exports = {
+  summarizeWinningVsAverageBids,
+  parseWinningVsAverageQuery,
+  toNumber,
+  isInRange,
+  OBJECT_ID_PATTERN,
+};
