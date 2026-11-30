@@ -1,6 +1,6 @@
 const FormResponse = require('../models/hgnFormResponse');
 
-const ADMIN_ROLES = new Set(['Administrator', 'Owner']);
+const ADMIN_ROLES = new Set(['Administrator', 'Owner', 'Core Team']);
 
 const requireQuestionnaireResultsAccess = async (req, res, next) => {
   try {
