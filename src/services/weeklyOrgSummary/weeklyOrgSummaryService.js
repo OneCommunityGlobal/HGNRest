@@ -22,14 +22,21 @@ const getSettings = async () => {
   return { ...DEFAULT_SETTINGS, alertRecipients: [], ...(doc || {}) };
 };
 
-// Same recipients as Reports > Weekly Summaries Reports > Weekly Summary Report Recipients.
+// Same recipients as Reports > Weekly Summaries Reports > Weekly Summary Report Recipients,
+// minus deactivated users.
 const getRecipients = async () => {
-  const users = await UserProfile.find({ getWeeklyReport: true }, { email: 1 }).lean();
+  const users = await UserProfile.find(
+    { getWeeklyReport: true, isActive: true },
+    { email: 1 },
+  ).lean();
   return [...new Set(users.map((u) => u.email).filter(Boolean))];
 };
 
 const getAdminEmails = async () => {
-  const admins = await UserProfile.find({ jobTitle: 'Administrator', isActive: true }, { email: 1 }).lean();
+  const admins = await UserProfile.find(
+    { role: 'Administrator', isActive: true },
+    { email: 1 },
+  ).lean();
   return admins.map((a) => a.email).filter(Boolean);
 };
 

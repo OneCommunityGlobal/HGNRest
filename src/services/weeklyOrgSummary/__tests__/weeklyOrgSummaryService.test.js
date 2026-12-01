@@ -35,7 +35,8 @@ const installRunStore = () => {
     if (!doc || !(doc.attempts < filter.attempts.$lt)) return null;
     const claimable = filter.$or.some(
       (c) =>
-        doc.status === c.status && (c.leaseUntil === undefined || doc.leaseUntil < c.leaseUntil.$lt),
+        doc.status === c.status &&
+        (c.leaseUntil === undefined || doc.leaseUntil < c.leaseUntil.$lt),
     );
     if (!claimable) return null;
     Object.assign(doc, update.$set);
@@ -53,16 +54,26 @@ const installRunStore = () => {
 
 const pdfResult = (periods) => periods.map((period) => ({ period, buffer: Buffer.from('pdf') }));
 
+// UserProfile.find applies the query's equality filters to these users, so a wrong field
+// (e.g. jobTitle instead of role) or a missing isActive filter changes who gets emailed.
+const USERS = [
+  { email: 'a@x.org', getWeeklyReport: true, isActive: true, role: 'Volunteer' },
+  { email: 'b@x.org', getWeeklyReport: true, isActive: true, role: 'Volunteer' },
+  { email: 'a@x.org', getWeeklyReport: true, isActive: true, role: 'Volunteer' },
+  { getWeeklyReport: true, isActive: true, role: 'Volunteer' },
+  { email: 'gone@x.org', getWeeklyReport: true, isActive: false, role: 'Volunteer' },
+  { email: 'admin@x.org', isActive: true, role: 'Administrator', jobTitle: ['Developer'] },
+  { email: 'oldadmin@x.org', isActive: false, role: 'Administrator' },
+  { email: 'titled@x.org', isActive: true, role: 'Volunteer', jobTitle: ['Administrator'] },
+];
+const findUsers = (query) =>
+  USERS.filter((u) => Object.entries(query).every(([key, value]) => u[key] === value));
+
 beforeEach(() => {
   jest.clearAllMocks();
   installRunStore();
   Settings.findOne.mockReturnValue({ lean: async () => ({ enabled: true }) });
-  UserProfile.find.mockImplementation((query) => ({
-    lean: async () =>
-      query.getWeeklyReport
-        ? [{ email: 'a@x.org' }, { email: 'b@x.org' }, { email: 'a@x.org' }, {}]
-        : [{ email: 'admin@x.org' }],
-  }));
+  UserProfile.find.mockImplementation((query) => ({ lean: async () => findUsers(query) }));
   renderOrgSummaryPdfs.mockImplementation(async (periods) => pdfResult(periods));
   emailSender.mockResolvedValue('ok');
 });
@@ -201,7 +212,8 @@ describe('sending in chunks', () => {
     UserProfile.find.mockImplementation((query) => ({
       lean: async () => (query.getWeeklyReport ? list : [{ email: 'admin@x.org' }]),
     }));
-  const reportCalls = () => emailSender.mock.calls.filter(([, subject]) => /^Total Org Summary Reports/.test(subject));
+  const reportCalls = () =>
+    emailSender.mock.calls.filter(([, subject]) => /^Total Org Summary Reports/.test(subject));
 
   it('sends to at most 50 recipients per message', async () => {
     useRecipients(MANY);
