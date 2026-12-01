@@ -13,14 +13,14 @@ const questionnaireController = () => {
 
       const userId = req.query.userId || requestorId;
 
-      if (userId !== requestorId) {
+      if (typeof userId !== 'string' || userId !== requestorId) {
         return res.status(403).json({
           error: 'Not authorized to view this questionnaire status',
         });
       }
 
       const response = await FormResponse.findOne({
-        user_id: userId,
+        user_id: requestorId,
       });
 
       return res.status(200).json({
