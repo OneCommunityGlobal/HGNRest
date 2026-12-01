@@ -14,6 +14,7 @@ describe('questionnaireController', () => {
       user: {
         requestorId: 'test-user-id',
       },
+      query: {},
     };
 
     res = {
