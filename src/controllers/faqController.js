@@ -44,8 +44,10 @@ const verifyToken = async (req) => {
 const searchFAQs = async function (req, res) {
   const searchQuery = req.query.q;
   try {
+    // Site-wide FAQs only; event FAQs are read through /events/:eventId/faqs.
     const results = await FAQ.find({
       question: { $regex: searchQuery, $options: 'i' },
+      eventId: null,
     }).limit(5);
     res.status(200).send(results);
   } catch (error) {
@@ -56,7 +58,8 @@ const searchFAQs = async function (req, res) {
 
 const getAllFAQs = async function (req, res) {
   try {
-    const faqs = await FAQ.find().sort({ createdAt: 1 });
+    // Site-wide FAQs only (eventId null or missing); event FAQs stay on their event.
+    const faqs = await FAQ.find({ eventId: null }).sort({ createdAt: 1 });
     res.status(200).json(faqs);
   } catch (error) {
     console.error('Error fetching top FAQs:', error);
@@ -104,7 +107,8 @@ const updateFAQ = async function (req, res) {
     const updatedBy = req.user.userid;
 
     const originalFAQ = await FAQ.findById(id);
-    if (!originalFAQ) {
+    // Event FAQs are edited through /events/:eventId/faqs so the event-ownership check applies.
+    if (!originalFAQ || originalFAQ.eventId) {
       return res.status(404).json({ message: 'FAQ not found' });
     }
 
@@ -134,7 +138,8 @@ const updateFAQ = async function (req, res) {
 const deleteFAQ = async (req, res) => {
   try {
     const { id } = req.params;
-    const faq = await FAQ.findByIdAndDelete(id);
+    // Event FAQs are deleted through /events/:eventId/faqs so the event-ownership check applies.
+    const faq = await FAQ.findOneAndDelete({ _id: id, eventId: null });
 
     if (!faq) {
       return res.status(404).json({ message: 'FAQ not found' });

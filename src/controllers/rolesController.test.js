@@ -55,6 +55,8 @@ describe('Roles Management System', () => {
 
   beforeEach(() => {
     rolesAPI = initializeRolesController();
+    // no existing role with the same name (duplicate check in createNewRole)
+    jest.spyOn(RoleModel, 'findOne').mockResolvedValue(null);
   });
 
   afterEach(() => {

@@ -267,6 +267,67 @@ const attendanceController = () => {
     }
   };
 
+  // POST /attendance/event/:eventId/check-in — self on-site check-in for the signed-in user.
+  const selfCheckIn = async (req, res) => {
+    try {
+      const { eventId } = req.params;
+      const participantId = sanitizeObjectId(req.communityPortalUserId);
+      if (!participantId) {
+        return res.status(401).json({ error: 'Sign in to check in' });
+      }
+      const event = await ensureEventExists(eventId);
+      if (!event) {
+        return res.status(404).json({ error: 'Event not found' });
+      }
+
+      const existing = await AttendanceLog.findOne({
+        eventId: event._id,
+        $or: [{ participantId }, { participantExternalId: participantId.toString() }],
+      });
+      if (existing) {
+        if (existing.status === 'checked_in') {
+          return res.status(200).json(existing);
+        }
+        if (existing.status === 'cancelled' || existing.status === 'no_show') {
+          // Reversing these is a manual correction, which only Owners/Administrators can make.
+          return res.status(409).json({
+            error: 'Your attendance has been finalized. Please ask an event administrator.',
+          });
+        }
+        existing.status = 'checked_in';
+        existing.checkInTime = new Date();
+        await existing.save();
+        return res.status(200).json(existing);
+      }
+
+      const profile = await UserProfile.findById(participantId)
+        .select('firstName lastName email')
+        .lean();
+      if (!profile) {
+        return res.status(404).json({ error: 'Participant profile not found' });
+      }
+      const record = await AttendanceLog.create({
+        eventId: event._id,
+        participantId,
+        // The {eventId, participantExternalId} index is sparse, so records without an external
+        // id all index as null and collide after the first one per event. Storing the account
+        // id keeps each self check-in unique per user per event.
+        participantExternalId: participantId.toString(),
+        participantName:
+          `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || 'Participant',
+        participantEmail: profile.email,
+        status: 'checked_in',
+        checkInTime: new Date(),
+      });
+      return res.status(201).json(record);
+    } catch (error) {
+      if (error?.code === 11000) {
+        return res.status(409).json({ error: 'Duplicate attendance record detected' });
+      }
+      return res.status(500).json({ error: error.message });
+    }
+  };
+
   const getAttendanceSummary = async (req, res) => {
     try {
       const { eventId } = req.params;
@@ -469,6 +530,7 @@ const attendanceController = () => {
     getAttendanceSummary,
     seedAttendanceForEvent,
     getMockAttendanceForEvent,
+    selfCheckIn,
   };
 };
 
