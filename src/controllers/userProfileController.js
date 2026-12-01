@@ -1493,15 +1493,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       await userHelper.notifyInfringements(
         originalinfringements || (record.infringements ? record.infringements : []),
         results.infringements,
-        results.firstName,
-        results.lastName,
-        results.email,
-        results.role,
-        results.startDate,
-        results.jobTitle?.[0],
-        results.weeklycommittedHours,
-        undefined, // cc list
-        results.endDate,
+        results,
       );
 
       console.log('✅ Saved filterColor in DB:', results.filterColor);
@@ -2828,19 +2820,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
           $set: { infringementCount: status.infringements.length },
         });
 
-        await userHelper.notifyInfringements(
-          originalinfringements,
-          status.infringements,
-          status.firstName,
-          status.lastName,
-          status.email,
-          status.role,
-          status.startDate,
-          status.jobTitle[0],
-          status.weeklycommittedHours,
-          undefined, // cc list
-          status.endDate,
-        );
+        await userHelper.notifyInfringements(originalinfringements, status.infringements, status);
 
         res.status(200).json({
           _id: status._id,
@@ -2912,19 +2892,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
       if (!status) return res.status(404).send('No valid records found');
 
-      await userHelper.notifyInfringements(
-        originalinfringements,
-        status.infringements,
-        status.firstName,
-        status.lastName,
-        status.email,
-        status.role,
-        status.startDate,
-        status.jobTitle[0],
-        status.weeklycommittedHours,
-        undefined, // cc list
-        status.endDate,
-      );
+      await userHelper.notifyInfringements(originalinfringements, status.infringements, status);
 
       return res.status(200).json({
         _id: status._id,
@@ -2980,19 +2948,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         $set: { infringementCount: updated.infringements.length },
       });
 
-      await userHelper.notifyInfringements(
-        originalinfringements,
-        updated.infringements,
-        updated.firstName,
-        updated.lastName,
-        updated.email,
-        updated.role,
-        updated.startDate,
-        updated.jobTitle[0],
-        updated.weeklycommittedHours,
-        undefined, // cc list
-        updated.endDate,
-      );
+      await userHelper.notifyInfringements(originalinfringements, updated.infringements, updated);
 
       return res.status(200).json({
         _id: updated._id,

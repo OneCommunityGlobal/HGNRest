@@ -433,7 +433,7 @@ const addEditHistory = async (
         <hr style="border-top: 1px dashed #000;"/>
         <p><b>ADMINISTRATIVE DETAILS:</b></p>
         <p><b>Start Date:</b> ${moment(userprofile.startDate).utc().format('M-D-YYYY')}</p>
-        <p><b>Name:</b> ${userprofile.firstName} ${userprofile.lastName}</p>
+        <p><b>Name:</b> ${userprofile.firstName} ${userprofile.lastName}${userprofile.pronouns ? ` (${userprofile.pronouns})` : ''}</p>
         <p><b>Role:</b> ${userprofile.role}</p>
         <p><b>Title:</b> ${userprofile.userTitle || 'Volunteer'} </p>
         <p><b>Previous Blue Square Reasons: </b></p>
@@ -1022,15 +1022,9 @@ const timeEntrycontroller = function (TimeEntry) {
           );
           // if the time entry is related to a task, update the task hoursLogged
           if (taskId) {
-            await updateTaskLoggedHours(
-              taskId,
-              totalSeconds,
-              null,
-              null,
-              userprofile,
-              session,
-              { exact: Boolean(timeEntry.splitBatchId) },
-            );
+            await updateTaskLoggedHours(taskId, totalSeconds, null, null, userprofile, session, {
+              exact: Boolean(timeEntry.splitBatchId),
+            });
           }
         } else {
           updateUserprofileTangibleIntangibleHrs(
