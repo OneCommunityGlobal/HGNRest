@@ -47,10 +47,14 @@ const educationTaskSchema = new mongoose.Schema(
     ],
     type: {
       type: String,
+      required: true,
+      enum: ['read', 'write', 'practice', 'quiz', 'project'],
     },
     status: {
       type: String,
-      default: 'Assigned',
+      required: true,
+      enum: ['assigned', 'in_progress', 'completed', 'graded'],
+      default: 'assigned',
     },
     submissionStatus: {
       type: String,

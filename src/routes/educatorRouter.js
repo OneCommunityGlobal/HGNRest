@@ -22,6 +22,12 @@ router.patch('/lesson-plans/:id', lessonPlans.updateLessonPlan);
 
 // A concurrent upsert can lose the unique-index race. Only accept that outcome
 // after verifying the exact assignment exists; other database failures still fail.
+const subTaskTypes = new Map([
+  ['Write-only', 'write'],
+  ['Read-only', 'read'],
+  // Preserve the dashboard's previous missing-type fallback; keep the lesson-plan label unchanged.
+  ['Offline entry', 'read'],
+]);
 const DUPLICATE_KEY_CODE = 11000;
 const upsertAssignments = async (operations) => {
   try {
@@ -89,6 +95,12 @@ router.post('/assign-tasks', async (req, res) => {
         .json({ message: 'Lesson plan not found or it has no sub-tasks to assign.' });
     }
 
+    if (lessonPlan.subTasks.some((subTask) => !subTaskTypes.has(subTask.type))) {
+      return res.status(400).json({
+        message: 'Lesson plan contains a subtask type without a supported assignment mapping.',
+      });
+    }
+
     const eligibleStudents = await UserProfile.find({
       isActive: true,
       role: { $nin: ['Administrator', 'Owner', 'Manager'] },
@@ -108,29 +120,6 @@ router.post('/assign-tasks', async (req, res) => {
     eligibleStudents.forEach((student) => {
       const meetsPrerequisites = true;
 
-      // keeping this block commented for future reference
-      //   if (meetsPrerequisites) {
-      //     // FIXED: The logic now correctly iterates over lessonPlan.subTasks
-      //     if (lessonPlan.subTasks && lessonPlan.subTasks.length > 0) {
-      //         lessonPlan.subTasks.forEach(subTask => {
-      //             tasksToCreate.push({
-      //                 studentId: student._id,
-      //                 lessonPlanId,
-      //                 // FIXED: Use the 'title' property from the subTask
-      //                 title: subTask.name,
-      //                 assignedDate: assignmentDate,
-      //                 dueDate: subTask.dueDate,
-      //                 status: 'Assigned',
-      //             });
-      //         });
-      //         assignedCount++;
-      //     } else {
-      //         // If the lesson plan has no subtasks, we consider it "skipped" for this student.
-      //         skippedCount++;
-      //     }
-      //   } else {
-      //     skippedCount++;
-      //   }
       if (meetsPrerequisites) {
         if (lessonPlan.subTasks && lessonPlan.subTasks.length > 0) {
           lessonPlan.subTasks.forEach((subTask) => {
@@ -138,16 +127,16 @@ router.post('/assign-tasks', async (req, res) => {
               studentId: student._id,
               lessonPlanId,
               subTaskId: subTask._id,
+              name: subTask.name,
+              type: subTaskTypes.get(subTask.type),
+              assignedAt: assignmentDate,
+              dueAt: subTask.dueDate,
               title: subTask.name,
               assignedDate: assignmentDate,
               dueDate: subTask.dueDate,
-              status: 'Assigned',
+              status: 'assigned',
               assignedBy: assignerId,
             });
-            // keeping this block commented for future reference
-            // }
-            // else {
-            // }
           });
         } else {
           skippedCount++;

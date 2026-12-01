@@ -12,6 +12,7 @@ jest.mock('../models/userProfile', () => ({ find: jest.fn() }));
 jest.mock('../models/lessonPlanLog', () => ({ create: jest.fn(), find: jest.fn() }));
 const LessonPlan = require('../models/lessonPlan');
 const EducationTask = require('../models/educationTask');
+const ActualEducationTask = jest.requireActual('../models/educationTask');
 const UserProfile = require('../models/userProfile');
 const LessonPlanLog = require('../models/lessonPlanLog');
 const educatorRouter = require('./educatorRouter');
@@ -29,7 +30,7 @@ const taskId = '507f1f77bcf86cd799439011';
 const secondId = '507f1f77bcf86cd799439012';
 const thirdId = '507f1f77bcf86cd799439013';
 const payload = {
-  lessonPlanId: 'lesson-plan-1',
+  lessonPlanId: '507f1f77bcf86cd799439020',
   assignmentDate: '2026-11-17',
   isAutoAssigned: false,
   requestor: { requestorId: educatorId, role: 'Educator' },
@@ -48,11 +49,14 @@ beforeEach(() => {
   LessonPlan.findById.mockResolvedValue({
     createdBy: educatorId,
     subTasks: [
-      { _id: taskId, name: 'Task 1' },
-      { _id: secondId, name: 'Task 2' },
+      { _id: taskId, name: 'Task 1', type: 'Write-only', dueDate: '2026-11-20' },
+      { _id: secondId, name: 'Task 2', type: 'Read-only', dueDate: '2026-11-20' },
     ],
   });
-  UserProfile.find.mockResolvedValue([{ _id: 'student-1' }, { _id: 'student-2' }]);
+  UserProfile.find.mockResolvedValue([
+    { _id: '507f1f77bcf86cd799439021' },
+    { _id: '507f1f77bcf86cd799439022' },
+  ]);
   LessonPlanLog.create.mockResolvedValue({});
   // In-memory atomic insert simulation; no connection or database write is made.
   EducationTask.bulkWrite.mockImplementation(async (operations) => {
@@ -80,6 +84,71 @@ describe('POST /api/educator/assign-tasks', () => {
     );
   });
 
+  it('generates canonical task documents that pass the actual schema validation', async () => {
+    expect((await assign()).status).toBe(200);
+    stored.forEach((task) => {
+      const document = new ActualEducationTask(task);
+      expect(document.validateSync()).toBeUndefined();
+      expect(document.status).toBe('assigned');
+      expect(document.name).toBe(task.subTaskId === taskId ? 'Task 1' : 'Task 2');
+      expect(document.type).toBe(task.subTaskId === taskId ? 'write' : 'read');
+      expect(document.assignedAt.toISOString()).toBe('2026-11-17T00:00:00.000Z');
+      expect(document.dueAt.toISOString()).toBe('2026-11-20T00:00:00.000Z');
+    });
+  });
+
+  it('restores canonical status defaults and rejects missing or noncanonical types', () => {
+    expect(new ActualEducationTask().status).toBe('assigned');
+    expect(new ActualEducationTask().validateSync().errors.type.kind).toBe('required');
+    const invalid = new ActualEducationTask({ type: 'Offline entry', status: 'Assigned' });
+    expect(invalid.validateSync().errors.type.kind).toBe('enum');
+    expect(invalid.validateSync().errors.status.kind).toBe('enum');
+  });
+
+  it('assigns mixed types with valid schema values and preserves offline labels and progress on repeats', async () => {
+    const plan = await LessonPlan.findById();
+    plan.subTasks.push({
+      _id: thirdId,
+      name: 'Offline task',
+      type: 'Offline entry',
+      dueDate: '2026-11-20',
+    });
+    const originalPlan = JSON.parse(JSON.stringify(plan));
+    const response = await assign();
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ assignedCount: 6, skippedCount: 0 });
+    expect(stored.size).toBe(6);
+    stored.forEach((task) => {
+      const document = new ActualEducationTask(task);
+      expect(document.validateSync()).toBeUndefined();
+      expect(document.type).toBe(task.subTaskId === taskId ? 'write' : 'read');
+      expect(document.status).toBe('assigned');
+      expect(document.assignedAt.toISOString()).toBe('2026-11-17T00:00:00.000Z');
+      expect(document.dueAt.toISOString()).toBe('2026-11-20T00:00:00.000Z');
+    });
+    const offlineTask = [...stored.values()].find((task) => task.subTaskId === thirdId);
+    offlineTask.status = 'completed';
+    offlineTask.submission = 'existing submission';
+    const beforeRepeat = [...stored.values()].map((task) => ({ ...task }));
+    expect((await assign()).body).toEqual({ assignedCount: 0, skippedCount: 0 });
+    expect([...stored.values()]).toEqual(beforeRepeat);
+    expect(plan).toEqual(originalPlan);
+  });
+
+  it.each(['Unsupported', '', 'toString'])(
+    'rejects unsupported type %s before any writes',
+    async (type) => {
+      const plan = await LessonPlan.findById();
+      plan.subTasks.push({ _id: thirdId, name: 'Unsupported task', type });
+      const response = await assign();
+      expect(response.status).toBe(400);
+      expect(response.body.message).toContain('without a supported assignment mapping');
+      expect(EducationTask.bulkWrite).not.toHaveBeenCalled();
+      expect(LessonPlanLog.create).not.toHaveBeenCalled();
+      expect(UserProfile.find).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not reassign existing tasks on a repeated request', async () => {
     await assign();
     const response = await assign();
@@ -95,9 +164,9 @@ describe('POST /api/educator/assign-tasks', () => {
     LessonPlan.findById.mockResolvedValue({
       createdBy: educatorId,
       subTasks: [
-        { _id: taskId, name: 'Task 1' },
-        { _id: secondId, name: 'Task 2' },
-        { _id: thirdId, name: 'Task 3' },
+        { _id: taskId, name: 'Task 1', type: 'Write-only', dueDate: '2026-11-20' },
+        { _id: secondId, name: 'Task 2', type: 'Read-only', dueDate: '2026-11-20' },
+        { _id: thirdId, name: 'Task 3', type: 'Write-only', dueDate: '2026-11-20' },
       ],
     });
     expect((await assign()).body).toEqual({ assignedCount: 2, skippedCount: 0 });
@@ -129,7 +198,7 @@ describe('POST /api/educator/assign-tasks', () => {
   it('leaves legacy records without subTaskId untouched', async () => {
     const legacy = {
       lessonPlanId: payload.lessonPlanId,
-      studentId: 'student-1',
+      studentId: '507f1f77bcf86cd799439021',
       title: 'Task 1',
       status: 'Completed',
     };
@@ -157,7 +226,7 @@ describe('POST /api/educator/assign-tasks', () => {
     expect(stored.size).toBe(4);
     expect(EducationTask.exists).toHaveBeenCalledWith({
       lessonPlanId: payload.lessonPlanId,
-      studentId: 'student-1',
+      studentId: '507f1f77bcf86cd799439021',
       subTaskId: taskId,
     });
   });
@@ -217,7 +286,7 @@ describe('POST /api/educator/assign-tasks', () => {
   it('rejects missing subtask identity without creating legacy-style records', async () => {
     LessonPlan.findById.mockResolvedValue({
       createdBy: educatorId,
-      subTasks: [{ name: 'Missing ID' }],
+      subTasks: [{ name: 'Missing ID', type: 'Write-only', dueDate: '2026-11-20' }],
     });
     expect((await assign()).status).toBe(500);
     expect(EducationTask.bulkWrite).not.toHaveBeenCalled();
@@ -303,6 +372,7 @@ test('the unique index covers only ObjectId subtask assignments, preserving atom
   ]);
   const legacy = new Model({
     name: 'Legacy Task',
+    type: 'read',
     lessonPlanId: taskId,
     studentId: secondId,
     atomIds: [thirdId],

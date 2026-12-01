@@ -37,6 +37,7 @@ describe('lesson-plan assignment model schemas', () => {
   test('supports subtask assignment metadata while allowing legacy tasks', () => {
     const task = new EducationTask({
       name: 'Write a summary',
+      type: 'write',
       lessonPlanId: objectId(),
       subTaskId: objectId(),
       studentId: objectId(),
@@ -47,6 +48,7 @@ describe('lesson-plan assignment model schemas', () => {
     });
     const legacyTask = new EducationTask({
       name: 'Legacy task',
+      type: 'read',
       lessonPlanId: objectId(),
       studentId: objectId(),
     });
@@ -54,6 +56,7 @@ describe('lesson-plan assignment model schemas', () => {
     expect(task.validateSync()).toBeUndefined();
     expect(task.subTaskId).toBeInstanceOf(mongoose.Types.ObjectId);
     expect(legacyTask.validateSync()).toBeUndefined();
+    expect(legacyTask.subTaskId).toBeUndefined();
     expect(
       EducationTask.schema
         .indexes()
