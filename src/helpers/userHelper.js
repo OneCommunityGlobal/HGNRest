@@ -1990,7 +1990,7 @@ const userHelper = function () {
     const administrativeContent = {
       startDate: moment(user.startDate).utc().format('M-D-YYYY'),
       role: user.role,
-      userTitle: user.jobTitle,
+      userTitle: user.jobTitle?.[0],
       weeklycommittedHours: user.weeklycommittedHours,
       historyInfringements,
       isClosingOut: isClosingOut({ endDate: user.endDate }),
@@ -2003,9 +2003,8 @@ const userHelper = function () {
 
     const assignments = await BlueSquareEmailAssignment.find().populate('assignedTo').exec();
     const bccEmails = assignments.map((a) => a.email);
-    const infringementCCList = user.infringementCCList.map((u) => u.email);
-
-    const combinedCCList = [...new Set([...(infringementCCList || []), ...DEFAULT_CC_EMAILS])];
+    // Callers never passed a per-user CC list, so keep CC limited to the defaults
+    const combinedCCList = [...new Set(DEFAULT_CC_EMAILS)];
     const combinedBCCList = [...new Set([...(bccEmails || []), ...DEFAULT_BCC_EMAILS])];
 
     newInfringements.forEach((element) => {

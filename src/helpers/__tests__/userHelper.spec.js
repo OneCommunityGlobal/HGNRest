@@ -1739,3 +1739,58 @@ describe('resolveAutoReplyTemplate', () => {
     expect(resolveAutoReplyTemplate(20, 40, 6, 1, true, false)).toBe('COMPLETED_HOURS_25%_64.9%');
   });
 });
+
+describe('notifyInfringements', () => {
+  const { notifyInfringements } = userHelperFactory();
+
+  // Mimics a mongoose array of infringements
+  const asInfringements = (items) => {
+    const docs = items.map((item) => ({ ...item, _id: new mongoose.Types.ObjectId() }));
+    docs.toObject = () => docs;
+    return docs;
+  };
+
+  const baseUser = {
+    firstName: 'Test',
+    lastName: 'User',
+    email: 'user@example.com',
+    role: 'Volunteer',
+    startDate: '2026-01-04',
+    weeklycommittedHours: 10,
+  };
+
+  const sentInfringementEmails = () =>
+    emailSender.mock.calls.filter((args) => args.includes('New Infringement Assigned'));
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    emailSender.mockResolvedValue(true);
+  });
+
+  it('CCs only the default recipients, not the user infringementCCList', async () => {
+    const current = asInfringements([{ date: '2026-03-01', description: 'Missed hours' }]);
+
+    await notifyInfringements(asInfringements([]), current, {
+      ...baseUser,
+      jobTitle: ['Developer'],
+      infringementCCList: [{ email: 'extra@example.com' }],
+    });
+
+    const [call] = sentInfringementEmails();
+    expect(call[4]).toEqual(['onecommunityglobal@gmail.com', 'jae@onecommunityglobal.org']);
+  });
+
+  it('uses the first job title and falls back to Volunteer when there is none', async () => {
+    const current = asInfringements([{ date: '2026-03-01', description: 'Missed hours' }]);
+
+    await notifyInfringements(asInfringements([]), current, {
+      ...baseUser,
+      jobTitle: ['Developer', 'Mentor'],
+    });
+    await notifyInfringements(asInfringements([]), current, { ...baseUser, jobTitle: [] });
+
+    const [withTitle, withoutTitle] = sentInfringementEmails();
+    expect(withTitle[2]).toContain('<b>Title:</b> Developer ');
+    expect(withoutTitle[2]).toContain('<b>Title:</b> Volunteer ');
+  });
+});
