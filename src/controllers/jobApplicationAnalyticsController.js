@@ -179,6 +179,19 @@ function mergeAnswers(existingAnswers, incomingAnswers) {
   return [...incomingAnswers, ...protectedEntries];
 }
 
+/** Only persist http(s) resume URLs — reject javascript:/data: etc. */
+function sanitizeResumeUrl(value) {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 async function toApplicationDetail(application) {
   const form = application.formId
     ? await Form.findById(application.formId).select('title questions').lean()
@@ -191,7 +204,7 @@ async function toApplicationDetail(application) {
     respondent: application.respondent || 'Anonymous',
     email: application.email || '',
     submittedAt: application.submittedAt,
-    resumeUrl: application.resumeUrl || '',
+    resumeUrl: sanitizeResumeUrl(application.resumeUrl),
     answers: buildFormattedAnswers(application, form),
   };
 }
@@ -322,7 +335,7 @@ exports.createJobApplication = async (req, res) => {
       formId,
       respondent: String(req.body?.respondent || '').trim() || 'Anonymous',
       email,
-      resumeUrl: String(req.body?.resumeUrl || '').trim(),
+      resumeUrl: sanitizeResumeUrl(req.body?.resumeUrl),
       answers,
       submittedAt: req.body?.submittedAt ? new Date(req.body.submittedAt) : new Date(),
     });
@@ -368,7 +381,7 @@ exports.updateJobApplication = async (req, res) => {
       application.email = email;
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'resumeUrl')) {
-      application.resumeUrl = String(req.body.resumeUrl || '').trim();
+      application.resumeUrl = sanitizeResumeUrl(req.body.resumeUrl);
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'answers')) {
       let incoming;
