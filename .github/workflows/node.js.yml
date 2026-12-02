@@ -102,6 +102,36 @@ jobs:
         name: backend-coverage-report
         path: coverage/
 
+  tracker:
+    # Keeps the "Unit test tracker" issue up to date (it replaces the unit test spreadsheet).
+    # Runs only after a merge to development, so the list always matches the code that merged.
+    name: Update Unit Test Tracker
+    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+    runs-on: ubuntu-latest
+    needs: test
+    permissions:
+      contents: read
+      issues: write
+    steps:
+    - name: Download coverage report
+      uses: actions/download-artifact@v4
+      with:
+        name: backend-coverage-report
+        path: coverage/
+
+    - name: Create or update the tracker issue
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        TITLE: Unit test tracker
+      run: |
+        number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" \
+          --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" | head -n 1)
+        if [ -z "$number" ]; then
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file coverage/unit-test-tracker.md
+        else
+          gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file coverage/unit-test-tracker.md
+        fi
+
   sonar:
     name: SonarCloud Scan
     runs-on: ubuntu-latest

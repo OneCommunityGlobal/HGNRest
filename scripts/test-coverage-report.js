@@ -6,6 +6,8 @@
  * Output:
  *  - coverage/test-coverage-report.md (uploaded as an artifact)
  *  - the same Markdown in the GitHub Actions job summary when GITHUB_STEP_SUMMARY is set
+ *  - coverage/unit-test-tracker.md, the body of the "Unit test tracker" issue that CI keeps
+ *    up to date after every merge to development
  *
  * On pull requests (BASE_REF set), it also lists the source files the PR changes with their
  * coverage, and fails when a NEW source file in a checked folder has less function coverage than
@@ -22,6 +24,7 @@ const ROOT = path.resolve(__dirname, '..');
 const COVERAGE_DIR = path.resolve(ROOT, process.env.COVERAGE_DIR || 'coverage');
 const SUMMARY_FILE = path.join(COVERAGE_DIR, 'coverage-summary.json');
 const REPORT_FILE = path.join(COVERAGE_DIR, 'test-coverage-report.md');
+const TRACKER_FILE = path.join(COVERAGE_DIR, 'unit-test-tracker.md');
 const MIN_NEW_FILE_COVERAGE = Number(process.env.MIN_NEW_FILE_COVERAGE || 50);
 const { BASE_REF } = process.env;
 
@@ -86,6 +89,46 @@ function changedFiles() {
 function folderOf(file) {
   const parts = file.split('/');
   return parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0];
+}
+
+// Body of the "Unit test tracker" GitHub issue, rewritten by CI after every merge to development.
+// It replaces the manual spreadsheet: files leave the list on their own once they get a test file.
+function buildTracker(untested, checkedCount, total) {
+  const { GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SHA } = process.env;
+  const runLink =
+    GITHUB_RUN_ID && GITHUB_REPOSITORY
+      ? ` by [this CI run](${GITHUB_SERVER_URL || 'https://github.com'}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})`
+      : '';
+  const commit = GITHUB_SHA ? ` at commit ${GITHUB_SHA.slice(0, 7)}` : '';
+  const done = checkedCount - untested.length;
+  const lines = [
+    `_Updated automatically${runLink}${commit} on ${new Date().toISOString().slice(0, 10)}. Don't edit this text by hand: the next merge to development overwrites it. Use comments instead._`,
+    '',
+    '### How to use this list',
+    '1. Pick a file below and comment "Taking `<file path>`" so nobody else starts the same one.',
+    '2. Write unit tests in a test file named after it, for example `__tests__/<fileName>.test.js`.',
+    '3. When your PR merges into development, the file drops off this list on its own.',
+    '',
+    `**Progress:** ${done} of ${checkedCount} files in ${CHECKED_FOLDERS.map((d) => `\`${d}\``).join(', ')} are tested (their own test file, or at least ${MIN_NEW_FILE_COVERAGE}% of their functions covered). **${untested.length} left.**`,
+    `**Overall coverage:** lines ${pct(total.lines.pct)}, functions ${pct(total.functions.pct)}, branches ${pct(total.branches.pct)}.`,
+    '',
+    'New files in these folders already need tests before they can merge (the "Unit Tests and Coverage" check), so this list only gets shorter.',
+    '',
+  ];
+  CHECKED_FOLDERS.forEach((dir) => {
+    const inDir = untested
+      .filter((r) => r.file.startsWith(`${dir}/`))
+      .sort((a, b) => a.file.localeCompare(b.file));
+    if (!inDir.length) return;
+    lines.push(`### \`${dir}\` (${inDir.length} left)`, '');
+    inDir.forEach((r) =>
+      lines.push(
+        `- \`${r.file.slice(dir.length + 1)}\` (${pct(r.functions)} of functions covered)`,
+      ),
+    );
+    lines.push('');
+  });
+  return lines.join('\n');
 }
 
 function main() {
@@ -191,6 +234,10 @@ function main() {
 
   const markdown = out.join('\n');
   fs.writeFileSync(REPORT_FILE, markdown);
+  // A file is done for the tracker if it has its own test file or is already tested elsewhere
+  // to the same bar new files must meet, so nobody redoes tests that already exist.
+  const stillNeeded = untested.filter((r) => r.functions < MIN_NEW_FILE_COVERAGE);
+  fs.writeFileSync(TRACKER_FILE, buildTracker(stillNeeded, checkedRows.length, total));
   if (process.env.GITHUB_STEP_SUMMARY)
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
 
