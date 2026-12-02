@@ -18,6 +18,14 @@ const END_OF_DAY_MS = 999;
 const MS_PER_DAY = 86400000;
 const TOP_ISSUES_LIMIT = 5;
 
+const toSanitizedStringArray = (value, maxLen) => {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const out = value
+    .filter((item) => item !== null && item !== undefined)
+    .map((item) => String(item).slice(0, maxLen));
+  return out.length > 0 ? out : null;
+};
+
 const buildOpenOrClosedAfter = (start) => [{ status: 'open' }, { closedDate: { $gte: start } }];
 
 const omitUndefined = (obj) =>
