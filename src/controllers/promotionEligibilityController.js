@@ -293,7 +293,7 @@ const promotionEligibilityController = function (
 
     const merged = new Map();
     userIds.forEach((userId) => {
-      const key = userId.toString();
+      const key = typeof userId === 'string' ? userId : userId.toString();
       merged.set(key, mergeWeeklyCounts(taskCounts.get(key) || [], prEntryCounts.get(key) || []));
     });
 

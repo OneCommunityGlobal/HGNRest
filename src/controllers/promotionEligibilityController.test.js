@@ -21,7 +21,7 @@ jest.mock('../models/hgnFormResponse', () => ({
 const mongoose = require('mongoose');
 const { hasPermission } = require('../utilities/permissions');
 const PromotionDetail = require('../models/promotionDetail');
-const FormResponse = require('../models/hgnFormResponse');
+require('../models/hgnFormResponse');
 const { QUALIFYING_REVIEW_RATINGS } = require('../helpers/prEntryHelper');
 const promotionEligibilityController = require('./promotionEligibilityController');
 
