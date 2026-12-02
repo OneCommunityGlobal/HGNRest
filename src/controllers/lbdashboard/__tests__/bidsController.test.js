@@ -85,6 +85,20 @@ describe('bidsController - postBids', () => {
     );
   });
 
+  it('returns HTTP 200 when dates are in ISO format', async () => {
+    req.body.startDate = '2026-12-01';
+    req.body.endDate = '2026-12-05';
+
+    await controller.postBids(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: true,
+      }),
+    );
+  });
+
   it('returns HTTP 400 when the email is invalid', async () => {
     Users.findOne.mockResolvedValue(null);
 

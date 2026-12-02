@@ -26,6 +26,10 @@ const parseDate = (dateStr) => {
     return new Date(Number.NaN);
   }
 
+  if (!dateStr.includes('/')) {
+    return new Date(dateStr);
+  }
+
   const [month, day, year] = dateStr.split('/');
   return new Date(`${month}-${day}-${year}`);
 };
