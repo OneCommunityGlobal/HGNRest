@@ -202,7 +202,8 @@ async function toApplicationDetail(application) {
  */
 exports.listJobApplications = async (req, res) => {
   try {
-    const requestor = req.body?.requestor || req.user;
+    // Auth middleware sets req.user from the JWT — never trust body.requestor.
+    const requestor = req.user;
     if (!(await canManageJobForms(requestor))) {
       return res.status(403).json({ message: 'You are not authorized to view job applications.' });
     }
@@ -260,7 +261,7 @@ exports.listJobApplications = async (req, res) => {
  */
 exports.getJobApplicationById = async (req, res) => {
   try {
-    const requestor = req.body?.requestor || req.user;
+    const requestor = req.user;
     if (!(await canManageJobForms(requestor))) {
       return res.status(403).json({ message: 'You are not authorized to view job applications.' });
     }
@@ -288,7 +289,7 @@ exports.getJobApplicationById = async (req, res) => {
  */
 exports.createJobApplication = async (req, res) => {
   try {
-    const requestor = req.body?.requestor || req.user;
+    const requestor = req.user;
     if (!(await canManageJobForms(requestor))) {
       return res
         .status(403)
@@ -339,7 +340,7 @@ exports.createJobApplication = async (req, res) => {
  */
 exports.updateJobApplication = async (req, res) => {
   try {
-    const requestor = req.body?.requestor || req.user;
+    const requestor = req.user;
     if (!(await canManageJobForms(requestor))) {
       return res
         .status(403)
@@ -393,7 +394,7 @@ exports.updateJobApplication = async (req, res) => {
  */
 exports.deleteJobApplication = async (req, res) => {
   try {
-    const requestor = req.body?.requestor || req.user;
+    const requestor = req.user;
     if (!(await canManageJobForms(requestor))) {
       return res
         .status(403)
@@ -423,7 +424,7 @@ exports.deleteJobApplication = async (req, res) => {
  */
 exports.getJobApplicationsSummary = async (req, res) => {
   try {
-    const requestor = req.body?.requestor || req.user;
+    const requestor = req.user;
     if (!(await canManageJobForms(requestor))) {
       return res.status(403).json({ message: 'You are not authorized to view job applications.' });
     }

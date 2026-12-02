@@ -53,7 +53,21 @@ describe('jobApplicationAnalyticsController', () => {
   describe('listJobApplications', () => {
     it('returns 403 when the requestor cannot manage job forms', async () => {
       canManageJobForms.mockResolvedValue(false);
-      await listJobApplications({ query: {}, body: { requestor: { role: 'Volunteer' } } }, res);
+      await listJobApplications({ query: {}, user: { role: 'Volunteer' } }, res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(Response.countDocuments).not.toHaveBeenCalled();
+    });
+
+    it('ignores forged body.requestor and requires req.user from auth', async () => {
+      canManageJobForms.mockResolvedValue(false);
+      await listJobApplications(
+        {
+          query: {},
+          body: { requestor: { role: 'Owner', requestorId: 'forged' } },
+        },
+        res,
+      );
+      expect(canManageJobForms).toHaveBeenCalledWith(undefined);
       expect(res.status).toHaveBeenCalledWith(403);
       expect(Response.countDocuments).not.toHaveBeenCalled();
     });
@@ -74,7 +88,7 @@ describe('jobApplicationAnalyticsController', () => {
       Response.countDocuments = jest.fn().mockResolvedValue(1);
       Response.aggregate = jest.fn().mockResolvedValue(items);
 
-      await listJobApplications({ query: {}, body: { requestor: { role: 'Owner' } } }, res);
+      await listJobApplications({ query: {}, user: { role: 'Owner' } }, res);
 
       expect(Response.countDocuments).toHaveBeenCalled();
       expect(Response.aggregate).toHaveBeenCalled();
@@ -100,7 +114,7 @@ describe('jobApplicationAnalyticsController', () => {
             limit: '500',
             sort: 'asc',
           },
-          body: { requestor: { role: 'Administrator' } },
+          user: { role: 'Administrator' },
         },
         res,
       );
@@ -123,7 +137,7 @@ describe('jobApplicationAnalyticsController', () => {
             from: '2026-01-01T00:00:00.000Z',
             to: '2026-01-31T23:59:59.000Z',
           },
-          body: { requestor: { role: 'Owner' } },
+          user: { role: 'Owner' },
         },
         res,
       );
@@ -179,7 +193,7 @@ describe('jobApplicationAnalyticsController', () => {
       await listJobApplications(
         {
           query: { formId: 'not-an-object-id', q: 'a+b*c?' },
-          body: { requestor: { role: 'Owner' } },
+          user: { role: 'Owner' },
         },
         res,
       );
@@ -193,7 +207,7 @@ describe('jobApplicationAnalyticsController', () => {
       Response.countDocuments = jest.fn().mockRejectedValue(new Error('db down'));
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
-      await listJobApplications({ query: {}, body: { requestor: { role: 'Owner' } } }, res);
+      await listJobApplications({ query: {}, user: { role: 'Owner' } }, res);
 
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({ message: 'Error fetching job applications.' });
@@ -204,7 +218,7 @@ describe('jobApplicationAnalyticsController', () => {
   describe('getJobApplicationsSummary', () => {
     it('returns 403 without manageJobForms', async () => {
       canManageJobForms.mockResolvedValue(false);
-      await getJobApplicationsSummary({ body: { requestor: { role: 'Volunteer' } } }, res);
+      await getJobApplicationsSummary({ user: { role: 'Volunteer' } }, res);
       expect(res.status).toHaveBeenCalledWith(403);
     });
 
@@ -227,7 +241,7 @@ describe('jobApplicationAnalyticsController', () => {
       Response.distinct = jest.fn().mockResolvedValue(['f1', 'f2']);
       Form.countDocuments = jest.fn().mockResolvedValue(8);
 
-      await getJobApplicationsSummary({ body: { requestor: { role: 'Owner' } } }, res);
+      await getJobApplicationsSummary({ user: { role: 'Owner' } }, res);
 
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith(
@@ -274,7 +288,7 @@ describe('jobApplicationAnalyticsController', () => {
       Response.countDocuments = jest.fn().mockRejectedValue(new Error('summary boom'));
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
-      await getJobApplicationsSummary({ body: { requestor: { role: 'Owner' } } }, res);
+      await getJobApplicationsSummary({ user: { role: 'Owner' } }, res);
 
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({
@@ -291,7 +305,7 @@ describe('jobApplicationAnalyticsController', () => {
     it('returns 403 without manageJobForms', async () => {
       canManageJobForms.mockResolvedValue(false);
       await getJobApplicationById(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Volunteer' } } },
+        { params: { applicationId: validId }, user: { role: 'Volunteer' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(403);
@@ -299,7 +313,7 @@ describe('jobApplicationAnalyticsController', () => {
 
     it('returns 400 for invalid ids', async () => {
       await getJobApplicationById(
-        { params: { applicationId: 'bad' }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: 'bad' }, user: { role: 'Owner' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(400);
@@ -333,7 +347,7 @@ describe('jobApplicationAnalyticsController', () => {
       });
 
       await getJobApplicationById(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
         res,
       );
 
@@ -360,17 +374,17 @@ describe('jobApplicationAnalyticsController', () => {
     it('returns 403 without manageJobForms', async () => {
       canManageJobForms.mockResolvedValue(false);
       await createJobApplication(
-        { body: { requestor: { role: 'Volunteer' }, formId, email: 'a@b.com' } },
+        { user: { role: 'Volunteer' }, body: { formId, email: 'a@b.com' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(403);
     });
 
     it('returns 400 when formId or email is missing', async () => {
-      await createJobApplication({ body: { requestor: { role: 'Owner' }, email: 'a@b.com' } }, res);
+      await createJobApplication({ user: { role: 'Owner' }, body: { email: 'a@b.com' } }, res);
       expect(res.status).toHaveBeenCalledWith(400);
 
-      await createJobApplication({ body: { requestor: { role: 'Owner' }, formId } }, res);
+      await createJobApplication({ user: { role: 'Owner' }, body: { formId } }, res);
       expect(res.status).toHaveBeenCalledWith(400);
     });
 
@@ -396,8 +410,8 @@ describe('jobApplicationAnalyticsController', () => {
 
       await createJobApplication(
         {
+          user: { role: 'Owner' },
           body: {
-            requestor: { role: 'Owner' },
             formId,
             respondent: 'Ada',
             email: 'ada@example.com',
@@ -425,7 +439,7 @@ describe('jobApplicationAnalyticsController', () => {
     it('returns 403 without manageJobForms', async () => {
       canManageJobForms.mockResolvedValue(false);
       await updateJobApplication(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Volunteer' } } },
+        { params: { applicationId: validId }, user: { role: 'Volunteer' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(403);
@@ -464,8 +478,8 @@ describe('jobApplicationAnalyticsController', () => {
       await updateJobApplication(
         {
           params: { applicationId: validId },
+          user: { role: 'Owner' },
           body: {
-            requestor: { role: 'Owner' },
             respondent: 'Ada',
             email: 'ada@example.com',
             answers: [{ questionId, answer: 'Updated' }],
@@ -495,7 +509,7 @@ describe('jobApplicationAnalyticsController', () => {
     it('returns 403 without manageJobForms', async () => {
       canManageJobForms.mockResolvedValue(false);
       await deleteJobApplication(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Volunteer' } } },
+        { params: { applicationId: validId }, user: { role: 'Volunteer' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(403);
@@ -507,7 +521,7 @@ describe('jobApplicationAnalyticsController', () => {
       });
 
       await deleteJobApplication(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
         res,
       );
 
@@ -521,7 +535,7 @@ describe('jobApplicationAnalyticsController', () => {
       });
 
       await deleteJobApplication(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
         res,
       );
 
@@ -530,7 +544,7 @@ describe('jobApplicationAnalyticsController', () => {
 
     it('returns 400 for invalid ids and 500 on delete failure', async () => {
       await deleteJobApplication(
-        { params: { applicationId: 'bad' }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: 'bad' }, user: { role: 'Owner' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(400);
@@ -540,7 +554,7 @@ describe('jobApplicationAnalyticsController', () => {
       });
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       await deleteJobApplication(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(500);
@@ -665,7 +679,7 @@ describe('jobApplicationAnalyticsController', () => {
         lean: jest.fn().mockResolvedValue(null),
       });
       await getJobApplicationById(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(404);
@@ -675,7 +689,7 @@ describe('jobApplicationAnalyticsController', () => {
       });
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       await getJobApplicationById(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(500);
@@ -689,7 +703,7 @@ describe('jobApplicationAnalyticsController', () => {
         }),
       });
       await createJobApplication(
-        { body: { requestor: { role: 'Owner' }, formId, email: 'a@b.com' } },
+        { user: { role: 'Owner' }, body: { formId, email: 'a@b.com' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(404);
@@ -701,8 +715,8 @@ describe('jobApplicationAnalyticsController', () => {
       });
       await createJobApplication(
         {
+          user: { role: 'Owner' },
           body: {
-            requestor: { role: 'Owner' },
             formId,
             email: 'a@b.com',
             answers: { not: 'array' },
@@ -715,7 +729,7 @@ describe('jobApplicationAnalyticsController', () => {
       Response.create = jest.fn().mockRejectedValue(new Error('create failed'));
       const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       await createJobApplication(
-        { body: { requestor: { role: 'Owner' }, formId, email: 'a@b.com', answers: [] } },
+        { user: { role: 'Owner' }, body: { formId, email: 'a@b.com', answers: [] } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(500);
@@ -724,14 +738,14 @@ describe('jobApplicationAnalyticsController', () => {
 
     it('update validates id/email/answers and handles missing docs and failures', async () => {
       await updateJobApplication(
-        { params: { applicationId: 'bad' }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: 'bad' }, user: { role: 'Owner' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(400);
 
       Response.findById = jest.fn().mockResolvedValue(null);
       await updateJobApplication(
-        { params: { applicationId: validId }, body: { requestor: { role: 'Owner' } } },
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
         res,
       );
       expect(res.status).toHaveBeenCalledWith(404);
@@ -758,7 +772,8 @@ describe('jobApplicationAnalyticsController', () => {
       await updateJobApplication(
         {
           params: { applicationId: validId },
-          body: { requestor: { role: 'Owner' }, email: '   ' },
+          user: { role: 'Owner' },
+          body: { email: '   ' },
         },
         res,
       );
@@ -767,8 +782,8 @@ describe('jobApplicationAnalyticsController', () => {
       await updateJobApplication(
         {
           params: { applicationId: validId },
+          user: { role: 'Owner' },
           body: {
-            requestor: { role: 'Owner' },
             resumeUrl: ' https://x/r ',
             answers: { bad: true },
           },
@@ -782,7 +797,8 @@ describe('jobApplicationAnalyticsController', () => {
       await updateJobApplication(
         {
           params: { applicationId: validId },
-          body: { requestor: { role: 'Owner' }, respondent: 'New' },
+          user: { role: 'Owner' },
+          body: { respondent: 'New' },
         },
         res,
       );

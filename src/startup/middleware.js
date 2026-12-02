@@ -87,24 +87,28 @@ module.exports = function (app) {
       return;
     }
 
+    // Normalize for auth decisions — Express route matching is case-insensitive,
+    // so exclusions must not rely on exact lowercase path strings alone.
     const pathOnly = req.originalUrl.split('?')[0];
+    const normalizedPath = pathOnly.toLowerCase();
 
     // Public job-application apply flow (no login):
-    // - GET form schemas so anonymous applicants can render the form
-    // - POST responses so anyone can submit an application
-    // NOT public:
-    // - GET /api/jobforms/:formId/responses (applicant PII — JWT + manageJobForms)
-    // - GET /api/jobforms/applications(+ /summary) (Owner/Admin CRM)
+    // Allow-list only the anonymous schema/list endpoints. CRM paths under
+    // /api/jobforms/applications(+ /summary /:id) always require JWT.
+    // - GET /api/jobforms/all
+    // - GET /api/jobforms/:formId  (single form schema; not "applications")
+    // - POST /api/jobforms/:formId/responses
     if (
       req.method === 'GET' &&
-      (pathOnly === '/api/jobforms/all' ||
-        (/^\/api\/jobforms\/[^/]+$/.test(pathOnly) && pathOnly !== '/api/jobforms/applications'))
+      (normalizedPath === '/api/jobforms/all' ||
+        (/^\/api\/jobforms\/[^/]+$/.test(normalizedPath) &&
+          normalizedPath !== '/api/jobforms/applications'))
     ) {
       next();
       return;
     }
 
-    if (pathOnly.match(/^\/api\/jobforms\/[^/]+\/responses$/) && req.method === 'POST') {
+    if (/^\/api\/jobforms\/[^/]+\/responses$/.test(normalizedPath) && req.method === 'POST') {
       next();
       return;
     }
