@@ -329,9 +329,7 @@ const reportsController = function () {
     const requestor = safeRequestorFromReq(req);
 
     try {
-      const allowed =
-        (await hasPermission(requestor, 'getWeeklySummaries')) ||
-        (await hasPermission(requestor, 'requestBio'));
+      const allowed = await hasPermission(requestor, 'getWeeklySummaries');
       if (!allowed) {
         return res.status(403).send('You are not authorized to view all users');
       }
