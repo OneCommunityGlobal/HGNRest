@@ -8,11 +8,11 @@ jest.mock('cron', () => ({
   }),
 }));
 
-// The real helper only has reActivateUser (capital A). The mock has the same names,
+// The real helper only has reactivateUser (lowercase a). The mock has the same names,
 // so calling a name the helper does not have fails here the same way it fails in production.
 jest.mock('../../helpers/userHelper', () =>
   jest.fn(() => ({
-    reActivateUser: jest.fn().mockResolvedValue(undefined),
+    reactivateUser: jest.fn().mockResolvedValue(undefined),
     finalizeUserEndDates: jest.fn().mockResolvedValue(undefined),
   })),
 );
@@ -40,25 +40,25 @@ describe('userProfileJobs, daily reactivation callback', () => {
   test('reactivates paused users and then finalizes end dates', async () => {
     await dailyCallback()();
 
-    expect(helper.reActivateUser).toHaveBeenCalledTimes(1);
+    expect(helper.reactivateUser).toHaveBeenCalledTimes(1);
     expect(helper.finalizeUserEndDates).toHaveBeenCalledTimes(1);
     expect(logger.logException).not.toHaveBeenCalled();
   });
 
   test('still finalizes end dates when reactivation throws', async () => {
-    helper.reActivateUser.mockRejectedValue(new Error('reactivate boom'));
+    helper.reactivateUser.mockRejectedValue(new Error('reactivate boom'));
 
     await dailyCallback()();
 
     expect(helper.finalizeUserEndDates).toHaveBeenCalledTimes(1);
     expect(logger.logException).toHaveBeenCalledWith(
       expect.any(Error),
-      'Daily cron: reActivateUser',
+      'Daily cron: reactivateUser',
     );
   });
 
   test('never rejects, so a failure cannot go unhandled inside cron', async () => {
-    helper.reActivateUser.mockRejectedValue(new Error('reactivate boom'));
+    helper.reactivateUser.mockRejectedValue(new Error('reactivate boom'));
     helper.finalizeUserEndDates.mockRejectedValue(new Error('finalize boom'));
 
     await expect(dailyCallback()()).resolves.toBeUndefined();

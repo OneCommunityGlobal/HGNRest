@@ -16,19 +16,34 @@ const userProfileJobs = () => {
     // '* * * * *', // Comment out for testing. Run Every minute.
     '0 0 * * 0', // Every Sunday, 12 AM.
     async () => {
+      // Each step is isolated. These jobs are unrelated to each other, and
+      // previously a throw in any of them silently took every later one with
+      // it, awardNewBadges included, which is why the Lead Team Badge was
+      // never assigned. Nothing surfaced because the rejection was unhandled
+      // inside a cron callback. summaryNotSubmittedJobs below already guards
+      // itself this way, it just does so for the whole callback at once; per
+      // job is what keeps one failure from hiding the others.
+      const run = async (name, job) => {
+        try {
+          await job();
+        } catch (error) {
+          logger.logException(error, `Sunday cron: ${name}`);
+        }
+      };
+
       const SUNDAY = 0;
       if (moment().tz('America/Los_Angeles').day() === SUNDAY) {
-        await userhelper.getProfileImagesFromWebsite();
-        await userhelper.assignBlueSquareForTimeNotMet();
-        await userhelper.applyMissedHourForCoreTeam();
-        await userhelper.emailWeeklySummariesForAllUsers();
-        await userhelper.deleteBlueSquareAfterYear();
-        await userhelper.deleteExpiredTokens();
+        await run('getProfileImagesFromWebsite', userhelper.getProfileImagesFromWebsite);
+        await run('assignBlueSquareForTimeNotMet', userhelper.assignBlueSquareForTimeNotMet);
+        await run('applyMissedHourForCoreTeam', userhelper.applyMissedHourForCoreTeam);
+        await run('emailWeeklySummariesForAllUsers', userhelper.emailWeeklySummariesForAllUsers);
+        await run('deleteBlueSquareAfterYear', userhelper.deleteBlueSquareAfterYear);
+        await run('deleteExpiredTokens', userhelper.deleteExpiredTokens);
 
         // New badge-related jobs
-        await badgeController.syncBadgeUsers();
+        await run('syncBadgeUsers', badgeController.syncBadgeUsers);
       }
-      await userhelper.awardNewBadges();
+      await run('awardNewBadges', userhelper.awardNewBadges);
       // await userhelper.weeklyCompanySummaryEmail(); - function does not exist, restore when added
     },
     null,
@@ -54,6 +69,7 @@ const userProfileJobs = () => {
         // Below calls will be removed once the combined function WeeklyAutoReplyEmailFunction is fully working in production
         // await userhelper.inCompleteHoursEmailFunction();
         // await userhelper.weeklyBlueSquareReminderFunction();
+        await userhelper.deleteOldTimeOffRequests();
       } catch (error) {
         console.error('Error during summaryNotSubmittedJobs:', error);
       }
@@ -73,13 +89,13 @@ const userProfileJobs = () => {
     // '* * * * *', // Comment out for testing. Run Every minute.
     '1 0 * * *', // Every day, 1 minute past midnight
     async () => {
-      // The helper is named reActivateUser. Calling reactivateUser threw every
-      // night, so nobody was reactivated on their date and finalizeUserEndDates
-      // never ran either. Each step is isolated so one failure cannot stop the other.
+      // Calling the helper by the wrong name threw every night, so nobody was reactivated
+      // and finalizeUserEndDates never ran. Each step is isolated so one failure cannot stop
+      // the other.
       try {
-        await userhelper.reActivateUser();
+        await userhelper.reactivateUser();
       } catch (error) {
-        logger.logException(error, 'Daily cron: reActivateUser');
+        logger.logException(error, 'Daily cron: reactivateUser');
       }
 
       try {
