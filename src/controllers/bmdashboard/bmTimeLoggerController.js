@@ -55,7 +55,7 @@ const bmTimeLoggerController = function (bmTimeLog) {
         timeLog = await bmTimeLog.create({
           project: projectObjectId,
           member: memberObjectId,
-          task: task || 'Default Task',
+          task: (typeof task === 'string' && task.trim()) || 'Default Task',
           status: 'ongoing',
           currentIntervalStarted: now,
           totalElapsedTime: 0,
