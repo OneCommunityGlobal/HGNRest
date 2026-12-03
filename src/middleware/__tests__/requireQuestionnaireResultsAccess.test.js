@@ -75,6 +75,15 @@ describe('requireQuestionnaireResultsAccess', () => {
     expect(findOneSpy).not.toHaveBeenCalled();
   });
 
+  it('should allow Core Team without checking questionnaire completion', async () => {
+    req.user.role = 'Core Team';
+
+    await requireQuestionnaireResultsAccess(req, res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(findOneSpy).not.toHaveBeenCalled();
+  });
+
   it('should allow users who completed the questionnaire', async () => {
     findOneSpy.mockResolvedValue({ user_id: 'user123' });
 
