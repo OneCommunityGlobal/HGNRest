@@ -7,6 +7,18 @@
 const mongoose = require('mongoose');
 
 const bmToolController = (BuildingTool, ToolType) => {
+  // Condition chosen in Add Tool for this tool type, if it's a valid tool item condition.
+  // A failed lookup never blocks the purchase; the item then keeps the model default.
+  const getToolTypeCondition = async (toolId) => {
+    try {
+      const toolType = await ToolType.findById(toolId);
+      const allowed = BuildingTool.schema?.path('condition')?.enumValues || [];
+      return allowed.includes(toolType?.condition) ? toolType.condition : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const fetchAllTools = (req, res) => {
     const populateFields = [
       {
@@ -139,6 +151,10 @@ const bmToolController = (BuildingTool, ToolType) => {
           project: projectId,
           purchaseRecord: [newPurchaseRecord],
         };
+        // Keep the condition chosen in Add Tool (it was saved on the tool type but not
+        // copied, so every new tool item got the model default "Like New").
+        const condition = await getToolTypeCondition(toolId);
+        if (condition) newDoc.condition = condition;
 
         // eslint-disable-next-line no-await-in-loop
         BuildingTool.create(newDoc)
