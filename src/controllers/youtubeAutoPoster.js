@@ -48,6 +48,7 @@ const preprocessTags = (value) => {
   try {
     return JSON.parse(trimmed);
   } catch (error) {
+    // NOSONAR: Invalid JSON string is passed through so tagsSchema reports a clear validation error.
     return value;
   }
 };
@@ -232,6 +233,19 @@ const createOAuthClient = () => {
 
 const getRequestorId = (req) => req.requestor?.requestorId || req.body?.requestor?.requestorId;
 
+const clearYoutubeSession = (req) => {
+  if (!req.session) return;
+  delete req.session.youtubeCredentials;
+  delete req.session.youtubeConnectedUserId;
+  delete req.session.youtubeOAuth;
+};
+
+const hasMismatchedConnectedUser = (req) => {
+  const requestorId = getRequestorId(req);
+  const connectedUserId = req.session?.youtubeConnectedUserId;
+  return Boolean(requestorId && connectedUserId && String(requestorId) !== String(connectedUserId));
+};
+
 const createYoutubeClient = (req) => {
   const oauthClient = createOAuthClient();
   const sessionCredentials = req.session?.youtubeCredentials?.refresh_token
@@ -241,6 +255,13 @@ const createYoutubeClient = (req) => {
   if (!sessionCredentials) {
     throw new Error(
       'No connected YouTube account found. Please connect your YouTube account first.',
+    );
+  }
+
+  if (hasMismatchedConnectedUser(req)) {
+    clearYoutubeSession(req);
+    throw new Error(
+      'Connected YouTube account belongs to a different session user. Please reconnect.',
     );
   }
 
@@ -303,9 +324,11 @@ const handleControllerError = (res, error) => {
     });
   }
 
-  const statusCode = error.response?.status || error.statusCode;
+  const rawStatus = Number(error.response?.status || error.statusCode);
   const safeStatusCode =
-    statusCode >= 400 && statusCode < HTTP_STATUS_UPPER_BOUND ? statusCode : 500;
+    Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < HTTP_STATUS_UPPER_BOUND
+      ? rawStatus
+      : 500;
   return res.status(safeStatusCode).json({
     success: false,
     message: getYoutubeErrorMessage(error),
@@ -389,11 +412,7 @@ const connectYoutubeAccount = async (req, res) => {
 };
 
 const disconnectYoutubeAccount = (req, res) => {
-  if (req.session) {
-    delete req.session.youtubeCredentials;
-    delete req.session.youtubeConnectedUserId;
-    delete req.session.youtubeOAuth;
-  }
+  clearYoutubeSession(req);
   return res.status(200).json({ success: true, connected: false });
 };
 
@@ -420,6 +439,11 @@ const getYoutubeConnectionStatus = async (req, res) => {
     const connected = Boolean(req.session?.youtubeCredentials?.refresh_token);
 
     if (!connected) {
+      return res.status(200).json({ success: true, connected: false });
+    }
+
+    if (hasMismatchedConnectedUser(req)) {
+      clearYoutubeSession(req);
       return res.status(200).json({ success: true, connected: false });
     }
 
