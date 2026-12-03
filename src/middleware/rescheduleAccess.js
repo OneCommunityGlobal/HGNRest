@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const RescheduleEvent = require('../models/rescheduleEvent');
 const Event = require('../models/event');
 const { hasPermission } = require('../utilities/permissions');
+const logger = require('../startup/logger');
 const { getRequestor, canManageEvent } = require('../utilities/communityEventAuthorization');
 const { COMMUNITY_PORTAL_PERMISSIONS: CP } = require('../constants/communityPortalRoles');
 
@@ -55,6 +56,7 @@ const requireRescheduleManager = async (req, res, next) => {
     }
     return next();
   } catch (error) {
+    logger.logException(error, 'requireRescheduleManager', { activityId: req.params?.activityId });
     return res.status(500).json({ message: 'Failed to check activity access' });
   }
 };

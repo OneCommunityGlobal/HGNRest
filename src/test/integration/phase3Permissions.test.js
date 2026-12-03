@@ -592,3 +592,293 @@ describe('Event rescheduling authorization', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('Event creation ignores server-controlled fields', () => {
+  it('drops ownership, counts, registrations and managed resources from the body', async () => {
+    const res = await request(app)
+      .post('/api/events')
+      .set(as('OrganizerA'))
+      .send(
+        baseEvent({
+          createdBy: users.OrganizerB,
+          currentAttendees: 99,
+          waitlist: [{ userId: users.Visitor }],
+          resources: [{ name: 'Fake registrant', userID: users.Visitor }],
+          managedResources: [{ name: 'Smuggled', managedBy: users.ResourceA }],
+          attendeesThreshold: 1,
+          status: 'Filling Fast',
+        }),
+      );
+    expect(res.status).toBe(201);
+    expect(res.body.createdBy).toBe(users.OrganizerA);
+    expect(res.body.currentAttendees).toBe(0);
+    expect(res.body.waitlist).toEqual([]);
+    expect(res.body.resources).toEqual([]);
+    expect(res.body.managedResources).toEqual([]);
+    expect(res.body.attendeesThreshold).toBe(15);
+    expect(res.body.status).toBe('Filling Fast');
+  });
+});
+
+describe('Event and managed-resource input validation', () => {
+  let event;
+  let resourceId;
+  const missingId = () => new mongoose.Types.ObjectId().toString();
+
+  beforeAll(async () => {
+    event = await createEventAs('OrganizerA', { title: 'Validation event' });
+    const res = await request(app)
+      .post(`/api/events/${event._id}/managed-resources`)
+      .set(as('OrganizerA'))
+      .send({ name: 'Tables', managedBy: '' });
+    expect(res.status).toBe(201);
+    expect(res.body.managedBy).toBeNull();
+    resourceId = res.body._id;
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('returns 400 for a bad event id and 404 for an unknown event', async () => {
+    const bad = await request(app).put('/api/events/not-an-id').set(as('Owner')).send({});
+    expect(bad.status).toBe(400);
+    const missing = await request(app).put(`/api/events/${missingId()}`).set(as('Owner')).send({});
+    expect(missing.status).toBe(404);
+  });
+
+  it('returns 400 when an event update fails validation', async () => {
+    const res = await request(app)
+      .put(`/api/events/${event._id}`)
+      .set(as('OrganizerA'))
+      .send({ type: 'Not a type' });
+    expect(res.status).toBe(400);
+  });
+
+  it('returns 500 when saving the event fails unexpectedly', async () => {
+    jest.spyOn(Event.prototype, 'save').mockRejectedValueOnce(new Error('db down'));
+    const res = await request(app)
+      .put(`/api/events/${event._id}`)
+      .set(as('OrganizerA'))
+      .send({ title: 'New title' });
+    expect(res.status).toBe(500);
+  });
+
+  it('returns 500 when the event lookup fails in the access check', async () => {
+    jest.spyOn(Event, 'findById').mockRejectedValueOnce(new Error('db down'));
+    const res = await request(app)
+      .put(`/api/events/${event._id}`)
+      .set(as('OrganizerA'))
+      .send({ title: 'x' });
+    expect(res.status).toBe(500);
+  });
+
+  it('validates new managed resources', async () => {
+    const post = (body) =>
+      request(app)
+        .post(`/api/events/${event._id}/managed-resources`)
+        .set(as('OrganizerA'))
+        .send(body);
+    expect((await post({ name: '   ' })).status).toBe(400);
+    expect((await post({ name: 'Chairs', managedBy: 'nobody' })).status).toBe(400);
+    expect((await post({ name: 'Chairs', status: 'stolen' })).status).toBe(400);
+    jest.spyOn(Event.prototype, 'save').mockRejectedValueOnce(new Error('db down'));
+    expect((await post({ name: 'Chairs' })).status).toBe(500);
+  });
+
+  it('validates managed-resource updates', async () => {
+    const put = (id, rid, body = {}) =>
+      request(app)
+        .put(`/api/events/${id}/managed-resources/${rid}`)
+        .set(as('OrganizerA'))
+        .send(body);
+    expect((await put('bad', resourceId)).status).toBe(400);
+    expect((await put(event._id, 'bad')).status).toBe(400);
+    expect((await put(missingId(), resourceId)).status).toBe(404);
+    expect((await put(event._id, missingId())).status).toBe(404);
+    expect((await put(event._id, resourceId, { managedBy: 'nobody' })).status).toBe(400);
+    expect((await put(event._id, resourceId, { status: 'stolen' })).status).toBe(400);
+
+    const assigned = await put(event._id, resourceId, { managedBy: users.ResourceA });
+    expect(assigned.body.managedBy).toBe(users.ResourceA);
+    const cleared = await put(event._id, resourceId, { managedBy: '' });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.managedBy).toBeNull();
+  });
+
+  it('returns 404 when removing a missing resource and 500 when the save fails', async () => {
+    const del = (rid) =>
+      request(app)
+        .delete(`/api/events/${event._id}/managed-resources/${rid}`)
+        .set(as('OrganizerA'));
+    expect((await del('bad')).status).toBe(404);
+    expect((await del(missingId())).status).toBe(404);
+    jest.spyOn(Event.prototype, 'save').mockRejectedValueOnce(new Error('db down'));
+    expect((await del(resourceId)).status).toBe(500);
+  });
+});
+
+describe('Event FAQ input validation', () => {
+  let event;
+  let faq;
+  const missingId = () => new mongoose.Types.ObjectId().toString();
+
+  beforeAll(async () => {
+    event = await createEventAs('OrganizerA', { title: 'FAQ validation event' });
+    const res = await request(app)
+      .post(`/api/events/${event._id}/faqs`)
+      .set(as('OrganizerA'))
+      .send({ question: 'Food?', answer: 'Snacks' });
+    expect(res.status).toBe(201);
+    expect(res.body.category).toBe('General');
+    faq = res.body;
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('returns 400 for a bad event id and 404 for an unknown event', async () => {
+    expect((await request(app).get('/api/events/bad/faqs').set(as('Visitor'))).status).toBe(400);
+    const missing = await request(app).get(`/api/events/${missingId()}/faqs`).set(as('Visitor'));
+    expect(missing.status).toBe(404);
+  });
+
+  it('rejects missing or oversized fields on create', async () => {
+    const post = (body) =>
+      request(app).post(`/api/events/${event._id}/faqs`).set(as('OrganizerA')).send(body);
+    expect((await post({ question: '', answer: 'A' })).status).toBe(400);
+    expect((await post({ question: 'Q?', answer: ' ' })).status).toBe(400);
+    expect((await post({ question: 'Q'.repeat(1001), answer: 'A' })).status).toBe(400);
+    expect((await post({ question: 'Q?', answer: 'A'.repeat(10001) })).status).toBe(400);
+    expect((await post({ question: 'Q?', answer: 'A', category: 'C'.repeat(201) })).status).toBe(
+      400,
+    );
+  });
+
+  it('validates updates and keeps unchanged fields', async () => {
+    const put = (id, body) =>
+      request(app).put(`/api/events/${event._id}/faqs/${id}`).set(as('OrganizerA')).send(body);
+    expect((await put('bad', { answer: 'x' })).status).toBe(400);
+    expect((await put(faq._id, { answer: '' })).status).toBe(400);
+
+    const recategorized = await put(faq._id, { category: '' });
+    expect(recategorized.status).toBe(200);
+    expect(recategorized.body.category).toBe('General');
+    expect(recategorized.body.question).toBe('Food?');
+
+    const renamed = await put(faq._id, { question: 'Lunch?', category: 'Food' });
+    expect(renamed.body.question).toBe('Lunch?');
+    expect(renamed.body.answer).toBe('Snacks');
+    expect(renamed.body.category).toBe('Food');
+  });
+
+  it('returns 500 when the database fails', async () => {
+    jest.spyOn(FAQ, 'find').mockImplementationOnce(() => {
+      throw new Error('db down');
+    });
+    expect(
+      (await request(app).get(`/api/events/${event._id}/faqs`).set(as('Visitor'))).status,
+    ).toBe(500);
+
+    jest.spyOn(FAQ, 'create').mockRejectedValueOnce(new Error('db down'));
+    const create = await request(app)
+      .post(`/api/events/${event._id}/faqs`)
+      .set(as('OrganizerA'))
+      .send({ question: 'Q?', answer: 'A' });
+    expect(create.status).toBe(500);
+
+    jest.spyOn(FAQ.prototype, 'save').mockRejectedValueOnce(new Error('db down'));
+    const update = await request(app)
+      .put(`/api/events/${event._id}/faqs/${faq._id}`)
+      .set(as('OrganizerA'))
+      .send({ answer: 'More snacks' });
+    expect(update.status).toBe(500);
+
+    jest.spyOn(FAQ, 'deleteOne').mockRejectedValueOnce(new Error('db down'));
+    const del = await request(app)
+      .delete(`/api/events/${event._id}/faqs/${faq._id}`)
+      .set(as('OrganizerA'));
+    expect(del.status).toBe(500);
+  });
+
+  it('the site-wide routes still manage ordinary FAQs', async () => {
+    const site = await FAQ.create({ question: 'Site FAQ?', answer: 'Yes', createdBy: users.Owner });
+    const put = await request(app)
+      .put(`/api/faqs/${site._id}`)
+      .set(as('Owner'))
+      .send({ question: 'Site FAQ?', answer: 'Still yes' });
+    expect(put.status).toBe(200);
+    const del = await request(app).delete(`/api/faqs/${site._id}`).set(as('Owner'));
+    expect(del.status).toBe(200);
+    const eventDel = await request(app).delete(`/api/faqs/${faq._id}`).set(as('Owner'));
+    expect(eventDel.status).toBe(404);
+  });
+});
+
+describe('Self check-in edge cases', () => {
+  let eventId;
+
+  beforeAll(async () => {
+    const event = await Event.create({ ...baseEvent(), createdBy: users.OrganizerA });
+    eventId = event._id.toString();
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  const checkIn = (key, id = eventId) =>
+    request(app).post(`/api/attendance/event/${id}/check-in`).set(as(key));
+
+  it('returns 404 for an unknown event', async () => {
+    expect((await checkIn('Visitor', new mongoose.Types.ObjectId().toString())).status).toBe(404);
+  });
+
+  it('checks in a participant who already has a pending record', async () => {
+    await AttendanceLog.create({
+      eventId,
+      participantId: users.ResourceB,
+      participantExternalId: users.ResourceB,
+      participantName: 'ResourceB Tester',
+      status: 'pending',
+    });
+    const res = await checkIn('ResourceB');
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('checked_in');
+    expect(res.body.checkInTime).toBeTruthy();
+  });
+
+  it('returns 404 when the signed-in account has no profile', async () => {
+    jest.spyOn(UserProfile, 'findById').mockReturnValueOnce({
+      select: () => ({ lean: async () => null }),
+    });
+    expect((await checkIn('Owner')).status).toBe(404);
+  });
+
+  it('returns 409 on a duplicate record and 500 on other database errors', async () => {
+    jest
+      .spyOn(AttendanceLog, 'create')
+      .mockRejectedValueOnce(Object.assign(new Error('dup'), { code: 11000 }));
+    expect((await checkIn('Admin')).status).toBe(409);
+    jest.spyOn(AttendanceLog, 'create').mockRejectedValueOnce(new Error('db down'));
+    expect((await checkIn('Admin')).status).toBe(500);
+  });
+});
+
+describe('Reschedule access edge cases', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const notify = (id) =>
+    request(app)
+      .post(`/api/communityportal/activities/${id}/reschedule/notify`)
+      .set(as('OrganizerA'))
+      .send({ options: [], reason: 'x', timezone: 'UTC' });
+
+  it('returns 400 for a malformed activity id', async () => {
+    expect((await notify('not-an-id')).status).toBe(400);
+  });
+
+  it('returns 500 when the ownership lookup fails', async () => {
+    jest.spyOn(RescheduleEvent, 'findById').mockImplementationOnce(() => {
+      throw new Error('db down');
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'info').mockImplementation(() => {});
+    expect((await notify(new mongoose.Types.ObjectId().toString())).status).toBe(500);
+  });
+});

@@ -25,7 +25,7 @@ const rolesController = function (Role) {
     // One definition per role: block 'Visitor' when 'visitor' (or 'Visitor ') already exists.
     const existingRole = await Role.findOne({
       roleName: {
-        $regex: `^\\s*${roleName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`,
+        $regex: String.raw`^\s*${roleName.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}\s*$`,
         $options: 'i',
       },
     });

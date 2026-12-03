@@ -215,16 +215,14 @@ const pickFields = (source, fields) =>
     return picked;
   }, {});
 
+// Fields a client may set when creating an event. Ownership (createdBy), attendee counts, the
+// waitlist, registrations and managed resources are server-controlled.
+const CREATABLE_EVENT_FIELDS = [...EDITABLE_EVENT_FIELDS, 'status'];
+
 const createEvent = async (req, res) => {
   try {
     const requestor = getRequestor(req);
-    // Ownership and attendance bookkeeping are server-controlled.
-    const eventData = { ...(req.body || {}) };
-    ['createdBy', 'currentAttendees', 'waitlist', 'requestor', 'managedResources'].forEach(
-      (key) => {
-        delete eventData[key];
-      },
-    );
+    const eventData = pickFields(req.body, CREATABLE_EVENT_FIELDS);
     const newEvent = new Event({ ...eventData, createdBy: requestor?.requestorId });
     const savedEvent = await newEvent.save();
     res.status(201).json(savedEvent);

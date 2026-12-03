@@ -282,7 +282,7 @@ const attendanceController = () => {
 
       const existing = await AttendanceLog.findOne({
         eventId: event._id,
-        $or: [{ participantId }, { participantExternalId: participantId.toString() }],
+        $or: [{ participantId }, { participantExternalId: participantId.toHexString() }],
       });
       if (existing) {
         if (existing.status === 'checked_in') {
@@ -312,7 +312,7 @@ const attendanceController = () => {
         // The {eventId, participantExternalId} index is sparse, so records without an external
         // id all index as null and collide after the first one per event. Storing the account
         // id keeps each self check-in unique per user per event.
-        participantExternalId: participantId.toString(),
+        participantExternalId: participantId.toHexString(),
         participantName:
           `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || 'Participant',
         participantEmail: profile.email,
