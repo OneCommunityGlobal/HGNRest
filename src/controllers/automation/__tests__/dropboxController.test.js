@@ -45,6 +45,9 @@ describe('Dropbox Controller', () => {
     req = {
       body: {},
       query: {},
+      user: {
+        requestorId: 'user123',
+      },
     };
 
     res = {
@@ -666,20 +669,35 @@ describe('Dropbox Controller', () => {
   });
 
   describe('checkDropboxAccess', () => {
-    it('should return 400 when userId is missing', async () => {
-      req.query = {};
+    it('should return 401 when user is not authenticated', async () => {
+      req.user = undefined;
 
       await checkDropboxAccess(req, res);
 
-      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.status).toHaveBeenCalledWith(401);
       expect(res.json).toHaveBeenCalledWith({
-        message: 'User ID is required',
+        message: 'User not authenticated',
       });
       expect(appAccessService.getAppAccess).not.toHaveBeenCalled();
     });
 
-    it('should return eligible true when Dropbox status is active', async () => {
-      req.query = { userId: 'user123' };
+    it('should allow users to check their own Dropbox access without providing userId', async () => {
+      appAccessService.getAppAccess.mockResolvedValue({
+        status: 'active',
+      });
+
+      await checkDropboxAccess(req, res);
+
+      expect(appAccessService.getAppAccess).toHaveBeenCalledWith('user123', 'dropbox');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({
+        eligible: true,
+        status: 'active',
+      });
+    });
+
+    it('should allow users to check their own Dropbox access with userId', async () => {
+      req.query.userId = 'user123';
 
       appAccessService.getAppAccess.mockResolvedValue({
         status: 'active',
@@ -695,9 +713,31 @@ describe('Dropbox Controller', () => {
       });
     });
 
-    it('should return eligible true when Dropbox status is invited', async () => {
-      req.query = { userId: 'user123' };
+    it('should return 403 when requesting another user Dropbox access', async () => {
+      req.query.userId = 'anotherUser';
 
+      await checkDropboxAccess(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Not authorized to check this user Dropbox access',
+      });
+      expect(appAccessService.getAppAccess).not.toHaveBeenCalled();
+    });
+
+    it('should return 400 when userId is not a string', async () => {
+      req.query.userId = ['user123'];
+
+      await checkDropboxAccess(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Invalid user ID',
+      });
+      expect(appAccessService.getAppAccess).not.toHaveBeenCalled();
+    });
+
+    it('should return eligible true when Dropbox status is invited', async () => {
       appAccessService.getAppAccess.mockResolvedValue({
         status: 'invited',
       });
@@ -712,14 +752,13 @@ describe('Dropbox Controller', () => {
     });
 
     it('should return eligible false when Dropbox status is inactive', async () => {
-      req.query = { userId: 'user123' };
-
       appAccessService.getAppAccess.mockResolvedValue({
         status: 'inactive',
       });
 
       await checkDropboxAccess(req, res);
 
+      expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({
         eligible: false,
         status: 'inactive',
@@ -727,8 +766,6 @@ describe('Dropbox Controller', () => {
     });
 
     it('should return eligible false when no Dropbox access record exists', async () => {
-      req.query = { userId: 'user123' };
-
       appAccessService.getAppAccess.mockResolvedValue(null);
 
       await checkDropboxAccess(req, res);
@@ -741,12 +778,11 @@ describe('Dropbox Controller', () => {
     });
 
     it('should return eligible false when access status is missing', async () => {
-      req.query = { userId: 'user123' };
-
       appAccessService.getAppAccess.mockResolvedValue({});
 
       await checkDropboxAccess(req, res);
 
+      expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({
         eligible: false,
         status: 'none',
@@ -754,23 +790,20 @@ describe('Dropbox Controller', () => {
     });
 
     it('should return eligible false and log the error when lookup fails', async () => {
-      req.query = { userId: 'user123' };
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
-      const error = new Error('Database connection failed');
-      appAccessService.getAppAccess.mockRejectedValue(error);
-
-      const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      appAccessService.getAppAccess.mockRejectedValue(new Error('Database error'));
 
       await checkDropboxAccess(req, res);
 
-      expect(consoleSpy).toHaveBeenCalledWith('Failed to check Dropbox access:', error);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({
         eligible: false,
         status: 'none',
       });
+      expect(consoleErrorSpy).toHaveBeenCalled();
 
-      consoleSpy.mockRestore();
+      consoleErrorSpy.mockRestore();
     });
   });
 });

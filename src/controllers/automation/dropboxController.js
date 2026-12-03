@@ -226,14 +226,30 @@ async function getFolderDetails(req, res) {
 }
 
 async function checkDropboxAccess(req, res) {
-  const { userId } = req.query;
+  const requestorId = req.user?.requestorId;
 
-  if (!userId) {
-    return res.status(400).json({ message: 'User ID is required' });
+  if (!requestorId) {
+    return res.status(401).json({
+      message: 'User not authenticated',
+    });
+  }
+
+  const userId = req.query.userId || requestorId;
+
+  if (typeof userId !== 'string') {
+    return res.status(400).json({
+      message: 'Invalid user ID',
+    });
+  }
+
+  if (userId !== requestorId) {
+    return res.status(403).json({
+      message: 'Not authorized to check this user Dropbox access',
+    });
   }
 
   try {
-    const appAccess = await appAccessService.getAppAccess(userId, 'dropbox');
+    const appAccess = await appAccessService.getAppAccess(requestorId, 'dropbox');
 
     const eligible = ['active', 'invited'].includes(appAccess?.status);
 
