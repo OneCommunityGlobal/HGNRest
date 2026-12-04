@@ -11,6 +11,14 @@ const MIN_DESCRIPTION_LENGTH = 10;
 const MAX_DESCRIPTION_LENGTH = 500;
 const INJURY_COUNT = 1;
 
+const MAX_TIMEZONE_OFFSET_HOURS = 14;
+const MINUTES_PER_HOUR = 60;
+const SECONDS_PER_MINUTE = 60;
+const MILLISECONDS_PER_SECOND = 1000;
+
+const MAX_TIMEZONE_OFFSET_MS =
+  MAX_TIMEZONE_OFFSET_HOURS * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * MILLISECONDS_PER_SECOND;
+
 const parseIncidentDate = (value) => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return null;
@@ -50,8 +58,9 @@ const validateDescription = (value) => {
   return true;
 };
 
-const getTodayUTC = () => {
-  const today = new Date();
+// Accept calendar dates that are today in any supported time zone (up to UTC+14).
+const getLatestCalendarDate = () => {
+  const today = new Date(Date.now() + MAX_TIMEZONE_OFFSET_MS);
 
   return new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
 };
@@ -71,7 +80,7 @@ const validateInjuryPayload = (body) => {
     };
   }
 
-  if (incidentDate > getTodayUTC()) {
+  if (incidentDate > getLatestCalendarDate()) {
     return {
       error: 'Incident date cannot be in the future.',
     };

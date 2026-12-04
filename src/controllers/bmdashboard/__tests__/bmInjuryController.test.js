@@ -93,6 +93,46 @@ describe('POST injury', () => {
     expect(injurySeverity.create).not.toHaveBeenCalled();
   });
 
+  describe('calendar date validation across time zones', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    test.each([
+      ['2026-11-24T21:30:00.000Z', '2026-11-25'],
+      ['2026-11-24T10:00:00.000Z', '2026-11-25'],
+      ['2026-12-31T10:00:00.000Z', '2027-01-01'],
+    ])('accepts %s as server time with incident date %s', async (now, date) => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(now));
+      injurySeverity.create.mockResolvedValue({ _id: INCIDENT_ID });
+      const res = makeRes();
+
+      await controller.postInjury(makeReq({ ...validBody(), date }), res);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(injurySeverity.create).toHaveBeenCalledWith(
+        expect.objectContaining({ date: new Date(`${date}T00:00:00.000Z`) }),
+      );
+    });
+
+    test.each([
+      ['2026-11-24T09:59:59.999Z', '2026-11-25'],
+      ['2026-11-24T21:30:00.000Z', '2026-11-26'],
+    ])('rejects future dates at %s with incident date %s', async (now, date) => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date(now));
+      const res = makeRes();
+
+      await controller.postInjury(makeReq({ ...validBody(), date }), res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Incident date cannot be in the future.' });
+      expect(buildingProject.findById).not.toHaveBeenCalled();
+      expect(injurySeverity.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('rejects a nonexistent project', async () => {
     buildingProject.findById.mockReturnValue({
       select: jest.fn().mockResolvedValue(null),
