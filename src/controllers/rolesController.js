@@ -23,9 +23,10 @@ const rolesController = function (Role) {
 
     const roleName = String(req.body.roleName).trim();
     // One definition per role: block 'Visitor' when 'visitor' (or 'Visitor ') already exists.
+    const escapedRoleName = roleName.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
     const existingRole = await Role.findOne({
       roleName: {
-        $regex: String.raw`^\s*${roleName.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}\s*$`,
+        $regex: String.raw`^\s*${escapedRoleName}\s*$`,
         $options: 'i',
       },
     });
