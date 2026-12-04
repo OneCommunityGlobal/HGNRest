@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const { Readable } = require('node:stream');
 const { google } = require('googleapis');
 const { z } = require('zod');
+const logger = require('../startup/logger');
 
 const TITLE_MAX_LENGTH = 100;
 const DESCRIPTION_MAX_LENGTH = 5000;
@@ -38,7 +39,7 @@ const multipartBoolean = (fieldName, defaultValue, required = false) => {
   );
 };
 
-const preprocessTags = (value) => {
+const preprocessTags = (value, context) => {
   if (value === undefined || value === null || value === '') return [];
   if (Array.isArray(value)) return value;
   if (typeof value !== 'string') return value;
@@ -48,8 +49,11 @@ const preprocessTags = (value) => {
   try {
     return JSON.parse(trimmed);
   } catch (error) {
-    // NOSONAR: Invalid JSON string is passed through so tagsSchema reports a clear validation error.
-    return value;
+    context.addIssue({
+      code: 'custom',
+      message: `tags must be a JSON array or comma-separated text: ${error.message}`,
+    });
+    return z.NEVER;
   }
 };
 
@@ -149,9 +153,10 @@ const metadataJsonSchema = z.string().transform((value, context) => {
     }
     return metadata;
   } catch (error) {
-    // NOSONAR: The caught error is intentionally ignored because JSON.parse failure
-    // is handled by adding a custom Zod validation issue for the user.
-    context.addIssue({ code: 'custom', message: 'metadata must be valid JSON' });
+    context.addIssue({
+      code: 'custom',
+      message: `metadata must be valid JSON: ${error.message}`,
+    });
     return z.NEVER;
   }
 });
@@ -367,7 +372,8 @@ const getYoutubeAuthorizationUrl = (req, res) => {
 
 const getFrontendYoutubeUrl = (status) => {
   const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
-  return `${frontendUrl}/announcements/youtube${status ? `?youtube=${status}` : ''}`;
+  const baseUrl = `${frontendUrl}/announcements/youtube`;
+  return status ? `${baseUrl}?youtube=${encodeURIComponent(status)}` : baseUrl;
 };
 
 // Google redirects the browser here, so every outcome must be a redirect to the frontend, never JSON.
@@ -407,6 +413,7 @@ const connectYoutubeAccount = async (req, res) => {
 
     return res.redirect(getFrontendYoutubeUrl('connected'));
   } catch (error) {
+    logger.logException(error, 'connectYoutubeAccount: OAuth token exchange failed');
     return redirectWithError();
   }
 };
