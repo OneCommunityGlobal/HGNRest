@@ -1,3 +1,6 @@
+const mongoose = require('mongoose');
+// eslint-disable-next-line import/no-extraneous-dependencies
+const { MongoMemoryServer } = require('mongodb-memory-server');
 const UserProfile = require('../models/userProfile');
 const Task = require('../models/task');
 const TimeEntries = require('../models/timeentry');
@@ -303,6 +306,89 @@ describe('overviewReportHelper tests', () => {
       },
     );
   });
+
+  // Runs the real aggregation against seeded data, so the inclusion/exclusion rules are
+  // exercised by MongoDB rather than asserted on the pipeline shape. Hours are distinct
+  // powers of two so a wrong total points straight at the rule that broke.
+  describe('getTotalHoursWorked inclusion rules against real data', () => {
+    let mongoServer;
+
+    beforeAll(async () => {
+      // The library's default MongoDB 4.0 has no build for current Ubuntu CI runners, and
+      // MongoDB 7+ dropped the library's default ephemeralForTest engine, so pin both.
+      mongoServer = await MongoMemoryServer.create({
+        binary: { version: '8.0.4' },
+        instance: { storageEngine: 'wiredTiger' },
+      });
+      await mongoose.connect(mongoServer.getUri(), {
+        useNewUrlParser: true,
+        useUnifiedTopology: true,
+      });
+    });
+
+    // The file-level stub makes TimeEntries.distinct return [], which would hide the
+    // "deactivated later but logged time in the period" rule. Query the seeded data instead.
+    beforeEach(() => TimeEntries.distinct.mockRestore());
+
+    afterAll(async () => {
+      await mongoose.disconnect();
+      await mongoServer?.stop();
+    });
+
+    it('matches the leaderboard rules and keeps hours of users deactivated later', async () => {
+      const volunteerId = new mongoose.Types.ObjectId();
+      const zeroCommitmentMentorId = new mongoose.Types.ObjectId();
+      const deactivatedLaterId = new mongoose.Types.ObjectId();
+      const deactivatedOnlyDeletedEntryId = new mongoose.Types.ObjectId();
+      const deactivatedOutsideRangeId = new mongoose.Types.ObjectId();
+
+      const inactiveVolunteer = (_id) => ({
+        _id,
+        isActive: false,
+        role: 'Volunteer',
+        weeklycommittedHours: 10,
+      });
+      await mongoose.connection
+        .collection('userProfiles')
+        .insertMany([
+          { _id: volunteerId, isActive: true, role: 'Volunteer', weeklycommittedHours: 10 },
+          { _id: zeroCommitmentMentorId, isActive: true, role: 'Mentor', weeklycommittedHours: 0 },
+          inactiveVolunteer(deactivatedLaterId),
+          inactiveVolunteer(deactivatedOnlyDeletedEntryId),
+          inactiveVolunteer(deactivatedOutsideRangeId),
+        ]);
+
+      const entry = (personId, hours, overrides = {}) => ({
+        personId,
+        dateOfWork: '2026-09-01',
+        totalSeconds: hours * 3600,
+        entryType: 'default',
+        isActive: true,
+        ...overrides,
+      });
+      const legacyEntryWithoutIsActive = entry(volunteerId, 32);
+      delete legacyEntryWithoutIsActive.isActive;
+
+      await mongoose.connection.collection('timeEntries').insertMany([
+        entry(volunteerId, 1), // included: default entry
+        entry(volunteerId, 2, { entryType: 'person' }), // included
+        entry(volunteerId, 4, { entryType: 'team' }), // included
+        entry(volunteerId, 8, { entryType: 'project' }), // included
+        entry(volunteerId, 16, { isActive: false }), // excluded: inactive entry
+        legacyEntryWithoutIsActive, // included: missing isActive is not "false"
+        entry(volunteerId, 64, { dateOfWork: '2026-08-29' }), // excluded: before range
+        entry(volunteerId, 128, { dateOfWork: '2026-09-06' }), // excluded: after range
+        entry(zeroCommitmentMentorId, 256), // included: 0-hr mentors count like the leaderboard
+        entry(deactivatedLaterId, 512), // included: deactivated later, logged time in range
+        entry(deactivatedOnlyDeletedEntryId, 1024, { isActive: false }), // excluded: deleted entry
+        entry(deactivatedOutsideRangeId, 2048, { dateOfWork: '2026-08-29' }), // excluded: out of range
+      ]);
+
+      const result = await overviewReportHelper().getTotalHoursWorked('2026-08-30', '2026-09-05');
+
+      expect(result).toEqual({ current: 1 + 2 + 4 + 8 + 32 + 256 + 512 });
+    });
+  });
 });
 
 // describe('overviewReportHelper method tests', () => {
@@ -452,5 +538,94 @@ describe('getCommittedHoursStats', () => {
       { _id: '40', count: 0 },
       { _id: '40+', count: 0 },
     ]);
+  });
+});
+
+describe('getTotalSummariesSubmitted', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('returns the current count with no comparison percentage when comparison dates are omitted', async () => {
+    jest.spyOn(UserProfile, 'aggregate').mockResolvedValue([{ totalSummaries: 12 }]);
+
+    const { getTotalSummariesSubmitted } = overviewReportHelper();
+    const result = await getTotalSummariesSubmitted('2026-01-01', '2026-01-31');
+
+    expect(result).toEqual({ count: 12 });
+  });
+
+  it('returns 0 when the aggregation returns no matching documents', async () => {
+    jest.spyOn(UserProfile, 'aggregate').mockResolvedValue([]);
+
+    const { getTotalSummariesSubmitted } = overviewReportHelper();
+    const result = await getTotalSummariesSubmitted('2026-01-01', '2026-01-31');
+
+    expect(result).toEqual({ count: 0 });
+  });
+
+  it('returns a comparisonPercentage when comparison dates are provided', async () => {
+    const aggregateSpy = jest
+      .spyOn(UserProfile, 'aggregate')
+      .mockResolvedValueOnce([{ totalSummaries: 20 }])
+      .mockResolvedValueOnce([{ totalSummaries: 10 }]);
+
+    const { getTotalSummariesSubmitted } = overviewReportHelper();
+    const result = await getTotalSummariesSubmitted(
+      '2026-02-01',
+      '2026-02-28',
+      '2026-01-01',
+      '2026-01-31',
+    );
+
+    expect(aggregateSpy).toHaveBeenCalledTimes(2);
+    expect(result.count).toBe(20);
+    expect(result.comparisonPercentage).toBeDefined();
+  });
+});
+
+describe('getTeamMembersCount', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  // Same filters as the Active Volunteers card (getVolunteerNumberStats).
+  const ACTIVE_VOLUNTEER_FILTERS = {
+    isActive: true,
+    weeklycommittedHours: { $gte: 1 },
+    role: { $ne: 'Mentor' },
+  };
+  const facetResult = (total, inTeam) => [
+    { totalMembers: [{ count: total }], inTeam: [{ count: inTeam }] },
+  ];
+  const endDate = new Date('2026-11-21T23:59:59Z');
+  const comparisonEndDate = new Date('2026-11-14T23:59:59Z');
+
+  it('counts the current period with the Active Volunteers filters (no createdDate filter)', async () => {
+    const aggregateSpy = jest
+      .spyOn(UserProfile, 'aggregate')
+      .mockResolvedValueOnce(facetResult(2596, 1000))
+      .mockResolvedValueOnce(facetResult(2548, 961));
+
+    const { getTeamMembersCount } = overviewReportHelper();
+    const result = await getTeamMembersCount(endDate, comparisonEndDate);
+
+    expect(aggregateSpy.mock.calls[0][0][0].$match).toEqual(ACTIVE_VOLUNTEER_FILTERS);
+    expect(result.inTeam.count).toBe(1000);
+    expect(result.notInTeam.count).toBe(1596);
+    expect(result.inTeam.count + result.notInTeam.count).toBe(2596);
+  });
+
+  it('still limits the comparison period to members created by its end date', async () => {
+    const aggregateSpy = jest
+      .spyOn(UserProfile, 'aggregate')
+      .mockResolvedValueOnce(facetResult(2596, 1000))
+      .mockResolvedValueOnce(facetResult(2548, 961));
+
+    const { getTeamMembersCount } = overviewReportHelper();
+    await getTeamMembersCount(endDate, comparisonEndDate);
+
+    expect(aggregateSpy.mock.calls[1][0][0].$match).toEqual({
+      ...ACTIVE_VOLUNTEER_FILTERS,
+      $or: [{ createdDate: { $exists: false } }, { createdDate: { $lte: comparisonEndDate } }],
+    });
   });
 });
