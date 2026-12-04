@@ -1,6 +1,18 @@
 const Role = require('../models/role');
 const RolePreset = require('../models/rolePreset');
 const User = require('../models/userProfile');
+const {
+  PHASE3_ROLES,
+  COMMUNITY_PORTAL_PERMISSIONS: CP,
+} = require('../constants/communityPortalRoles');
+
+// Community Portal permissions every Administrator and Owner keeps for all events.
+const communityPortalAdminPermissions = [
+  CP.CREATE_EVENTS,
+  CP.MANAGE_OWN_EVENTS,
+  CP.MANAGE_ALL_EVENTS,
+  CP.MANAGE_ASSIGNED_RESOURCES,
+];
 
 const permissionsRoles = [
   {
@@ -120,6 +132,8 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      // Community Portal (Phase 3)
+      ...communityPortalAdminPermissions,
     ],
   },
   {
@@ -320,11 +334,45 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      // Community Portal (Phase 3)
+      ...communityPortalAdminPermissions,
     ],
+  },
+  // Community Portal (Phase 3) roles. Community Members are ordinary HGN accounts signed in to
+  // the portal; see src/constants/communityPortalRoles.js for the account mapping.
+  {
+    // Register, self on-site check-in and submit issues need no extra permission keys.
+    roleName: PHASE3_ROLES.VISITOR,
+    permissions: [],
+  },
+  {
+    roleName: PHASE3_ROLES.ACTIVITY_ORGANIZER,
+    permissions: [CP.CREATE_EVENTS, CP.MANAGE_OWN_EVENTS],
+  },
+  {
+    roleName: PHASE3_ROLES.RESOURCE_MANAGER,
+    permissions: [CP.MANAGE_ASSIGNED_RESOURCES],
   },
 ];
 
+/**
+ * Throws if a role name appears more than once (case-insensitive), so a second definition of an
+ * existing role can never be seeded.
+ */
+const assertUniqueRoleNames = (roles) => {
+  const seen = new Set();
+  roles.forEach(({ roleName }) => {
+    const key = roleName.trim().toLowerCase();
+    if (seen.has(key)) {
+      throw new Error(`Duplicate role definition: ${roleName}`);
+    }
+    seen.add(key);
+  });
+};
+
 const createInitialPermissions = async () => {
+  assertUniqueRoleNames(permissionsRoles);
+
   // Create Initial Owner
   const userEmail = { email: 'jae@onecommunityglobal.org' };
   const update = { role: 'Owner' };
@@ -351,7 +399,10 @@ const createInitialPermissions = async () => {
     const { roleName, permissions } = permissionsRoles[i];
 
     if (!onlyUpdateOwner || roleName === 'Owner') {
-      const roleDataBase = allRoles.find((role) => role.roleName === roleName);
+      // Match case-insensitively so an existing 'visitor' role is reused, not duplicated.
+      const roleDataBase = allRoles.find(
+        (role) => role.roleName?.trim().toLowerCase() === roleName.toLowerCase(),
+      );
 
       // If role does not exist in db, create it
       if (!roleDataBase) {
@@ -420,3 +471,5 @@ const createInitialPermissions = async () => {
   await Promise.all(promises);
 };
 module.exports = createInitialPermissions;
+module.exports.permissionsRoles = permissionsRoles;
+module.exports.assertUniqueRoleNames = assertUniqueRoleNames;

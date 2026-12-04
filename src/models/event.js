@@ -39,6 +39,8 @@ const EventSchema = new Schema(
     },
     description: { type: String, required: true },
     organizer: { type: String },
+    // Account that created the event (Phase 3 ownership). Set by the server, never by the client.
+    createdBy: { type: mongoose.SchemaTypes.ObjectId, ref: User, index: true },
     organizerLogo: { type: String },
     resources: [
       {
@@ -46,6 +48,24 @@ const EventSchema = new Schema(
         userID: { type: mongoose.SchemaTypes.ObjectId, ref: User },
         profilePic: { type: String },
         location: { type: String, enum: ['Virtual', 'In person', 'TBD'], default: 'TBD' },
+      },
+    ],
+    // Equipment, rooms, supplies, etc. the event needs (Phase 3). Note `resources` above holds
+    // registrations; these are separate. Each item can be assigned to one Resource Manager.
+    managedResources: [
+      {
+        name: { type: String, required: true, trim: true },
+        type: { type: String, trim: true },
+        quantity: { type: Number, min: 0, default: 1 },
+        status: {
+          type: String,
+          enum: ['needed', 'reserved', 'available', 'in_use', 'unavailable'],
+          default: 'needed',
+        },
+        notes: { type: String, trim: true },
+        // Resource Manager assigned to this item. Only they, the event's organizer and
+        // Owners/Administrators may update it.
+        managedBy: { type: mongoose.SchemaTypes.ObjectId, ref: User },
       },
     ],
     coverImage: { type: String },
