@@ -1,3 +1,12 @@
+jest.mock('../../../models/userProfile', () => ({ findById: jest.fn() }));
+jest.mock('../../../services/bmdashboard/materialCatalogReferences', () => ({
+  MATERIAL_NOT_FOUND: 'MATERIAL_NOT_FOUND',
+  lockCatalogMaterial: jest.fn().mockResolvedValue(undefined),
+  withMaterialTransaction: (operation) => operation('session'),
+  isTransactionUnsupported: (error) => error.code === 20,
+}));
+
+const User = require('../../../models/userProfile');
 // Mock utilities BEFORE requiring the controller
 // Note: Paths are relative to the controller file, not the test file
 jest.mock(
@@ -168,12 +177,7 @@ describe('bmMaterialsController', () => {
 
     it('should create a new material if not found', async () => {
       mockFindOne.mockResolvedValue(null);
-      mockCreate.mockImplementation(() => ({
-        then(callback) {
-          callback();
-          return { catch: jest.fn() };
-        },
-      }));
+      mockCreate.mockResolvedValue({});
 
       const req = {
         body: {
@@ -198,10 +202,14 @@ describe('bmMaterialsController', () => {
         itemType: expect.any(mongoose.Types.ObjectId),
       });
       expect(mockCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          project: expect.any(mongoose.Types.ObjectId),
-          itemType: expect.any(mongoose.Types.ObjectId),
-        }),
+        [
+          expect.objectContaining({
+            project: expect.any(mongoose.Types.ObjectId),
+            itemType: expect.any(mongoose.Types.ObjectId),
+            stockBought: 0,
+          }),
+        ],
+        { session: 'session' },
       );
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.send).toHaveBeenCalled();
@@ -214,14 +222,7 @@ describe('bmMaterialsController', () => {
       };
       mockFindOne.mockResolvedValue(mockMaterial);
 
-      mockFindOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockReturnValue({
-          then: jest.fn().mockImplementation((callback) => {
-            callback();
-            return { catch: jest.fn() };
-          }),
-        }),
-      });
+      mockFindOneAndUpdate.mockReturnValue({ exec: jest.fn().mockResolvedValue(mockMaterial) });
 
       const req = {
         body: {
@@ -277,15 +278,7 @@ describe('bmMaterialsController', () => {
 
     it('should return 500 if create fails', async () => {
       mockFindOne.mockResolvedValue(null);
-      mockCreate.mockImplementation(() => ({
-        then() {
-          return {
-            catch(callback) {
-              callback(new Error('create failed'));
-            },
-          };
-        },
-      }));
+      mockCreate.mockRejectedValue(new Error('create failed'));
 
       const req = {
         body: {
@@ -312,15 +305,7 @@ describe('bmMaterialsController', () => {
     it('should return 500 if update fails', async () => {
       mockFindOne.mockResolvedValue({ _id: '507f1f77bcf86cd799439014' });
       mockFindOneAndUpdate.mockReturnValue({
-        exec: jest.fn().mockReturnValue({
-          then() {
-            return {
-              catch(callback) {
-                callback(new Error('update failed'));
-              },
-            };
-          },
-        }),
+        exec: jest.fn().mockRejectedValue(new Error('update failed')),
       });
 
       const req = {
@@ -343,6 +328,31 @@ describe('bmMaterialsController', () => {
 
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.send).toHaveBeenCalledWith(expect.any(Error));
+    });
+
+    it('appends a pending request when registration wins the project-material insert', async () => {
+      mockFindOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: validProjectId });
+      mockUpdateOne.mockResolvedValue({ n: 1 });
+      const req = {
+        body: {
+          primaryId: validProjectId,
+          secondaryId: validMatTypeId,
+          quantity: 50,
+          priority: 'Low',
+          requestor: { requestorId: validRequestorId },
+        },
+      };
+      const res = { status: jest.fn().mockReturnThis(), send: jest.fn() };
+
+      await controller.bmPurchaseMaterials(req, res);
+
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(mockUpdateOne).toHaveBeenCalledWith(
+        { _id: validProjectId },
+        { $push: { purchaseRecord: expect.objectContaining({ quantity: 50 }) } },
+        { session: 'session' },
+      );
+      expect(res.status).toHaveBeenCalledWith(201);
     });
 
     describe('validatePurchaseMaterialsBody branches', () => {
@@ -799,6 +809,16 @@ describe('bmMaterialsController', () => {
   });
 
   describe('bmupdatePurchaseStatus', () => {
+    const user = { requestorId: '507f1f77bcf86cd799439011' };
+
+    beforeEach(() => {
+      User.findById.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({ role: 'Administrator', isActive: true }),
+        }),
+      });
+    });
+
     // Skipping this test because the update logic in bmupdatePurchaseStatus is commented out in main
     // it('should update purchase status to Approved and increase stock', async () => {
     //   const mockMaterial = {
@@ -837,6 +857,7 @@ describe('bmMaterialsController', () => {
 
     it('should return 400 if purchaseId is invalid', async () => {
       const req = {
+        user,
         body: {
           purchaseId: 'not-a-valid-objectid',
           status: 'Approved',
@@ -866,6 +887,7 @@ describe('bmMaterialsController', () => {
       mockFindOne.mockResolvedValue(null);
 
       const req = {
+        user,
         body: {
           purchaseId: validPurchaseId,
           status: 'Approved',
@@ -895,6 +917,7 @@ describe('bmMaterialsController', () => {
       mockFindOne.mockResolvedValue(mockMaterial);
 
       const req = {
+        user,
         body: {
           purchaseId: validPurchaseId,
           status: 'Approved',
@@ -922,6 +945,7 @@ describe('bmMaterialsController', () => {
       mockFindOne.mockResolvedValue(mockMaterial);
 
       const req = {
+        user,
         body: {
           purchaseId: validPurchaseId,
           status: 'Approved',
@@ -942,12 +966,13 @@ describe('bmMaterialsController', () => {
     it('should approve a purchase, increment stockBought, and return 200', async () => {
       const validPurchaseId = '507f1f77bcf86cd799439abd';
       const mockMaterial = {
-        purchaseRecord: [{ _id: validPurchaseId, status: 'Pending' }],
+        purchaseRecord: [{ _id: validPurchaseId, status: 'Pending', quantity: 5 }],
       };
       mockFindOne.mockResolvedValue(mockMaterial);
       mockFindOneAndUpdate.mockResolvedValue({ status: 'Approved' });
 
       const req = {
+        user,
         body: {
           purchaseId: validPurchaseId,
           status: 'Approved',
@@ -962,10 +987,14 @@ describe('bmMaterialsController', () => {
       await controller.bmupdatePurchaseStatus(req, res);
 
       expect(mockFindOneAndUpdate).toHaveBeenCalledWith(
-        { 'purchaseRecord._id': expect.any(mongoose.Types.ObjectId) },
+        {
+          purchaseRecord: {
+            $elemMatch: { _id: expect.any(mongoose.Types.ObjectId), status: 'Pending' },
+          },
+        },
         {
           $set: { 'purchaseRecord.$.status': 'Approved' },
-          $inc: { stockBought: 30 },
+          $inc: { stockBought: 5 },
         },
         { new: true },
       );
@@ -982,6 +1011,7 @@ describe('bmMaterialsController', () => {
       mockFindOneAndUpdate.mockResolvedValue({ status: 'Rejected' });
 
       const req = {
+        user,
         body: {
           purchaseId: validPurchaseId,
           status: 'Rejected',
@@ -996,7 +1026,11 @@ describe('bmMaterialsController', () => {
       await controller.bmupdatePurchaseStatus(req, res);
 
       expect(mockFindOneAndUpdate).toHaveBeenCalledWith(
-        { 'purchaseRecord._id': expect.any(mongoose.Types.ObjectId) },
+        {
+          purchaseRecord: {
+            $elemMatch: { _id: expect.any(mongoose.Types.ObjectId), status: 'Pending' },
+          },
+        },
         { $set: { 'purchaseRecord.$.status': 'Rejected' } },
         { new: true },
       );
@@ -1004,15 +1038,16 @@ describe('bmMaterialsController', () => {
       expect(res.send).toHaveBeenCalledWith('Purchase rejected successfully');
     });
 
-    it('should return 500 when findOneAndUpdate fails to apply the update', async () => {
+    it('should return 400 when the purchase no longer matches Pending at write time', async () => {
       const validPurchaseId = '507f1f77bcf86cd799439abf';
       const mockMaterial = {
-        purchaseRecord: [{ _id: validPurchaseId, status: 'Pending' }],
+        purchaseRecord: [{ _id: validPurchaseId, status: 'Pending', quantity: 5 }],
       };
       mockFindOne.mockResolvedValue(mockMaterial);
       mockFindOneAndUpdate.mockResolvedValue(null);
 
       const req = {
+        user,
         body: {
           purchaseId: validPurchaseId,
           status: 'Approved',
@@ -1026,8 +1061,8 @@ describe('bmMaterialsController', () => {
 
       await controller.bmupdatePurchaseStatus(req, res);
 
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.send).toHaveBeenCalledWith('Failed to apply purchase status update to material.');
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.send).toHaveBeenCalledWith("Purchase status can only be updated from 'Pending'.");
     });
 
     it('should return 500 on an unexpected error', async () => {
@@ -1035,6 +1070,7 @@ describe('bmMaterialsController', () => {
       mockFindOne.mockRejectedValue(new Error('Database error'));
 
       const req = {
+        user,
         body: {
           purchaseId: validPurchaseId,
           status: 'Approved',
