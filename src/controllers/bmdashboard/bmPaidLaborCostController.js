@@ -1,5 +1,7 @@
 const LaborCost = require('../../models/laborCost');
 const logger = require('../../startup/logger');
+const BuildingProject = require('../../models/bmdashboard/buildingProject');
+const BMTimeLog = require('../../models/bmdashboard/buildingTimeLogger');
 
 /**
  * Helper function to check if a string looks like a JSON object or array
@@ -369,16 +371,6 @@ const validateAndParseDateRange = (dateRangeParam) => {
   return { dateRange, startDate, endDate };
 };
 
-// Constants for date manipulation
-const START_OF_DAY_HOUR = 0;
-const START_OF_DAY_MINUTE = 0;
-const START_OF_DAY_SECOND = 0;
-const START_OF_DAY_MS = 0;
-const END_OF_DAY_HOUR = 23;
-const END_OF_DAY_MINUTE = 59;
-const END_OF_DAY_SECOND = 59;
-const END_OF_DAY_MS = 999;
-
 /**
  * Sanitizes an array of user-provided strings for safe use in MongoDB query filters.
  * Converts each element to a plain string primitive and removes any values beginning
@@ -390,78 +382,119 @@ const sanitizeStringArrayForQuery = (arr) =>
   arr.map(String).filter((item) => !item.startsWith('$'));
 
 /**
- * Builds MongoDB query filter from parsed and sanitized parameters
+ * Calculates labor hours and cost for a time log within the specified date range.
+ *
+ * @param {Object} timeLog - Time log containing work intervals
+ * @param {number} hourlyRate - Member's hourly pay rate
+ * @param {string|null} startDate - Start date filter
+ * @param {string|null} endDate - End date filter
+ * @returns {{hours: number, cost: number}|null} Calculated labor cost or null
  */
-const buildQueryFilter = ({ projectsArray, tasksArray, dateRange, startDate, endDate }) => {
-  const queryFilter = {};
+const calculateTimeLogCost = (timeLog, hourlyRate, startDate, endDate) => {
+  if (typeof hourlyRate !== 'number' || !Number.isFinite(hourlyRate) || hourlyRate < 0) {
+    return null;
+  }
 
-  // Build date filter
-  if (dateRange !== null) {
-    if (startDate !== null || endDate !== null) {
-      queryFilter.date = {};
-      if (startDate !== null) {
-        const start = new Date(startDate);
-        start.setUTCHours(
-          START_OF_DAY_HOUR,
-          START_OF_DAY_MINUTE,
-          START_OF_DAY_SECOND,
-          START_OF_DAY_MS,
-        );
-        queryFilter.date.$gte = start;
-      }
-      if (endDate !== null) {
-        const end = new Date(endDate);
-        end.setUTCHours(END_OF_DAY_HOUR, END_OF_DAY_MINUTE, END_OF_DAY_SECOND, END_OF_DAY_MS);
-        queryFilter.date.$lte = end;
-      }
+  const rangeStart = startDate
+    ? new Date(`${startDate.slice(0, 10)}T00:00:00.000Z`).getTime()
+    : -Infinity;
+
+  const rangeEnd = endDate ? new Date(`${endDate.slice(0, 10)}T23:59:59.999Z`).getTime() : Infinity;
+
+  let durationMs = 0;
+
+  for (const interval of timeLog.intervals || []) {
+    if (!interval.startTime || !interval.endTime) continue;
+
+    const intervalStart = new Date(interval.startTime).getTime();
+    const intervalEnd = new Date(interval.endTime).getTime();
+
+    if (!Number.isFinite(intervalStart) || !Number.isFinite(intervalEnd)) continue;
+
+    const overlappingStart = Math.max(intervalStart, rangeStart);
+    const overlappingEnd = Math.min(intervalEnd, rangeEnd);
+
+    if (overlappingEnd > overlappingStart) {
+      durationMs += overlappingEnd - overlappingStart;
     }
   }
 
-  // Build project filter — sanitize to prevent NoSQL injection via MongoDB operator strings
-  const sanitizedProjects = sanitizeStringArrayForQuery(projectsArray);
-  if (sanitizedProjects.length > 0) {
-    queryFilter.project_name = { $in: sanitizedProjects };
-  }
+  const hours = durationMs / 3600000;
 
-  // Build task filter — sanitize to prevent NoSQL injection via MongoDB operator strings
-  const sanitizedTasks = sanitizeStringArrayForQuery(tasksArray);
-  if (sanitizedTasks.length > 0) {
-    queryFilter.task = { $in: sanitizedTasks };
-  }
-
-  return queryFilter;
+  return {
+    hours,
+    cost: hours * hourlyRate,
+  };
 };
+const fetchActualLaborCosts = async ({ projectsArray, tasksArray, startDate, endDate }) => {
+  const projectFilter = {};
 
-/**
- * Fetches labor cost records from the database using a validated filter.
- * This function must only be called with validated/sanitized parameters (from
- * validateAndParseProjects, validateAndParseTasks, validateAndParseDateRange)
- * so that the query is not constructed from raw user-controlled data.
- *
- * @param {Object} validatedFilter - Validated filter parameters
- * @param {string[]} validatedFilter.projectsArray - Validated project names
- * @param {string[]} validatedFilter.tasksArray - Validated task names
- * @param {Object|null} validatedFilter.dateRange - Validated date range object
- * @param {string|null} validatedFilter.startDate - Validated start date string
- * @param {string|null} validatedFilter.endDate - Validated end date string
- * @returns {Promise<Object[]>} Labor cost records
- */
-const findLaborCostByValidatedFilter = async ({
-  projectsArray,
-  tasksArray,
-  dateRange,
-  startDate,
-  endDate,
-}) => {
-  const queryFilter = buildQueryFilter({
+  if (projectsArray.length > 0) {
+    projectFilter.name = { $in: sanitizeStringArrayForQuery(projectsArray) };
+  }
+
+  const projects = await BuildingProject.find(projectFilter).lean().exec();
+
+  const projectMap = new Map(projects.map((project) => [String(project._id), project]));
+
+  if (projects.length === 0) return [];
+
+  const timeLogFilter = {
+    project: { $in: projects.map((project) => project._id) },
+  };
+
+  if (tasksArray.length > 0) {
+    timeLogFilter.task = { $in: sanitizeStringArrayForQuery(tasksArray) };
+  }
+
+  const timeLogs = await BMTimeLog.find(timeLogFilter).lean().exec();
+  const records = [];
+  const countedBudgets = new Set();
+
+  for (const timeLog of timeLogs) {
+    const project = projectMap.get(String(timeLog.project));
+    if (!project) continue;
+
+    const member = (project.members || []).find(
+      (item) => String(item.user) === String(timeLog.member),
+    );
+
+    const result = calculateTimeLogCost(timeLog, member?.hourlyRate, startDate, endDate);
+
+    if (!result) {
+      continue;
+    }
+
+    if (result.hours === 0) continue;
+
+    const budget = (project.laborBudgets || []).find(
+      (item) => item.task.trim().toLowerCase() === timeLog.task.trim().toLowerCase(),
+    );
+    const budgetKey = `${project._id}:${timeLog.task}`;
+    const budgetAlreadyCounted = countedBudgets.has(budgetKey);
+
+    if (!budgetAlreadyCounted) {
+      countedBudgets.add(budgetKey);
+    }
+
+    records.push({
+      project_name: project.name,
+      task: timeLog.task,
+      date: timeLog.intervals?.[0]?.startTime || timeLog.createdAt,
+      cost: result.cost,
+      budget: !budgetAlreadyCounted ? budget?.budget ?? null : null,
+    });
+  }
+
+  return records.sort((a, b) => new Date(a.date) - new Date(b.date));
+};
+const findLaborCostByValidatedFilter = ({ projectsArray, tasksArray, startDate, endDate }) =>
+  fetchActualLaborCosts({
     projectsArray,
     tasksArray,
-    dateRange,
     startDate,
     endDate,
   });
-  return LaborCost.find(queryFilter).sort({ date: 1 }).lean().exec();
-};
 
 /**
  * Formats response data and calculates total cost
@@ -472,6 +505,7 @@ const formatResponseData = (laborCostRecords) => {
     task: record.task,
     date: record.date ? new Date(record.date).toISOString() : null,
     cost: typeof record.cost === 'number' ? record.cost : Number(record.cost),
+    budget: record.budget ?? null,
   }));
 
   const totalCost =
