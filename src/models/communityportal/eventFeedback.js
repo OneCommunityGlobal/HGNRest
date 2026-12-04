@@ -28,18 +28,9 @@ const eventFeedbackSchema = new Schema(
       type: String,
       required: true,
     },
-    /**
-     * NOTE: Fields `eventId`, `attendanceId` are currently stored as Number.
-     *
-     * TODO: When Event and Attendance models are available:
-     *  - Change types to `mongoose.Schema.Types.ObjectId`
-     *  - Add `ref: 'Event'` and `ref: 'Attendance'`
-     *  - Update controller to validate ObjectIds before saving
-     *  - Run a migration script to convert existing Number IDs to ObjectIds
-     *
-     */
     eventId: {
-      type: Number,
+      type: Schema.Types.ObjectId,
+      ref: 'Event',
       required: true,
     },
     attendanceId: {
@@ -48,6 +39,17 @@ const eventFeedbackSchema = new Schema(
     },
   },
   { timestamps: true },
+);
+
+// Restrict the new ObjectId-backed records to one feedback document per
+// participant/event while leaving legacy numeric eventId records untouched.
+eventFeedbackSchema.index(
+  { eventId: 1, createdBy: 1 },
+  {
+    name: 'eventFeedback_event_participant_unique',
+    unique: true,
+    partialFilterExpression: { eventId: { $type: 'objectId' } },
+  },
 );
 
 module.exports = mongoose.model('EventFeedback', eventFeedbackSchema, 'eventfeedbacks');
