@@ -291,6 +291,33 @@ describe('clientsHandler ADD_TO_GOAL / REMOVE_FROM_GOAL resume when chiming (bug
     expect(moment(client.startAt).isValid()).toBe(true);
   });
 
+  it('adding goal while already at the 5h cap does NOT resume - there is no headroom left to add', async () => {
+    // Reported live (bug: modal reappears, "have to add time at least twice to resume"):
+    // once goal is already pinned at the cap, addGoal's cap branch computes
+    // client.goal - oldGoal === 0, so time stays at 0. Un-pausing anyway would just
+    // hit zero and re-chime a moment later - this is the fix the reviewer suggested.
+    const clients = makeClients({
+      started: true,
+      paused: true,
+      chiming: true,
+      startAt: moment.invalid(),
+      time: 0,
+      goal: FIVE_HOURS_MS,
+      initialGoal: FIVE_HOURS_MS,
+    });
+
+    await simulateModalCloseThenAddGoal(clients, {
+      action: action.ADD_GOAL,
+      value: 15 * 60 * 1000,
+    });
+
+    const client = clients.get(USER_ID);
+    expect(client.paused).toBe(true); // no headroom was added, so stay paused
+    expect(Number(client.goal)).toBe(FIVE_HOURS_MS); // unchanged - already at the cap
+    expect(Number(client.time)).toBe(0);
+    expect(moment(client.startAt).isValid()).toBe(false);
+  });
+
   it('adding goal while deliberately paused mid-session (not chiming) does NOT auto-resume', async () => {
     const THIRTY_MIN_MS = 30 * 60 * 1000;
     const clients = makeClients({

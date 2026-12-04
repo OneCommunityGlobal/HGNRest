@@ -177,9 +177,12 @@ const setGoal = (client, msg) => {
 // Complete!" modal sends START_CHIME false to the server before the add-time
 // request arrives (Timer.jsx), which already clears chiming by the time this runs.
 // Callers must pass whether time was still 0 *before* they added to it - by the time
-// this runs, client.time has already been bumped to the new (nonzero) value.
+// this runs, client.time has already been bumped to the new value (if any).
+// The extra client.time > 0 check matters when the goal is already at the 5h cap:
+// addGoal then adds zero headroom, so a timer at zero must stay paused rather than
+// resume with 0 time left (which would just hit zero and re-chime immediately).
 const resumeIfChiming = (client, wasAtZero) => {
-  if (client.paused && wasAtZero) {
+  if (client.paused && wasAtZero && client.time > 0) {
     client.chiming = false;
     client.paused = false;
     client.startAt = moment.utc();
