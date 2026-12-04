@@ -10,6 +10,7 @@ const mockCache = {
 
 const mockHasPermission = jest.fn();
 const mockCanRequestorUpdateUser = jest.fn();
+const mockUpdateBioPostedStatus = jest.fn();
 
 const mockUserHelper = {
   getEmailRecipientsForStatusChange: jest.fn(),
@@ -56,6 +57,10 @@ jest.mock('../../services/productionWebhookEmitter', () => ({
   emitProductionUserStatusChange: (...args) => mockEmitProductionUserStatusChange(...args),
 }));
 jest.mock('../../startup/logger', () => mockLogger);
+jest.mock('../../services/userService', () => ({
+  ...jest.requireActual('../../services/userService'),
+  updateBioPostedStatus: (...args) => mockUpdateBioPostedStatus(...args),
+}));
 jest.mock('../reportsController', () => () => ({
   invalidateWeeklySummariesCache: jest.fn(),
 }));
@@ -533,8 +538,18 @@ describe('userProfileController targeted coverage tests', () => {
     expect(res.json).toHaveBeenCalledWith({ error: 'Permission denied to toggle bio.' });
   });
 
-  test('toggleUserBioPosted returns 403 when requestor lacks requestBio permission', async () => {
-    mockHasPermission.mockResolvedValue(false);
+  test.each([
+    { granted: [], status: 403, saves: 0 },
+    { granted: ['requestBio'], status: 403, saves: 0 },
+    { granted: ['putUserProfileImportantInfo'], status: 200, saves: 1 },
+  ])('toggleUserBioPosted answers $status for $granted', async ({ granted, status, saves }) => {
+    mockHasPermission.mockImplementation(async (_requestor, action) => granted.includes(action));
+    mockUpdateBioPostedStatus.mockResolvedValue({ _id: validUserId, bioPosted: 'posted' });
+    MockUserProfile.findById.mockResolvedValue({
+      bioPosted: 'posted',
+      firstName: 'Bio',
+      lastName: 'User',
+    });
     const req = {
       params: { userId: validUserId },
       body: { bioPosted: 'posted', requestor: { requestorId: 'other-id' } },
@@ -543,8 +558,8 @@ describe('userProfileController targeted coverage tests', () => {
 
     await controller.toggleUserBioPosted(req, res);
 
-    expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.json).toHaveBeenCalledWith({ error: 'Permission denied to toggle bio.' });
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(mockUpdateBioPostedStatus).toHaveBeenCalledTimes(saves);
   });
 
   test('deleteUserProfile blocks deleting your own account', async () => {
