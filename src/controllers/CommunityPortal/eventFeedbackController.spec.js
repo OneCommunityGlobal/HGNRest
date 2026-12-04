@@ -132,8 +132,8 @@ describe('event feedback controller', () => {
     expect(res.status).toHaveBeenCalledWith(403);
     expect(EventFeedback).not.toHaveBeenCalled();
     expect(Registration.findOne).toHaveBeenCalledWith({
-      eventId: EVENT_ID,
-      userId: USER_ID,
+      eventId: expect.objectContaining({ _bsontype: 'ObjectID' }),
+      userId: expect.objectContaining({ _bsontype: 'ObjectID' }),
       status: { $in: ['confirmed', 'pending'] },
     });
   });

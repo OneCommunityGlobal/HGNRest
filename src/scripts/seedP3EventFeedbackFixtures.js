@@ -6,6 +6,7 @@
  *   2. P3_FB_FIXTURE_DB_NAME ends with _p3_fb_01_manual.
  *
  * Required environment variables for an apply:
+ *   P3_FB_FIXTURE_MONGO_URI=mongodb://127.0.0.1:27018/hgnData_p3_fb_01_manual
  *   P3_FB_FIXTURE_DB_NAME
  *   P3_FB_ELIGIBLE_EMAIL
  *   P3_FB_INELIGIBLE_EMAIL
@@ -15,8 +16,8 @@
  *   P3_FB_CREATE_LOCAL_USERS=true
  *   P3_FB_FIXTURE_PASSWORD=<new local-only password>
  *
- * The two source users are copied into the isolated database so their existing
- * login credentials remain usable. No feedback records are created.
+ * Two local-only users are created in the isolated database. No feedback records
+ * are created, and no shared database is contacted.
  */
 
 /* eslint-disable no-console */
@@ -34,17 +35,12 @@ const HOUR_MS = MINUTES_PER_HOUR * SECONDS_PER_MINUTE * MILLISECONDS_PER_SECOND;
 const DAY_MS = HOURS_PER_DAY * HOUR_MS;
 const TWO_DAYS_MS = 2 * DAY_MS;
 const BCRYPT_SALT_ROUNDS = 10;
+const DEFAULT_MONGO_PORT = 27017;
+const LOCAL_MONGO_PORT = 27018;
 const EVENT_A_ID = new mongoose.Types.ObjectId('67a000000000000000000001');
 const EVENT_B_ID = new mongoose.Types.ObjectId('67a000000000000000000002');
 const ELIGIBLE_USER_ID = new mongoose.Types.ObjectId('67a000000000000000000101');
 const INELIGIBLE_USER_ID = new mongoose.Types.ObjectId('67a000000000000000000102');
-
-const buildUri = (dbName) => {
-  const cluster = process.env.cluster ? process.env.cluster.split(':')[0] : '';
-  return `mongodb+srv://${encodeURIComponent(process.env.user)}:${encodeURIComponent(
-    process.env.password,
-  )}@${cluster}/${dbName}?retryWrites=true&w=majority&appName=P3FBFixtureSeeder`;
-};
 
 const connectTo = (uri) =>
   new Promise((resolve, reject) => {
@@ -52,12 +48,14 @@ const connectTo = (uri) =>
       useNewUrlParser: true,
       useUnifiedTopology: true,
     });
-    connection.once('open', () => resolve(connection));
-    connection.once('error', reject);
+    // Sonar requires explicit handling of the returned thenable-like value.
+    // eslint-disable-next-line no-void
+    void connection.once('open', () => resolve(connection));
+    // eslint-disable-next-line no-void
+    void connection.once('error', reject);
   });
 
 const getConfig = () => ({
-  sourceDbName: process.env.dbName,
   targetDbName: process.env.P3_FB_FIXTURE_DB_NAME,
   fixtureUri: process.env.P3_FB_FIXTURE_MONGO_URI,
   createLocalUsers: process.env.P3_FB_CREATE_LOCAL_USERS === 'true',
@@ -67,9 +65,13 @@ const getConfig = () => ({
 });
 
 const validateApplyConfig = (config) => {
-  const requiredKeys = config.fixtureUri
-    ? ['targetDbName', 'fixturePassword', 'eligibleEmail', 'ineligibleEmail']
-    : ['sourceDbName', 'targetDbName', 'eligibleEmail', 'ineligibleEmail'];
+  const requiredKeys = [
+    'fixtureUri',
+    'targetDbName',
+    'fixturePassword',
+    'eligibleEmail',
+    'ineligibleEmail',
+  ];
   const missing = requiredKeys
     .map((key) => [key, config[key]])
     .filter(([, value]) => !value)
@@ -81,11 +83,21 @@ const validateApplyConfig = (config) => {
   if (!config.targetDbName.endsWith(ISOLATED_DB_SUFFIX)) {
     throw new Error(`Refusing to write: target database must end with ${ISOLATED_DB_SUFFIX}`);
   }
-  if (!config.fixtureUri && config.sourceDbName === config.targetDbName) {
-    throw new Error('Refusing to write: source and target databases must differ.');
-  }
-  if (config.fixtureUri && !config.createLocalUsers) {
+  if (!config.createLocalUsers) {
     throw new Error('Refusing local apply: set P3_FB_CREATE_LOCAL_USERS=true.');
+  }
+
+  const parsed = new URL(config.fixtureUri);
+  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+  const isLocalHost = ['127.0.0.1', 'localhost'].includes(parsed.hostname);
+  if (!isLocalHost || Number(parsed.port || DEFAULT_MONGO_PORT) !== LOCAL_MONGO_PORT) {
+    throw new Error('Refusing to write: fixture URI must target 127.0.0.1:27018.');
+  }
+  if (!databaseName.endsWith(ISOLATED_DB_SUFFIX)) {
+    throw new Error(`Refusing to write: database must end with ${ISOLATED_DB_SUFFIX}`);
+  }
+  if (databaseName !== config.targetDbName) {
+    throw new Error('Refusing to write: URI database and target database name must match.');
   }
 };
 
@@ -163,38 +175,27 @@ const main = async () => {
 
   validateApplyConfig(config);
 
-  const source = config.fixtureUri ? null : await connectTo(buildUri(config.sourceDbName));
-  const target = await connectTo(config.fixtureUri || buildUri(config.targetDbName));
+  const target = await connectTo(config.fixtureUri);
 
   try {
     const targetUsers = target.collection('userProfiles');
-    const eligible = config.fixtureUri
-      ? makeLocalUser({
-          id: ELIGIBLE_USER_ID,
-          firstName: 'P3FB',
-          lastName: 'Eligible',
-          email: config.eligibleEmail,
-          password: config.fixturePassword,
-        })
-      : await source.collection('userProfiles').findOne({
-          email: config.eligibleEmail,
-          isActive: true,
-        });
-    const ineligible = config.fixtureUri
-      ? makeLocalUser({
-          id: INELIGIBLE_USER_ID,
-          firstName: 'P3FB',
-          lastName: 'Ineligible',
-          email: config.ineligibleEmail,
-          password: config.fixturePassword,
-        })
-      : await source.collection('userProfiles').findOne({
-          email: config.ineligibleEmail,
-          isActive: true,
-        });
+    const eligible = makeLocalUser({
+      id: ELIGIBLE_USER_ID,
+      firstName: 'P3FB',
+      lastName: 'Eligible',
+      email: config.eligibleEmail,
+      password: config.fixturePassword,
+    });
+    const ineligible = makeLocalUser({
+      id: INELIGIBLE_USER_ID,
+      firstName: 'P3FB',
+      lastName: 'Ineligible',
+      email: config.ineligibleEmail,
+      password: config.fixturePassword,
+    });
 
     if (!eligible || !ineligible) {
-      throw new Error('Both configured source users must exist and be active.');
+      throw new Error('Both local fixture users must be available.');
     }
     if (String(eligible._id) === String(ineligible._id)) {
       throw new Error('Eligible and ineligible users must be different accounts.');
@@ -239,15 +240,15 @@ const main = async () => {
           database: config.targetDbName,
           eligibleUserId: String(eligible._id),
           ineligibleUserId: String(ineligible._id),
-          eventAId: String(EVENT_A_ID),
-          eventBId: String(EVENT_B_ID),
+          eventAId: EVENT_A_ID.toHexString(),
+          eventBId: EVENT_B_ID.toHexString(),
         },
         null,
         2,
       ),
     );
   } finally {
-    await Promise.all([source?.close(), target.close()]);
+    await target.close();
   }
 };
 

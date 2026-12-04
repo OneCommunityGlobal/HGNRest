@@ -83,6 +83,23 @@ const upsertEventFeedback = async (feedbackData) => {
   }
 };
 
+const getEventFeedbackResponse = async function (req, res) {
+  const { eventId } = req.params;
+  try {
+    const context = await getParticipantContext(req, res, eventId);
+    if (!context) return;
+
+    const feedback = await EventFeedback.findOne({
+      eventId: new mongoose.Types.ObjectId(eventId),
+      createdBy: context.requestor.requestorId,
+    });
+
+    return res.status(200).json({ feedback: feedback || null });
+  } catch (err) {
+    return res.status(500).json({ error: `Failed to retrieve event feedback: ${err.message}` });
+  }
+};
+
 const eventFeedbackController = function () {
   const submitEventFeedbackResponse = async function (req, res) {
     logger.logInfo(`Event Feedback Frontend : ${JSON.stringify(req.body)}`);
@@ -128,23 +145,6 @@ const eventFeedbackController = function () {
         return res.status(400).json({ error: `Invalid event feedback: ${err.message}` });
       }
       res.status(500).json({ error: `Failed to create eventFeedbackResponse: ${err.message}` });
-    }
-  };
-
-  const getEventFeedbackResponse = async function (req, res) {
-    const { eventId } = req.params;
-    try {
-      const context = await getParticipantContext(req, res, eventId);
-      if (!context) return;
-
-      const feedback = await EventFeedback.findOne({
-        eventId: new mongoose.Types.ObjectId(eventId),
-        createdBy: context.requestor.requestorId,
-      });
-
-      return res.status(200).json({ feedback: feedback || null });
-    } catch (err) {
-      return res.status(500).json({ error: `Failed to retrieve event feedback: ${err.message}` });
     }
   };
 

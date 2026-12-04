@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Event = require('../models/event');
 const Registration = require('../models/registration');
 const UserProfile = require('../models/userProfile');
@@ -15,9 +16,12 @@ const getParticipantForEvent = async (eventId, requestorId) => {
     return { error: 'INVALID_REQUESTOR_ID' };
   }
 
+  const eventObjectId = new mongoose.Types.ObjectId(eventId);
+  const requestorObjectId = new mongoose.Types.ObjectId(String(requestorId));
+
   const [event, user] = await Promise.all([
-    Event.findById(eventId),
-    UserProfile.findById(requestorId),
+    Event.findById(eventObjectId),
+    UserProfile.findById(requestorObjectId),
   ]);
 
   if (!event) return { error: 'EVENT_NOT_FOUND' };
@@ -31,8 +35,8 @@ const getParticipantForEvent = async (eventId, requestorId) => {
   const registration = isEventResource
     ? null
     : await Registration.findOne({
-        eventId,
-        userId: requestorId,
+        eventId: eventObjectId,
+        userId: requestorObjectId,
         status: { $in: ['confirmed', 'pending'] },
       });
 

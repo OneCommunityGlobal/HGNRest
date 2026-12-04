@@ -3,13 +3,25 @@ const mongoose = require('mongoose');
 require('dotenv').config();
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
+const ISOLATED_DB_SUFFIX = '_p3_fb_01_manual';
 const MAX_EVENTS_TO_PRINT = 20;
+const DEFAULT_MONGO_PORT = 27017;
+const LOCAL_MONGO_PORT = 27018;
 
-const buildUri = (dbName) => {
-  const cluster = process.env.cluster ? process.env.cluster.split(':')[0] : '';
-  return `mongodb+srv://${encodeURIComponent(process.env.user)}:${encodeURIComponent(
-    process.env.password,
-  )}@${cluster}/${dbName}?retryWrites=true&w=majority&appName=P3FBReadOnlyInspector`;
+const getLocalFixtureUri = () => {
+  const uri = process.env.P3_FB_FIXTURE_MONGO_URI;
+  if (!uri) throw new Error('P3_FB_FIXTURE_MONGO_URI is required for the local inspector.');
+
+  const parsed = new URL(uri);
+  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+  const isLocalHost = ['127.0.0.1', 'localhost'].includes(parsed.hostname);
+  if (!isLocalHost || Number(parsed.port || DEFAULT_MONGO_PORT) !== LOCAL_MONGO_PORT) {
+    throw new Error('Refusing to inspect: the inspector only accepts MongoDB on 127.0.0.1:27018.');
+  }
+  if (!databaseName.endsWith(ISOLATED_DB_SUFFIX)) {
+    throw new Error(`Refusing to inspect: database must end with ${ISOLATED_DB_SUFFIX}.`);
+  }
+  return uri;
 };
 
 const connectTo = (uri) =>
@@ -18,8 +30,11 @@ const connectTo = (uri) =>
       useNewUrlParser: true,
       useUnifiedTopology: true,
     });
-    connection.once('open', () => resolve(connection));
-    connection.once('error', reject);
+    // Sonar requires explicit handling of the returned thenable-like value.
+    // eslint-disable-next-line no-void
+    void connection.once('open', () => resolve(connection));
+    // eslint-disable-next-line no-void
+    void connection.once('error', reject);
   });
 
 const asObjectId = (value) => {
@@ -30,7 +45,7 @@ const asObjectId = (value) => {
 const main = async () => {
   const eventId = asObjectId(process.env.P3_FB_EVENT_ID);
   const requestorId = process.env.P3_FB_REQUESTOR_ID;
-  const connection = await connectTo(buildUri(process.env.dbName));
+  const connection = await connectTo(getLocalFixtureUri());
 
   try {
     const eventQuery = eventId ? { _id: eventId } : { isActive: true };
