@@ -396,14 +396,16 @@ const userHelper = function () {
           weeklycommittedHours,
           weeklySummaryOption,
           teamCode,
+          bioQualified,
         } = result;
 
         if (email !== undefined && email !== null) {
           emails.push(email);
         }
 
-        const hoursLogged = result.totalSeconds[0] / 3600 || 0;
+        const hoursLogged = (result.totalSeconds?.[weekIndex] ?? 0) / 3600;
 
+        const highlightStyle = bioQualified ? 'background-color: yellow;' : '';
         const mediaUrlLink = mediaUrl ? `<a href="${mediaUrl}">${mediaUrl}</a>` : 'Not provided!';
         const teamCodeStr = teamCode ? `${teamCode}` : 'X-XXX';
         const googleDocLinkValue =
@@ -414,6 +416,11 @@ const userHelper = function () {
         const googleDocLink = googleDocLinkValue
           ? `<a href="${googleDocLinkValue.Link}">${googleDocLinkValue.Link}</a>`
           : null;
+
+        const validSummariesLine =
+          weeklySummariesCount === 8
+            ? `<p style="color: blue; ${highlightStyle}"><b>Total Valid Weekly Summaries: ${weeklySummariesCount}</b></p>`
+            : `<p style="${highlightStyle}"><b>Total Valid Weekly Summaries</b>: ${weeklySummariesCount || 'No valid submissions yet!'}</p>`;
 
         let weeklySummaryMessage = weeklySummaryNotProvidedMessage;
         const colorStyle = (() => {
@@ -456,11 +463,7 @@ const userHelper = function () {
           <p><b>Team Code:</b> ${teamCodeStr || 'X-XXX'}</p>
           <p><b>Media URL:</b> ${mediaUrlLink || '<span style="color: red;">Not provided!</span>'}</p>
           <p><b>Google Doc Link:</b> ${googleDocLink || '<span style="color: red;">Not provided!</span>'}</p>
-          ${
-            weeklySummariesCount === 8
-              ? `<p style="color: blue;"><b>Total Valid Weekly Summaries: ${weeklySummariesCount}</b></p>`
-              : `<p><b>Total Valid Weekly Summaries</b>: ${weeklySummariesCount || 'No valid submissions yet!'}</p>`
-          }
+          ${validSummariesLine}
           ${
             hoursLogged >= weeklycommittedHours
               ? `<p><b>Hours logged</b>: ${hoursLogged.toFixed(2)} / ${weeklycommittedHours}</p>`
@@ -491,14 +494,7 @@ const userHelper = function () {
 
       const mailList = mappedResults;
 
-      emailSender(
-        mailList,
-        'Weekly Summaries for all active users...',
-        emailBody,
-        null,
-        null,
-        emailString,
-      );
+      emailSender(mailList, 'Weekly Summaries for all active users...', emailBody);
     } catch (err) {
       logger.logException(err);
     }
