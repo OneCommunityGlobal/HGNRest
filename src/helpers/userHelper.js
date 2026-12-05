@@ -1284,14 +1284,15 @@ const userHelper = function () {
    *
    * Priority order:
    * 1. Met hours, missed summary → handled by completeHoursAndMissedSummary (separate)
-   * 2. 85–99% hours → MISSED_HOURS_BY_<15%
-   * 3. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
-   * 4. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
-   * 5. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
-   * 6. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
-   * 7. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
-   * 8. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
-   * 9. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
+   * 2. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
+   * 3. Scheduled Time Off → SCHEDULED_TIME_OFF
+   * 4. 85–99% hours → MISSED_HOURS_BY_<15%
+   * 5. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
+   * 6. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
+   * 7. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
+   * 8. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
+   * 9. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
+   * 10. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
    */
   const weeklyAutoReplyEmailFunction = async (emailConfig = {}) => {
     try {
@@ -1510,19 +1511,19 @@ const userHelper = function () {
     // double-emailing. They will have metHours=true and no blue square today.
     if (metHours) return null;
 
-    // Priority 2: 85–99% hours, got a blue square today, fewer than 4 total
-    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
-      return 'MISSED_HOURS_BY_<15%';
-    }
-
-    // Priority 3: 4th blue square (beats all lower priorities regardless of hours bucket)
+    // Priority 2: 4th blue square (beats all lower priorities regardless of hours bucket)
     if (infringementCount === 4 && hasTodayBlueSquare) {
       return hasTimeOff ? 'SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE' : '4TH_BLUE_SQUARE';
     }
 
-    // Priority 4: Scheduled Time Off
+    // Priority 3: Scheduled Time Off
     if (hasTimeOff && hasTodayBlueSquare) {
       return 'SCHEDULED_TIME_OFF';
+    }
+
+    // Priority 4: 85–99% hours, got a blue square today, fewer than 4 total
+    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
+      return 'MISSED_HOURS_BY_<15%';
     }
 
     // Priorities 5–8: early-team-member patterns.
