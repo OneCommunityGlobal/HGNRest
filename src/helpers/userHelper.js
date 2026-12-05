@@ -494,7 +494,7 @@ const userHelper = function () {
 
       const mailList = mappedResults;
 
-      emailSender(mailList, 'Weekly Summaries for all active users...', emailBody);
+      await emailSender(mailList, 'Weekly Summaries for all active users...', emailBody);
     } catch (err) {
       logger.logException(err);
     }
