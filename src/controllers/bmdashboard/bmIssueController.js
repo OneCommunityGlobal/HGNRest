@@ -315,7 +315,11 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
             error: `Invalid issueType. Allowed values: ${VALID_ISSUE_TYPES.join(', ')}.`,
           });
         }
-        match.issueType = issueType;
+        // "Other" also covers older issue types the Issue Log form no longer offers
+        match.issueType =
+          issueType === 'Other'
+            ? { $nin: VALID_ISSUE_TYPES.filter((type) => type !== 'Other') }
+            : issueType;
       }
 
       if (year !== undefined) {
@@ -337,7 +341,10 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
         { $match: match },
         {
           $group: {
-            _id: '$issueType',
+            // Count older issue types (Technical, Mechanical, ...) under "Other"
+            _id: {
+              $cond: [{ $in: ['$issueType', VALID_ISSUE_TYPES] }, '$issueType', 'Other'],
+            },
             years: {
               $push: {
                 year: { $year: '$issueDate' },
