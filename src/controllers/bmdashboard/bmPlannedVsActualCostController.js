@@ -6,6 +6,7 @@ const logger = require('../../startup/logger');
 
 const CATEGORIES = ['Plumbing', 'Electrical', 'Structural', 'Mechanical'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const OBJECT_ID_RE = /^[a-f\d]{24}$/i;
 const DAY_KEY_LENGTH = 'YYYY-MM-DD'.length;
 
 class FilterError extends Error {
@@ -24,19 +25,37 @@ const parseDate = (value, name, endOfDay) => {
   return date;
 };
 
-const parseFilters = ({ projectId, category, startDate, endDate } = {}) => {
-  if (projectId && !mongoose.Types.ObjectId.isValid(projectId)) {
+// Query values can arrive as arrays or objects (?a[]=x, ?a[$ne]=x), so accept plain strings only
+const readParam = (value, message) => {
+  if (value === undefined || value === '') return null;
+  if (typeof value !== 'string') throw new FilterError(400, message);
+  return String(value);
+};
+
+const parseFilters = (query = {}) => {
+  const projectIdParam = readParam(query.projectId, 'Invalid project ID');
+  if (projectIdParam && !OBJECT_ID_RE.test(projectIdParam)) {
     throw new FilterError(400, 'Invalid project ID');
   }
-  if (category && !CATEGORIES.includes(category)) {
-    throw new FilterError(400, 'Invalid category');
-  }
-  const start = parseDate(startDate, 'startDate', false);
-  const end = parseDate(endDate, 'endDate', true);
+  const categoryParam = readParam(query.category, 'Invalid category');
+  // Use the constant, not the request value, in queries
+  const category = categoryParam ? CATEGORIES.find((c) => c === categoryParam) : null;
+  if (categoryParam && !category) throw new FilterError(400, 'Invalid category');
+  const start = parseDate(
+    readParam(query.startDate, 'Invalid startDate. Use YYYY-MM-DD'),
+    'startDate',
+    false,
+  );
+  const end = parseDate(
+    readParam(query.endDate, 'Invalid endDate. Use YYYY-MM-DD'),
+    'endDate',
+    true,
+  );
   if (start && end && start > end) {
     throw new FilterError(400, 'startDate cannot be after endDate');
   }
-  return { projectId: projectId || null, category: category || null, start, end };
+  const projectId = projectIdParam ? new mongoose.Types.ObjectId(projectIdParam) : null;
+  return { projectId, category, start, end };
 };
 
 // Active BM projects in scope: one when projectId is given, otherwise all of them

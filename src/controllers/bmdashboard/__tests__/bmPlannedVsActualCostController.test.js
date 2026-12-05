@@ -45,7 +45,11 @@ describe('bmPlannedVsActualCostController', () => {
   ])('%s filter validation', (_name, handler) => {
     it.each([
       [{ projectId: 'bad' }, 'Invalid project ID'],
+      [{ projectId: [B1] }, 'Invalid project ID'],
+      [{ projectId: { $ne: null } }, 'Invalid project ID'],
       [{ category: 'Roofing' }, 'Invalid category'],
+      [{ category: { $ne: null } }, 'Invalid category'],
+      [{ startDate: ['2026-05-01'] }, 'Invalid startDate. Use YYYY-MM-DD'],
       [{ startDate: '05/01/2026' }, 'Invalid startDate. Use YYYY-MM-DD'],
       [{ startDate: '2026-05-10', endDate: '2026-05-01' }, 'startDate cannot be after endDate'],
     ])('returns 400 for %j', async (query, message) => {
@@ -60,7 +64,10 @@ describe('bmPlannedVsActualCostController', () => {
       mockProjects([]);
       const res = makeRes();
       await handler({ query: { projectId: B1 } }, res);
-      expect(BuildingProject.find).toHaveBeenCalledWith({ isActive: true, _id: B1 }, { name: 1 });
+      const [query, projection] = BuildingProject.find.mock.calls[0];
+      expect(query.isActive).toBe(true);
+      expect(String(query._id)).toBe(B1);
+      expect(projection).toEqual({ name: 1 });
       expect(res.status).toHaveBeenCalledWith(404);
     });
 
