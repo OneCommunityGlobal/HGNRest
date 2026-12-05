@@ -1,4 +1,25 @@
 const mongoose = require('mongoose');
+const { minMaterialNameLength } = require('../../utilities/materialIdentity');
+const {
+  MATERIAL_IN_USE,
+  isTransactionUnsupported,
+  deleteUnreferencedMaterial,
+} = require('../../services/bmdashboard/materialCatalogReferences');
+
+const DUPLICATE_KEY = 11000;
+const CONFLICT = 409;
+const SERVICE_UNAVAILABLE = 503;
+
+const materialDeleteError = (error) => {
+  if (error.code === MATERIAL_IN_USE) return { status: CONFLICT, body: { error: error.message } };
+  if (isTransactionUnsupported(error)) {
+    return {
+      status: SERVICE_UNAVAILABLE,
+      body: { error: 'Material deletion requires a transaction-capable database.' },
+    };
+  }
+  return null;
+};
 
 const VALID_FUEL_TYPES = ['Diesel', 'Biodiesel', 'Gasoline', 'Natural Gas', 'Ethanol'];
 const SUPPORTED_INVENTORY_TYPES = ['materials', 'consumables', 'tools', 'reusables', 'equipments'];
@@ -84,7 +105,9 @@ function bmInventoryTypeController(
     try {
       const { id } = req.params;
 
-      const deleted = await Model.findByIdAndDelete(id);
+      const deleted =
+        (await Model.findOneAndDelete({ _id: id, __t: { $ne: 'material_type' } })) ||
+        (await deleteUnreferencedMaterial(id));
 
       if (!deleted) {
         return res.status(404).json({ message: 'Item not found' });
@@ -95,6 +118,8 @@ function bmInventoryTypeController(
         id,
       });
     } catch (err) {
+      const failure = materialDeleteError(err);
+      if (failure) return res.status(failure.status).json(failure.body);
       return res.status(500).json({ error: err.message });
     }
   };
@@ -132,12 +157,18 @@ function bmInventoryTypeController(
   };
 
   async function addMaterialType(req, res) {
-    const { name, description, requestor } = req.body;
+    const { name: rawName, description, requestor } = req.body;
+    const name = typeof rawName === 'string' ? rawName.trim() : '';
+    if (name.length < minMaterialNameLength) {
+      return res.status(400).json({
+        message: `Material name must contain at least ${minMaterialNameLength} characters.`,
+      });
+    }
     const requestorId = requestor?.requestorId;
     const unit = req.body.unit || req.body.customUnit;
     try {
       const result = await MatType.find({ name });
-      if (result.length) return res.status(409).send('Oops!! Material already exists!');
+      if (result.length) return res.status(CONFLICT).send('Oops!! Material already exists!');
       const results = await MatType.create({
         category: 'Material',
         name,
@@ -152,6 +183,12 @@ function bmInventoryTypeController(
         );
       }
     } catch (error) {
+      if (
+        error.code === DUPLICATE_KEY &&
+        (error.keyPattern?.normalizedName || error.message?.includes('bm_material_name_unique'))
+      ) {
+        return res.status(CONFLICT).send('Oops!! Material already exists!');
+      }
       return error?._message?.includes('validation failed')
         ? res.status(400).send(error)
         : res.status(500).send(error);
@@ -634,7 +671,7 @@ function bmInventoryTypeController(
         }
         updatedList = await EquipType.find();
       } else if (type === 'materials') {
-        deletedResult = await MatType.findByIdAndDelete(invtypeId);
+        deletedResult = await deleteUnreferencedMaterial(invtypeId);
         if (!deletedResult) {
           res.status(404).json({ error: 'Material does not exist' });
           return;
@@ -665,6 +702,8 @@ function bmInventoryTypeController(
       // send the updated list
       res.status(200).json(updatedList);
     } catch (error) {
+      const failure = materialDeleteError(error);
+      if (failure) return res.status(failure.status).json(failure.body);
       res.status(400).json({ error: 'Unable to delete inventory type' });
     }
   };

@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { normalizeName } = require('../../utilities/materialIdentity');
 
 const { Schema } = mongoose;
 //---------------------------
@@ -10,10 +11,54 @@ const { Schema } = mongoose;
 
 const invTypeBaseSchema = new Schema({
   name: { type: String, required: true },
+  normalizedName: { type: String, select: false },
   description: { type: String, required: true, maxLength: 150 },
   imageUrl: String,
   createdBy: { type: mongoose.SchemaTypes.ObjectId, ref: 'userProfile' },
 });
+
+// This key also has to follow the generic catalog rename endpoint.
+invTypeBaseSchema.pre('validate', function setNormalizedMaterialName() {
+  if (this.__t === 'material_type' && typeof this.name === 'string') {
+    this.normalizedName = normalizeName(this.name);
+  }
+});
+
+invTypeBaseSchema.pre('findOneAndUpdate', async function setNormalizedUpdatedName() {
+  const update = this.getUpdate();
+  const fields = update?.$set || update;
+  if (typeof fields?.name !== 'string') return;
+  if (this.model.modelName === 'invTypeBase') {
+    // Generic renames also edit materials, with no category supplied by the route.
+    const material = await this.model
+      .findOne({ ...this.getQuery(), __t: 'material_type' })
+      .select('_id')
+      .session(this.getOptions().session || null)
+      .lean();
+    if (!material) return;
+  } else if (this.model.modelName !== 'material_type') return;
+  fields.normalizedName = normalizeName(fields.name);
+});
+
+invTypeBaseSchema.set('toJSON', {
+  transform(_document, result) {
+    // The lookup key and reference-write counter are internal to the catalog.
+    delete result.normalizedName;
+    delete result.materialReferenceVersion;
+    return result;
+  },
+});
+
+// Installed explicitly after auditing and backfilling material identities.
+invTypeBaseSchema.set('autoIndex', false);
+invTypeBaseSchema.index(
+  { __t: 1, normalizedName: 1 },
+  {
+    name: 'bm_material_name_unique',
+    unique: true,
+    partialFilterExpression: { __t: 'material_type', normalizedName: { $type: 'string' } },
+  },
+);
 
 const invTypeBase = mongoose.model('invTypeBase', invTypeBaseSchema, 'buildingInventoryTypes');
 
@@ -27,6 +72,7 @@ const materialType = invTypeBase.discriminator(
   'material_type',
   new mongoose.Schema({
     category: { type: String, enum: ['Material'] },
+    materialReferenceVersion: { type: Number, select: false },
     unit: { type: String, required: true }, // unit of measurement
   }),
 );
