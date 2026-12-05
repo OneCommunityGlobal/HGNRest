@@ -109,6 +109,7 @@ describe('equipment records and attachments', () => {
         equipment: equipmentId,
         uploader: actor,
         category: 'Invoice',
+        uploadCategory: 'Invoice',
         mimeType: 'application/pdf',
         name: 'invoice.pdf',
         size: content.length,
@@ -218,41 +219,55 @@ describe('equipment records and attachments', () => {
     });
   });
 
-  it('keeps removed attachments in history while omitting them from the file list', async () => {
-    const timestamp = '2026-11-27T12:00:00.000Z';
-    const removed = { timestamp, actor, field: 'Attachment removed', oldValue: 'receipt.pdf' };
-    Attachment.find.mockReturnValue({
-      select: jest.fn().mockReturnThis(),
-      sort: jest.fn().mockReturnThis(),
-      populate: jest.fn().mockReturnThis(),
-      lean: jest.fn().mockResolvedValue([
-        {
-          _id: 'removed-id',
-          name: 'receipt.pdf',
-          uploadedAt: timestamp,
-          uploader: actor,
-          removedAt: timestamp,
-          changes: [removed],
-        },
-      ]),
-    });
-    await request(app)
-      .get(`${base}/attachments`)
-      .set('X-Portal', 'yes')
-      .expect(200, {
-        files: [],
-        auditHistory: [
+  it.each(['Invoice', undefined])(
+    'keeps the upload category in removed attachment history (snapshot %s)',
+    async (uploadCategory) => {
+      const timestamp = '2026-11-27T12:00:00.000Z';
+      const removed = { timestamp, actor, field: 'Attachment removed', oldValue: 'receipt.pdf' };
+      const categoryChange = {
+        timestamp,
+        actor,
+        field: 'Attachment category (receipt.pdf)',
+        oldValue: 'Invoice',
+        newValue: 'Inspection report',
+      };
+      Attachment.find.mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        sort: jest.fn().mockReturnThis(),
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue([
           {
-            _id: 'attachment-upload-removed-id',
-            field: 'Attachment uploaded',
-            timestamp,
-            actor,
-            newValue: 'receipt.pdf',
+            _id: 'removed-id',
+            name: 'receipt.pdf',
+            category: 'Inspection report',
+            uploadCategory,
+            uploadedAt: timestamp,
+            uploader: actor,
+            removedAt: timestamp,
+            changes: [categoryChange, removed],
           },
-          removed,
-        ],
+        ]),
       });
-  });
+      await request(app)
+        .get(`${base}/attachments`)
+        .set('X-Portal', 'yes')
+        .expect(200, {
+          files: [],
+          auditHistory: [
+            {
+              _id: 'attachment-upload-removed-id',
+              field: 'Attachment uploaded',
+              timestamp,
+              actor,
+              newValue: 'receipt.pdf',
+              uploadCategory: 'Invoice',
+            },
+            categoryChange,
+            removed,
+          ],
+        });
+    },
+  );
 
   it('serves attachment bytes with the validated content type and download filename', async () => {
     const content = Buffer.from('%PDF-1.4\n');

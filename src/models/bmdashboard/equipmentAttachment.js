@@ -6,6 +6,7 @@ const equipmentAttachment = new Schema({
   equipment: { type: Schema.Types.ObjectId, required: true, index: true },
   name: { type: String, required: true },
   category: { type: String, required: true },
+  uploadCategory: { type: String, immutable: true },
   mimeType: { type: String, required: true },
   size: { type: Number, required: true },
   uploader: { type: Schema.Types.ObjectId, ref: 'userProfile', required: true },

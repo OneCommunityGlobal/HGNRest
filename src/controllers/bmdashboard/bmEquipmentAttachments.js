@@ -53,7 +53,7 @@ function equipmentAttachments(Equipment) {
 
   const list = handle(async (req, res, equipmentId) => {
     const documents = await Attachment.find({ equipment: equipmentId })
-      .select('name category mimeType size uploader uploadedAt removedAt changes')
+      .select('name category uploadCategory mimeType size uploader uploadedAt removedAt changes')
       .sort({ uploadedAt: -1, _id: -1 })
       .populate([
         { path: 'uploader', select: 'firstName lastName' },
@@ -62,18 +62,26 @@ function equipmentAttachments(Equipment) {
       .lean();
     const files = [];
     const auditHistory = [];
-    documents.forEach(({ removedAt, changes, ...file }) => {
+    documents.forEach(({ removedAt, changes, uploadCategory, ...file }) => {
+      const events = changes || [];
       if (!removedAt) files.push(file);
       if (file.uploadedAt) {
+        // Older attachments recorded category edits in order, starting with the upload category.
+        const firstCategoryChange = events.find(
+          ({ field }) => field === `Attachment category (${file.name})`,
+        );
+        const originalCategory =
+          uploadCategory ?? (firstCategoryChange ? firstCategoryChange.oldValue : file.category);
         auditHistory.push({
           _id: `attachment-upload-${file._id}`,
           field: 'Attachment uploaded',
           timestamp: file.uploadedAt,
           actor: file.uploader,
           newValue: file.name,
+          uploadCategory: categories.includes(originalCategory) ? originalCategory : undefined,
         });
       }
-      auditHistory.push(...(changes || []));
+      auditHistory.push(...events);
     });
     return res.json({ files, auditHistory });
   });
@@ -95,6 +103,7 @@ function equipmentAttachments(Equipment) {
       equipment: equipmentId,
       name,
       category,
+      uploadCategory: category,
       mimeType: file.mimetype,
       size: file.size,
       uploader: req.user.requestorId,
