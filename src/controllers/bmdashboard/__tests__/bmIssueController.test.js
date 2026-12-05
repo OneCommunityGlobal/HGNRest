@@ -667,6 +667,38 @@ describe('Building Issue Controller', () => {
       expect(aggregationPipeline[0].$match.issueType).toBe('Safety');
     });
 
+    it('should include older issue types when filtering by Other', async () => {
+      req.query.issueType = 'Other';
+      mockBuildingIssue.aggregate.mockResolvedValue([]);
+
+      await controller.bmGetIssueChart(req, res);
+
+      const aggregationPipeline = mockBuildingIssue.aggregate.mock.calls[0][0];
+      expect(aggregationPipeline[0].$match.issueType).toEqual({
+        $nin: ['Safety', 'Labor', 'Weather', 'METs quality / functionality'],
+      });
+    });
+
+    it('should count older issue types under Other', async () => {
+      mockBuildingIssue.aggregate.mockResolvedValue([]);
+
+      await controller.bmGetIssueChart(req, res);
+
+      const aggregationPipeline = mockBuildingIssue.aggregate.mock.calls[0][0];
+      expect(aggregationPipeline[1].$group._id).toEqual({
+        $cond: [
+          {
+            $in: [
+              '$issueType',
+              ['Safety', 'Labor', 'Weather', 'Other', 'METs quality / functionality'],
+            ],
+          },
+          '$issueType',
+          'Other',
+        ],
+      });
+    });
+
     it('should return 400 when issueType is not a string', async () => {
       req.query.issueType = { $gt: '' };
 
