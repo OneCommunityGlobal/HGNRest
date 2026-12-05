@@ -276,11 +276,40 @@ const bmEquipmentController = (BuildingEquipment) => {
         return res.status(400).send({ message: 'Equipment fields must be text values.' });
       }
 
+      const { original } = req.body;
+      const submittedFields = Object.entries(fieldMap).filter(([, key]) =>
+        Object.hasOwn(updateFields, key),
+      );
+      if (
+        original !== undefined &&
+        (!original ||
+          typeof original !== 'object' ||
+          Array.isArray(original) ||
+          submittedFields.some(
+            ([key]) =>
+              !Object.hasOwn(original, key) ||
+              (original[key] !== null && typeof original[key] !== 'string'),
+          ))
+      ) {
+        return res.status(400).send({ message: 'Original equipment values are invalid.' });
+      }
+
       const previous = await BuildingEquipment.findById(equipmentId)
         .select(Object.keys(updateFields).join(' '))
         .lean();
       if (!previous) {
         return res.status(404).send({ message: 'Equipment not found.' });
+      }
+      if (
+        original &&
+        submittedFields.some(([bodyKey, schemaKey]) => {
+          const stored = previous[schemaKey];
+          return original[bodyKey] !== (stored == null ? null : String(stored));
+        })
+      ) {
+        return res
+          .status(409)
+          .send({ message: 'Equipment changed. Reload it before saving again.' });
       }
 
       const audit = auditEquipmentChanges(previous, updateFields, req.user.requestorId);

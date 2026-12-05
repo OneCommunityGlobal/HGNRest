@@ -226,6 +226,7 @@ describe('bmEquipmentController', () => {
       const mockEquipment = { _id: validEquipmentId, condition: 'Good' };
       mockBuildingEquipment.updateOne.mockResolvedValue({ n: 1 });
       setupDetailQuery(mockEquipment, { condition: 'Used' });
+      mockReq.body.original = { condition: 'Used' };
 
       await controller.updateEquipmentById(mockReq, mockRes);
 
@@ -250,6 +251,23 @@ describe('bmEquipmentController', () => {
       );
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.send).toHaveBeenCalledWith(mockEquipment);
+    });
+
+    it('rejects a stale form snapshot before writing the equipment or audit history', async () => {
+      mockReq.body.original = { condition: 'New' };
+      setupDetailQuery(null, { condition: 'Used' });
+
+      await controller.updateEquipmentById(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(409);
+      expect(mockBuildingEquipment.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('rejects an incomplete form snapshot before writing', async () => {
+      mockReq.body.original = {};
+      await controller.updateEquipmentById(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      expect(mockBuildingEquipment.updateOne).not.toHaveBeenCalled();
     });
 
     it('should return 404 without writing when equipment is missing', async () => {
