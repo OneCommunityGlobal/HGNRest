@@ -1855,8 +1855,8 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
       if (affectedSuffixes.length > 0) {
         const suffixPatterns = affectedSuffixes.map((suffix) => {
-          const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          return new RegExp(`${escaped}\\s*$`);
+          const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+          return new RegExp(String.raw`${escaped}\s*$`);
         });
 
         affectedUsers = await UserProfile.find({
@@ -3474,8 +3474,8 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
       if (affectedSuffixes.length > 0) {
         const suffixPatterns = affectedSuffixes.map((suffix) => {
-          const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          return new RegExp(`${escaped}\\s*$`);
+          const escaped = suffix.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+          return new RegExp(String.raw`${escaped}\s*$`);
         });
 
         otherAffectedUsers = await UserProfile.find({
