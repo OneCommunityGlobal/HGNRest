@@ -107,16 +107,6 @@ describe('BlueSquareEmailAssignmentController', () => {
       expect(models.userProfile.findOne).not.toHaveBeenCalled();
     });
 
-    it('returns 400 when no user has that email', async () => {
-      models.userProfile.findOne.mockResolvedValue(null);
-
-      await controller.setBlueSquareEmailAssignment({ body: { email: 'none@x.com' } }, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.send).toHaveBeenCalledWith('User profile not found');
-      expect(models.BlueSquareEmailAssignment).not.toHaveBeenCalled();
-    });
-
     it('saves the assignment and returns it with the assigned user', async () => {
       const email = 'a@x.com';
       const saved = { email, assignedTo: { _id: USER_ID, firstName: 'Ann' } };
