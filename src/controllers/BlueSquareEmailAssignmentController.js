@@ -22,7 +22,7 @@ const BlueSquareEmailAssignmentController = function (BlueSquareEmailAssignment,
       }
 
       const user = await userProfile.findOne({ email });
-      if (!userProfile) {
+      if (!user) {
         return res.status(400).send('User profile not found');
       }
 
