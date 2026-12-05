@@ -89,13 +89,47 @@ frontend contract for partial/unknown data, and improve record provenance and
 rental lifecycle tracking. Do not rely on these partial indicators as audited
 spending, completed purchases, or definitive stock/reorder information.
 
-## Standalone smart-alert evaluator
+## Smart-alert evaluation
 
 `weeklyProjectSummaryKpiAlerts.js` exports pure per-metric/per-record functions.
-It is **not wired into the report service or an HTTP route** and reads no
-configuration or database. It cannot verify provenance or project access:
-callers must authorize and scope inputs independently and only mark information
-verified when authoritative evidence supports it.
+`buildProjectKpiReport` attaches their results under the existing
+`wastePercentage.alerts`, `rentals.alerts`, and `stockHealth.alerts` fields.
+The synchronous snapshot is unchanged. The service does not expose a route or
+read alert settings from the HTTP request.
+
+An optional **third argument** to `buildProjectKpiReport` is an internal
+`resolveAlertContext(projectId)` function, which may return a promise. Only
+trusted server code may supply this function; it must obtain policy and evidence
+from an authoritative source, never forward client-supplied thresholds, records,
+verification flags, or completeness claims. A raw object is rejected. This
+function is a trust boundary, not proof that its source or claims are valid.
+Without it, all three alerts are unavailable. The unregistered controller supplies
+no such resolver, even if a request includes alert-related parameters.
+
+The resolver returns an object scoped to the report project:
+
+```js
+{
+  projectId: 'the-report-project-id',
+  waste: { targetPercentage: 10 },
+  rentals: { complete: true, warningHours: 72, asOf: '2024-05-01T12:00:00Z', records: [] },
+  stock: { complete: true, records: [] },
+}
+```
+
+The values above illustrate the input shape only; they are not defaults or
+approved policy. Rental records additionally require a matching `projectId`.
+Each stock record is `{ stock, reorder }`; both objects require matching report
+project IDs and matching material IDs and units. The resolver must attest that
+the nonempty record set covers the entire project before a project-wide alert
+can be evaluated. Empty, incomplete, unverified or cross-project sets yield
+`UNAVAILABLE`; an unknown record never creates a healthy project result. When
+an unknown record accompanies a verified warning, the unavailable explanation
+also identifies the known warning. Otherwise the highest verified severity is
+returned. Rental explanations include the supplied UTC evaluation time; stock
+and rental alerts are current checks, not historical reporting-period values.
+The resolver must only mark inputs verified when authoritative evidence supports
+the claims. These normalized inputs are not inferred from existing schemas.
 
 Every result has `{ availability, severity, explanation, unavailableReason }`.
 An evaluated result has `availability: 'AVAILABLE'`, an `explanation`, a null

@@ -171,6 +171,24 @@ describe('isolated weekly project KPI controller', () => {
     },
   );
 
+  test('does not forward client-supplied alert settings to the report service', async () => {
+    const project = { _id: PROJECT };
+    const authorizeAndLoadProjects = jest
+      .fn()
+      .mockResolvedValue({ status: 'AUTHORIZED', projects: [project] });
+    buildProjectKpiReport.mockResolvedValue(report(PROJECT));
+    const res = response();
+    await createKpiHandler({ authorizeAndLoadProjects })(
+      { user, query: { ...query, targetPercentage: '10', warningHours: '72' } },
+      res,
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(buildProjectKpiReport).toHaveBeenCalledWith(project, {
+      startDate: query.startDate,
+      endDate: query.endDate,
+    });
+  });
+
   test('scopes all-project requests to the explicit mock-authorized projects only', async () => {
     const projects = [{ _id: PROJECT }, { _id: OTHER_PROJECT }];
     const authorizeAndLoadProjects = jest
@@ -427,6 +445,8 @@ describe('isolated weekly project KPI controller', () => {
     });
     expect(metrics.stockHealth.alerts).toEqual({
       availability: 'UNAVAILABLE',
+      severity: null,
+      explanation: null,
       unavailableReason: 'Project-specific reorder thresholds are not available.',
     });
   });

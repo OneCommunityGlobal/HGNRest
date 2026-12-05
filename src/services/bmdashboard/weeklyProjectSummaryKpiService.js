@@ -7,6 +7,11 @@ const {
   calculateDatedMetrics,
   calculateStockHealth,
 } = require('./weeklyProjectSummaryKpiCalculations');
+const {
+  evaluateWasteAlert,
+  evaluateRentalAlert,
+  evaluateStockAlert,
+} = require('./weeklyProjectSummaryKpiAlerts');
 
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
 const OBJECT_ID_LENGTH = 24;
@@ -17,6 +22,100 @@ const AVAILABILITY = {
   PARTIAL: 'PARTIAL',
   UNAVAILABLE: 'UNAVAILABLE',
 };
+const ALERT_SEVERITY_RANK = { normal: 0, warning: 1, critical: 2 };
+
+function unavailableAlert(reason) {
+  return {
+    availability: 'UNAVAILABLE',
+    severity: null,
+    explanation: null,
+    unavailableReason: reason,
+  };
+}
+
+function sameProject(value, projectId) {
+  return typeof value === 'string' && value.toLowerCase() === projectId.toLowerCase();
+}
+
+function summarizeAlerts(input, projectId, kind) {
+  if (!input) {
+    return unavailableAlert(
+      kind === 'rentals'
+        ? 'Rental records do not establish whether an item has been returned or is still active.'
+        : 'Project-specific reorder thresholds are not available.',
+    );
+  }
+  if (input.complete !== true || !Array.isArray(input.records) || !input.records.length) {
+    return unavailableAlert(
+      kind === 'rentals'
+        ? 'A complete set of verified rental records is not available.'
+        : 'Project-specific reorder thresholds and verified stock records are not available.',
+    );
+  }
+  const scoped = input.records.every((record) =>
+    kind === 'rentals'
+      ? sameProject(record?.projectId, projectId)
+      : sameProject(record?.stock?.projectId, projectId) &&
+        sameProject(record?.reorder?.projectId, projectId),
+  );
+  if (!scoped) return unavailableAlert('Alert records do not match the report project.');
+
+  const results = input.records.map((record) =>
+    kind === 'rentals'
+      ? evaluateRentalAlert(record, { warningHours: input.warningHours, asOf: input.asOf })
+      : evaluateStockAlert(record.stock, record.reorder),
+  );
+  const issue = results.find((result) => result.availability !== 'AVAILABLE');
+  if (issue) {
+    const knownWarning =
+      results.find((result) => result.severity === 'critical') ||
+      results.find((result) => result.severity === 'warning');
+    return unavailableAlert(
+      `Some ${kind} alert data is unavailable: ${issue.unavailableReason}${
+        knownWarning ? ` A verified record also reports: ${knownWarning.explanation}` : ''
+      }`,
+    );
+  }
+  const highest = results.reduce((best, result) =>
+    ALERT_SEVERITY_RANK[result.severity] > ALERT_SEVERITY_RANK[best.severity] ? result : best,
+  );
+  const timing = kind === 'rentals' ? ` As of ${new Date(input.asOf).toISOString()}.` : '';
+  return {
+    ...highest,
+    explanation: `${highest.explanation} Highest severity among ${results.length} verified ${kind} record(s).${timing}`,
+  };
+}
+
+function attachAlerts(metrics, projectId, alertContext) {
+  const invalidScope =
+    alertContext !== undefined &&
+    (alertContext === null ||
+      typeof alertContext !== 'object' ||
+      Array.isArray(alertContext) ||
+      !sameProject(alertContext.projectId, projectId));
+  const scopeError = 'Alert inputs do not match the report project.';
+  return {
+    ...metrics,
+    wastePercentage: {
+      ...metrics.wastePercentage,
+      alerts: invalidScope
+        ? unavailableAlert(scopeError)
+        : evaluateWasteAlert(metrics.wastePercentage, alertContext?.waste),
+    },
+    rentals: {
+      ...metrics.rentals,
+      alerts: invalidScope
+        ? unavailableAlert(scopeError)
+        : summarizeAlerts(alertContext?.rentals, projectId, 'rentals'),
+    },
+    stockHealth: {
+      ...metrics.stockHealth,
+      alerts: invalidScope
+        ? unavailableAlert(scopeError)
+        : summarizeAlerts(alertContext?.stock, projectId, 'stock'),
+    },
+  };
+}
 
 function unavailableMetric(unit, reason) {
   return {
@@ -100,7 +199,11 @@ function buildProjectKpiSnapshot(project) {
  * Loads data for exactly one independently authorized project. Dates are inclusive UTC days.
  * The existing synchronous snapshot remains available for callers that do not request data.
  */
-async function buildProjectKpiReport(project, { startDate, endDate } = {}) {
+async function buildProjectKpiReport(
+  project,
+  { startDate, endDate } = {},
+  resolveAlertContext = undefined,
+) {
   const snapshot = buildProjectKpiSnapshot(project);
   const error = validateKpiQuery({
     projectId: snapshot.projectId,
@@ -112,6 +215,12 @@ async function buildProjectKpiReport(project, { startDate, endDate } = {}) {
   if (endDate > new Date().toISOString().slice(0, DATE_LENGTH)) {
     throw new TypeError('endDate must not be in the future');
   }
+  if (resolveAlertContext !== undefined && typeof resolveAlertContext !== 'function') {
+    throw new TypeError('Alert inputs must come from a trusted internal resolver.');
+  }
+  const alertContext = resolveAlertContext
+    ? await resolveAlertContext(snapshot.projectId)
+    : undefined;
 
   const projectId = new mongoose.Types.ObjectId(snapshot.projectId);
   const [logs, materials] = await Promise.all([
@@ -123,11 +232,15 @@ async function buildProjectKpiReport(project, { startDate, endDate } = {}) {
   const dated = calculateDatedMetrics(logs, materials, startDate, endDate);
   return {
     ...snapshot,
-    metrics: {
-      ...snapshot.metrics,
-      ...dated,
-      stockHealth: calculateStockHealth(materials),
-    },
+    metrics: attachAlerts(
+      {
+        ...snapshot.metrics,
+        ...dated,
+        stockHealth: calculateStockHealth(materials),
+      },
+      snapshot.projectId,
+      alertContext,
+    ),
   };
 }
 
