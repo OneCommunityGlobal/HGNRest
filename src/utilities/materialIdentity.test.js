@@ -29,9 +29,11 @@ test('sets the material identity on validation without exposing it through legac
     description: 'Fixture',
     unit: 'kg',
   });
+  material.materialReferenceVersion = 3;
   await material.validate();
   await consumable.validate();
   expect(material.normalizedName).toBe('the material');
   expect(material.toJSON()).not.toHaveProperty('normalizedName');
+  expect(material.toJSON()).not.toHaveProperty('materialReferenceVersion');
   expect(consumable.normalizedName).toBeUndefined();
 });

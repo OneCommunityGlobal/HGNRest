@@ -11,8 +11,8 @@ const isTransactionUnsupported = (error) => transactionUnsupportedCodes.has(erro
 
 async function withMaterialTransaction(operation) {
   const session = await mongoose.startSession();
+  let result;
   try {
-    let result;
     // The MongoDB 3.x driver does not return the callback's result.
     await session.withTransaction(
       async () => {
@@ -20,10 +20,17 @@ async function withMaterialTransaction(operation) {
       },
       { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } },
     );
-    return result;
-  } finally {
-    await session.endSession();
+  } catch (transactionError) {
+    try {
+      // Passing options without a callback selects the driver's Promise overload.
+      await session.endSession({});
+    } catch {
+      // Keep the original transaction error if cleanup also fails.
+    }
+    throw transactionError;
   }
+  await session.endSession({});
+  return result;
 }
 
 async function lockCatalogMaterial(id, session) {
@@ -44,9 +51,9 @@ async function deleteUnreferencedMaterial(id) {
     // Delete first to contend with reference writers. Throwing rolls the delete back.
     const material = await Catalog.findByIdAndDelete(id, { session });
     if (!material) return null;
-    const inventory = await Material.exists({ itemType: id }, { session });
-    const association = await Association.exists({ materialTypeId: id }, { session });
-    if (inventory || association) {
+    const hasInventory = Boolean(await Material.exists({ itemType: id }, { session }));
+    const hasAssociation = Boolean(await Association.exists({ materialTypeId: id }, { session }));
+    if (hasInventory || hasAssociation) {
       throw Object.assign(
         new Error(
           'This material is linked to project inventory or a supplier and cannot be deleted.',

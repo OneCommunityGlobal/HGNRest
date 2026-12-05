@@ -1,4 +1,4 @@
-const { createHash } = require('crypto');
+const { createHash } = require('node:crypto');
 
 const normalizeName = (name) => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
 const hash = (value) => createHash('sha256').update(value).digest('hex');

@@ -43,12 +43,9 @@ invTypeBaseSchema.pre('findOneAndUpdate', async function setNormalizedUpdatedNam
 invTypeBaseSchema.set('toJSON', {
   transform(_document, result) {
     // The lookup key and reference-write counter are internal to the catalog.
-    const {
-      normalizedName: _normalizedName,
-      materialReferenceVersion: _version,
-      ...publicFields
-    } = result;
-    return publicFields;
+    delete result.normalizedName;
+    delete result.materialReferenceVersion;
+    return result;
   },
 });
 
