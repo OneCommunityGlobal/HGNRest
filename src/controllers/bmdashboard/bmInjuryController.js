@@ -1,7 +1,8 @@
 const mongoose = require('mongoose');
 const buildingProject = require('../../models/bmdashboard/buildingProject');
+const logger = require('../../startup/logger');
 
-const SEVERITIES = ['Minor', 'Major', 'Critical'];
+const SEVERITIES = new Set(['Minor', 'Major', 'Critical']);
 const NAME_PATTERN = /^[A-Za-z]+(?:[ '-][A-Za-z]+)*$/;
 const DESCRIPTION_PATTERN = /[A-Za-z]{2,}/;
 const INVALID_DESCRIPTION_PATTERN = /[<>]/;
@@ -46,16 +47,12 @@ const validateName = (value) =>
 const validateDescription = (value) => {
   const description = typeof value === 'string' ? value.trim() : '';
 
-  if (
-    description.length < MIN_DESCRIPTION_LENGTH ||
-    description.length > MAX_DESCRIPTION_LENGTH ||
-    !DESCRIPTION_PATTERN.test(description) ||
-    INVALID_DESCRIPTION_PATTERN.test(description)
-  ) {
-    return false;
-  }
-
-  return true;
+  return (
+    description.length >= MIN_DESCRIPTION_LENGTH &&
+    description.length <= MAX_DESCRIPTION_LENGTH &&
+    DESCRIPTION_PATTERN.test(description) &&
+    !INVALID_DESCRIPTION_PATTERN.test(description)
+  );
 };
 
 // Accept calendar dates that are today in any supported time zone (up to UTC+14).
@@ -86,7 +83,7 @@ const validateInjuryPayload = (body) => {
     };
   }
 
-  if (!SEVERITIES.includes(severity)) {
+  if (!SEVERITIES.has(body.severity)) {
     return {
       error: 'Select a valid injury severity.',
     };
@@ -198,6 +195,8 @@ const injuryController = function (injurySeverity) {
         injury: newRecord,
       });
     } catch (error) {
+      logger.logException(error, 'bmInjuryController.postInjury');
+
       return res.status(500).json({
         error: 'Unable to save the injury incident.',
       });
@@ -239,6 +238,8 @@ const injuryController = function (injurySeverity) {
 
       return res.status(200).json(result);
     } catch (error) {
+      logger.logException(error, 'bmInjuryController.getInjuries');
+
       return res.status(500).json({
         error: 'Unable to fetch injury data.',
       });
