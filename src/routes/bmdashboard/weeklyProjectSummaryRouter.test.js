@@ -23,4 +23,8 @@ describe('weeklyProjectSummaryRouter', () => {
     expect(routeLayer).toBeDefined();
     expect(routeLayer.route.stack[0].handle).toBe(mockController[handlerName]);
   });
+
+  test('does not expose KPI data without a verified project authorization rule', () => {
+    expect(router.stack.some((layer) => layer.route?.path === '/kpis')).toBe(false);
+  });
 });
