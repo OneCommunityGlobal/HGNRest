@@ -5,7 +5,7 @@ const AVAILABLE_DECIMALS = 4;
 
 // Available is always Bought - Used - Wasted (can be negative if Used exceeds Bought)
 const calculateAvailable = (stockBought, stockUsed, stockWasted) =>
-  parseFloat(
+  Number.parseFloat(
     ((stockBought || 0) - (stockUsed || 0) - (stockWasted || 0)).toFixed(AVAILABLE_DECIMALS),
   );
 
