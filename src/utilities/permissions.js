@@ -99,6 +99,29 @@ function getDistinct(arr1, arr2) {
  * @param {*} userId
  * @returns
  */
+const isTargetAccountValid = async (targetUserId, protectedEmailAccountIds) => {
+  if (protectedEmailAccountIds.includes(targetUserId)) {
+    return true;
+  }
+
+  try {
+    const targetUser = await UserProfile.findById(targetUserId).select('email').lean().exec();
+
+    if (!targetUser) {
+      return false;
+    }
+
+    if (PROTECTED_EMAIL_ACCOUNT.includes(targetUser.email)) {
+      Logger.logInfo('Protected account missing from authorization cache. Denying update.');
+      return false;
+    }
+
+    return true;
+  } catch (error) {
+    Logger.logException(error, 'Error verifying target account protection');
+    return false;
+  }
+};
 const canRequestorUpdateUser = async (requestorId, targetUserId) => {
   let protectedEmailAccountIds = [];
   let allowedEmailAccountIds = [];
@@ -156,23 +179,8 @@ const canRequestorUpdateUser = async (requestorId, targetUserId) => {
       return false;
     }
   }
-
-  if (!protectedEmailAccountIds.includes(targetUserId)) {
-    try {
-      const targetUser = await UserProfile.findById(targetUserId).select('email').lean().exec();
-
-      if (!targetUser) {
-        return false;
-      }
-
-      if (PROTECTED_EMAIL_ACCOUNT.includes(targetUser.email)) {
-        Logger.logInfo('Protected account missing from authorization cache. Denying update.');
-        return false;
-      }
-    } catch (error) {
-      Logger.logException(error, 'Error verifying target account protection');
-      return false;
-    }
+  if (!(await isTargetAccountValid(targetUserId, protectedEmailAccountIds))) {
+    return false;
   }
   // Check requestor edit permission and check target user is protected or not.
   return !(

@@ -177,9 +177,11 @@ const sendEmailUponProtectedAccountUpdate = ({
   logId,
   changedFields = [],
 }) => {
+  const changedFieldItems = changedFields.map((field) => `<li>${escapeHtml(field)}</li>`).join('');
+
   const changesSection = changedFields.length
     ? `<p><strong>What was changed?</strong></p>
-      <ul>${changedFields.map((field) => `<li>${escapeHtml(field)}</li>`).join('')}</ul>`
+        <ul>${changedFieldItems}</ul>`
     : '';
   const updatedDate = moment_().format('MMM-DD-YY');
   const subject = 'One Community: Protected Account Has Been Updated';
@@ -208,7 +210,32 @@ const sendEmailUponProtectedAccountUpdate = ({
           <p>The HGN (and One Community)</p>`;
   emailSender(targetEmail, subject, emailBody, null, null);
 };
+const getProtectedAccountChangedFields = (
+  actionPerformed,
+  originalRecord,
+  updatedRecord,
+  updateDiffPaths,
+) => {
+  if (actionPerformed !== 'update') {
+    return [];
+  }
 
+  if (!originalRecord || !updatedRecord) {
+    return null;
+  }
+
+  const changedPaths = (updateDiffPaths || []).filter((path) => path !== 'lastModifiedDate');
+
+  const { updatedObj } = objectUtils.returnObjectDifference(
+    originalRecord,
+    updatedRecord.toObject(),
+    changedPaths,
+  );
+
+  const changedFields = Object.keys(updatedObj);
+
+  return changedFields.length > 0 ? changedFields : null;
+};
 const auditIfProtectedAccountUpdated = async ({
   requestorId,
   updatedRecordEmail,
@@ -218,23 +245,15 @@ const auditIfProtectedAccountUpdated = async ({
   actionPerformed,
 }) => {
   if (PROTECTED_EMAIL_ACCOUNT.includes(updatedRecordEmail)) {
-    let changedFields = [];
-    if (actionPerformed === 'update') {
-      if (!originalRecord || !updatedRecord) return;
+    const changedFields = getProtectedAccountChangedFields(
+      actionPerformed,
+      originalRecord,
+      updatedRecord,
+      updateDiffPaths,
+    );
 
-      const changedPaths = (updateDiffPaths || []).filter((path) => path !== 'lastModifiedDate');
-
-      const { updatedObj } = objectUtils.returnObjectDifference(
-        originalRecord,
-        updatedRecord.toObject(),
-        changedPaths,
-      );
-
-      changedFields = Object.keys(updatedObj);
-
-      if (changedFields.length === 0) {
-        return;
-      }
+    if (changedFields === null) {
+      return;
     }
     const requestorProfile = await userService.getUserFullNameAndEmailById(requestorId);
     const requestorFullName = requestorProfile
