@@ -58,7 +58,8 @@ function readSummary() {
   return { total: raw.total, files };
 }
 
-// Base names of every test file in src, e.g. "projectCostController"
+// Base names of every test file in src, e.g. "projectCostController". A test file named
+// "splitTimeEntryController.integration.test.js" also counts for splitTimeEntryController.
 function testedNames() {
   const names = new Set();
   const walk = (dir) => {
@@ -66,7 +67,11 @@ function testedNames() {
       if (entry.name === 'node_modules') return;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (TEST_FILE.test(entry.name)) names.add(entry.name.replace(TEST_FILE, ''));
+      else if (TEST_FILE.test(entry.name)) {
+        const name = entry.name.replace(TEST_FILE, '');
+        names.add(name);
+        names.add(name.split('.')[0]);
+      }
     });
   };
   walk(path.join(ROOT, 'src'));

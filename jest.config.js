@@ -27,10 +27,10 @@ module.exports = {
   // Raise these as coverage goes up; never lower them to make a PR pass.
   coverageThreshold: {
     global: {
-      branches: 44,
-      functions: 49,
-      lines: 53,
-      statements: 53,
+      branches: 45,
+      functions: 50,
+      lines: 55,
+      statements: 55,
     },
   },
 
