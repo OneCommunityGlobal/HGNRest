@@ -2,6 +2,23 @@
 const mongoose = require('mongoose');
 const logger = require('../../startup/logger');
 
+const DEFAULT_TAG_LIMIT = 8;
+const MAX_TAG_LIMIT = 50;
+
+/** Clamps the requested tag limit to 1–50; a missing or non-numeric limit uses the default. */
+const getTagLimit = (limit) => {
+  const parsed = Number.parseInt(limit, 10);
+  if (Number.isNaN(parsed)) return DEFAULT_TAG_LIMIT;
+  return Math.max(1, Math.min(MAX_TAG_LIMIT, parsed));
+};
+
+/** Returns an error message for an unparseable startDate/endDate, or null when both are valid. */
+const getInvalidDateError = (startDate, endDate) => {
+  if (startDate && Number.isNaN(Date.parse(startDate))) return 'Invalid startDate';
+  if (endDate && Number.isNaN(Date.parse(endDate))) return 'Invalid endDate';
+  return null;
+};
+
 /** Builds a MongoDB filter fragment for projectId. Returns {} for 'ALL' or absent value. */
 const buildProjectIdFilter = (projectId) => {
   if (!projectId || projectId === 'ALL') return {};
@@ -238,6 +255,39 @@ const bmNewLessonController = function (BuildingNewLesson) {
       res.status(500).json({ error: 'Error fetching tags' });
     }
   };
+
+  // Most frequent lesson tags for one BM project (used by the Most Frequent Keywords chart)
+  const getFrequentLessonTags = async (req, res) => {
+    const { projectId, startDate, endDate, limit } = req.query;
+    if (!projectId || !mongoose.Types.ObjectId.isValid(projectId)) {
+      return res.status(400).json({ error: 'A valid projectId is required' });
+    }
+    const dateError = getInvalidDateError(startDate, endDate);
+    if (dateError) {
+      return res.status(400).json({ error: dateError });
+    }
+    const limitNumber = getTagLimit(limit);
+    const match = { relatedProject: new mongoose.Types.ObjectId(projectId) };
+    if (startDate || endDate) {
+      match.date = {};
+      if (startDate) match.date.$gte = new Date(startDate);
+      if (endDate) match.date.$lte = new Date(endDate);
+    }
+    try {
+      const tags = await BuildingNewLesson.aggregate([
+        { $match: match },
+        { $unwind: '$tags' },
+        { $group: { _id: '$tags', count: { $sum: 1 }, date: { $max: '$date' } } },
+        { $sort: { count: -1, _id: 1 } },
+        { $limit: limitNumber },
+        { $project: { _id: 0, tag: '$_id', count: 1, date: 1 } },
+      ]);
+      return res.status(200).json({ data: tags });
+    } catch (error) {
+      logger.logException(error);
+      return res.status(500).json({ error: 'Error fetching frequent lesson tags' });
+    }
+  };
   const getLessonsLearnt = async (req, res) => {
     try {
       const { projectId, startDate, endDate } = req.query;
@@ -342,6 +392,7 @@ const bmNewLessonController = function (BuildingNewLesson) {
     bmEditSingleLesson,
     likeLesson,
     getLessonTags,
+    getFrequentLessonTags,
     addNewTag,
     deleteTag,
     getLessonsLearnt,
