@@ -5,6 +5,20 @@ const logger = require('../../startup/logger');
 const DEFAULT_TAG_LIMIT = 8;
 const MAX_TAG_LIMIT = 50;
 
+/** Clamps the requested tag limit to 1–50; a missing or non-numeric limit uses the default. */
+const getTagLimit = (limit) => {
+  const parsed = Number.parseInt(limit, 10);
+  if (Number.isNaN(parsed)) return DEFAULT_TAG_LIMIT;
+  return Math.max(1, Math.min(MAX_TAG_LIMIT, parsed));
+};
+
+/** Returns an error message for an unparseable startDate/endDate, or null when both are valid. */
+const getInvalidDateError = (startDate, endDate) => {
+  if (startDate && Number.isNaN(Date.parse(startDate))) return 'Invalid startDate';
+  if (endDate && Number.isNaN(Date.parse(endDate))) return 'Invalid endDate';
+  return null;
+};
+
 /** Builds a MongoDB filter fragment for projectId. Returns {} for 'ALL' or absent value. */
 const buildProjectIdFilter = (projectId) => {
   if (!projectId || projectId === 'ALL') return {};
@@ -248,10 +262,11 @@ const bmNewLessonController = function (BuildingNewLesson) {
     if (!projectId || !mongoose.Types.ObjectId.isValid(projectId)) {
       return res.status(400).json({ error: 'A valid projectId is required' });
     }
-    const limitNumber = Math.max(
-      1,
-      Math.min(MAX_TAG_LIMIT, Number.parseInt(limit, 10) || DEFAULT_TAG_LIMIT),
-    );
+    const dateError = getInvalidDateError(startDate, endDate);
+    if (dateError) {
+      return res.status(400).json({ error: dateError });
+    }
+    const limitNumber = getTagLimit(limit);
     const match = { relatedProject: new mongoose.Types.ObjectId(projectId) };
     if (startDate || endDate) {
       match.date = {};
