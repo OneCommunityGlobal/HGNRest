@@ -235,6 +235,10 @@ const userHelper = function () {
     };
   };
 
+  const isClosingOut = (user) => !!(user && user.endDate);
+
+  const CLOSING_OUT_LABEL = '<span style="color: red;"><b>(Closing Out)</b></span>';
+
   const getInfringementEmailBody = function (
     firstName,
     lastName,
@@ -326,7 +330,7 @@ const userHelper = function () {
         <hr style="border-top: 1px dashed #000;"/>
         <p><b>ADMINISTRATIVE DETAILS:</b></p>
         <p><b>Start Date:</b> ${administrativeContent.startDate}</p>
-        <p><b>Name:</b> ${firstName} ${lastName}</p>
+        <p><b>Name:</b> ${administrativeContent.isClosingOut ? `${CLOSING_OUT_LABEL} ` : ''}${firstName} ${lastName}</p>
         <p><b>Role:</b> ${administrativeContent.role}</p>
         <p><b>Title:</b> ${administrativeContent.userTitle || 'Volunteer'} </p>
         <p><b>Previous Blue Square Reasons: </b></p>
@@ -814,6 +818,7 @@ const userHelper = function () {
           role: status.role,
           userTitle: status.jobTitle?.[0] ?? 'N/A',
           historyInfringements,
+          isClosingOut: isClosingOut(status),
         };
 
         const emailBody =
@@ -1279,14 +1284,15 @@ const userHelper = function () {
    *
    * Priority order:
    * 1. Met hours, missed summary → handled by completeHoursAndMissedSummary (separate)
-   * 2. 85–99% hours → MISSED_HOURS_BY_<15%
-   * 3. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
-   * 4. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
-   * 5. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
-   * 6. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
-   * 7. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
-   * 8. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
-   * 9. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
+   * 2. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
+   * 3. Scheduled Time Off → SCHEDULED_TIME_OFF
+   * 4. 85–99% hours → MISSED_HOURS_BY_<15%
+   * 5. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
+   * 6. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
+   * 7. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
+   * 8. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
+   * 9. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
+   * 10. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
    */
   const weeklyAutoReplyEmailFunction = async (emailConfig = {}) => {
     try {
@@ -1460,6 +1466,8 @@ const userHelper = function () {
                 updatedUser.startDate,
                 updatedUser.jobTitle ? updatedUser.jobTitle[0] : 'Member',
                 updatedUser.weeklycommittedHours,
+                undefined, // cc list
+                updatedUser.endDate,
               );
             } catch (err) {
               console.error(`[autoReply] infringement email failed for ${user.email}:`, err);
@@ -1503,19 +1511,19 @@ const userHelper = function () {
     // double-emailing. They will have metHours=true and no blue square today.
     if (metHours) return null;
 
-    // Priority 2: 85–99% hours, got a blue square today, fewer than 4 total
-    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
-      return 'MISSED_HOURS_BY_<15%';
-    }
-
-    // Priority 3: 4th blue square (beats all lower priorities regardless of hours bucket)
+    // Priority 2: 4th blue square (beats all lower priorities regardless of hours bucket)
     if (infringementCount === 4 && hasTodayBlueSquare) {
       return hasTimeOff ? 'SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE' : '4TH_BLUE_SQUARE';
     }
 
-    // Priority 4: Scheduled Time Off
+    // Priority 3: Scheduled Time Off
     if (hasTimeOff && hasTodayBlueSquare) {
       return 'SCHEDULED_TIME_OFF';
+    }
+
+    // Priority 4: 85–99% hours, got a blue square today, fewer than 4 total
+    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
+      return 'MISSED_HOURS_BY_<15%';
     }
 
     // Priorities 5–8: early-team-member patterns.
@@ -1924,6 +1932,7 @@ const userHelper = function () {
     jobTitle,
     weeklycommittedHours,
     infringementCCList,
+    endDate,
   ) => {
     if (!current) return;
     const newOriginal = original.toObject();
@@ -1999,6 +2008,7 @@ const userHelper = function () {
       role,
       userTitle: jobTitle,
       historyInfringements,
+      isClosingOut: isClosingOut({ endDate }),
     };
     newInfringements = _.differenceWith(newCurrent, newOriginal, (arrVal, othVal) =>
       arrVal._id.equals(othVal._id),
@@ -3339,6 +3349,7 @@ const userHelper = function () {
           role: user.role,
           userTitle: user.jobTitle?.[0] || 'Volunteer',
           historyInfringements: 'Previously assigned blue square – resend only.',
+          isClosingOut: isClosingOut(user),
         };
 
         const emailBody =
