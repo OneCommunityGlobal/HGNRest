@@ -2,6 +2,7 @@ const express = require('express');
 // Mock the controller
 const mockController = {
   bmMaterialsList: jest.fn(),
+  bmGetMostWastedMaterials: jest.fn(),
   bmPurchaseMaterials: jest.fn(),
   bmPostMaterialUpdateRecord: jest.fn(),
   bmPostMaterialUpdateBulk: jest.fn(),
@@ -28,6 +29,16 @@ describe('bmMaterialsRouter', () => {
   });
 
   describe('Category 1: Route Registration', () => {
+    it('registers most-wasted before the project parameter route', () => {
+      const routes = router.stack.filter((layer) => layer.route).map((layer) => layer.route);
+      const index = routes.findIndex((route) => route.path === '/materials/most-wasted');
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(index).toBeLessThan(
+        routes.findIndex((route) => route.path === '/materials/:projectId'),
+      );
+      expect(routes[index].stack[0].method).toBe('get');
+      expect(routes[index].stack[0].handle).toBe(mockController.bmGetMostWastedMaterials);
+    });
     it('should register route at correct path: /materials/cost-correlation', () => {
       // Verify router is an Express Router instance
       expect(router).toBeDefined();
