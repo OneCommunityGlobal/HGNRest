@@ -1,7 +1,9 @@
 const mongoose = require('mongoose');
+const moment = require('moment');
 const { mockRes, assertResMock } = require('../test');
 
 const oid = () => new mongoose.Types.ObjectId().toString();
+const todayPacific = () => moment().tz('America/Los_Angeles').format('YYYY-MM-DD');
 
 jest.mock('../startup/logger', () => ({
   logException: jest.fn(),
@@ -96,7 +98,7 @@ describe('Unit Tests: timeEntryController', () => {
           wbsId: null,
           taskId: null,
           teamId: null,
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 2,
           minutes: 15,
           notes: 'n',
@@ -137,6 +139,31 @@ describe('Unit Tests: timeEntryController', () => {
       assertResMock(400, { error: 'Bad request' }, out, res);
     });
 
+    test('rejects time entry for yesterday', async () => {
+      const req = baseReq();
+      req.body.dateOfWork = moment()
+        .tz('America/Los_Angeles')
+        .subtract(1, 'day')
+        .format('YYYY-MM-DD');
+
+      const res = mockRes;
+      const out = await controller.postTimeEntry(req, res);
+      await flush();
+
+      assertResMock(400, { error: 'Time entries can only be submitted for today' }, out, res);
+    });
+
+    test('rejects time entry for tomorrow', async () => {
+      const req = baseReq();
+      req.body.dateOfWork = moment().tz('America/Los_Angeles').add(1, 'day').format('YYYY-MM-DD');
+
+      const res = mockRes;
+      const out = await controller.postTimeEntry(req, res);
+      await flush();
+
+      assertResMock(400, { error: 'Time entries can only be submitted for today' }, out, res);
+    });
+
     test('tangible flow: updates profile category + task hours, commits', async () => {
       hasPermission.mockResolvedValue(true);
 
@@ -170,7 +197,7 @@ describe('Unit Tests: timeEntryController', () => {
           wbsId: null,
           taskId: new mongoose.Types.ObjectId().toString(),
           teamId: null,
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 2,
           minutes: 0,
           notes: 'a',
@@ -213,7 +240,7 @@ describe('Unit Tests: timeEntryController', () => {
           requestor: { requestorId: self },
           personId: self,
           projectId: new mongoose.Types.ObjectId().toString(),
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 0,
           minutes: 30,
           notes: 'b',
@@ -258,7 +285,7 @@ describe('Unit Tests: timeEntryController', () => {
           requestor: { requestorId: self },
           personId: self,
           projectId: new mongoose.Types.ObjectId().toString(),
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 1,
           minutes: 0,
           notes: 'x',
@@ -285,7 +312,7 @@ describe('Unit Tests: timeEntryController', () => {
           requestor: { requestorId: self },
           personId: self,
           projectId: new mongoose.Types.ObjectId().toString(),
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 1,
           minutes: 0,
           notes: 'x',
@@ -314,7 +341,7 @@ describe('Unit Tests: timeEntryController', () => {
         projectId: new mongoose.Types.ObjectId().toString(),
         wbsId: null,
         taskId: null,
-        dateOfWork: require('moment')().tz('America/Los_Angeles').format('YYYY-MM-DD'),
+        dateOfWork: todayPacific(),
         entryType: 'default',
       },
     });
@@ -538,7 +565,7 @@ describe('Unit Tests: timeEntryController', () => {
         params: { timeEntryId: 'te1' },
         body: { requestor: { requestorId: 'u1' } },
       };
-      const today = require('moment')().tz('America/Los_Angeles').format('YYYY-MM-DD');
+      const today = todayPacific();
       const profile = {
         _id: 'u1',
         hoursByCategory: { unassigned: 0 },
@@ -571,7 +598,7 @@ describe('Unit Tests: timeEntryController', () => {
         params: { timeEntryId: 'te1' },
         body: { requestor: { requestorId: 'u1' } },
       };
-      const today = require('moment')().tz('America/Los_Angeles').format('YYYY-MM-DD');
+      const today = todayPacific();
       const profile = {
         _id: 'u1',
         hoursByCategory: { unassigned: 0 },
