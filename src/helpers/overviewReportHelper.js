@@ -963,7 +963,10 @@ const overviewReportHelper = function () {
       totalMembers: currentTotalMembers,
       usersInTeam: currentUsersInTeam,
       usersNotInTeam: currentUsersNotInTeam,
-    } = await getData(isoEndDate);
+      // Current period: no createdDate filter, so Team Stats counts the same
+      // population as the Active Volunteers card (active, non-mentor, >= 1 committed hour).
+      // The comparison period below still counts members created by its end date.
+    } = await getData(null);
 
     // Calculate percentages out of total
     const percentageOutOfTotalInTeam =
@@ -1502,11 +1505,13 @@ const overviewReportHelper = function () {
   }
 
   /**
-   * Aggregates total hours worked in the selected date range across all active volunteers,
-   * matching the dashboard's getOrgData logic exactly:
+   * Aggregates total hours worked in the selected date range, matching the leaderboard's
+   * getLeaderboard logic:
    * - Uses inclusive YYYY-MM-DD boundaries matching timeEntries.dateOfWork
-   * - Only active users with weeklycommittedHours >= 1 and role != Mentor
-   * - Excludes entryType of 'person', 'team', or 'project'
+   * - Includes users of every role and commitment, like the leaderboard
+   * - Excludes inactive time entries
+   * Unlike the leaderboard (active users only), it also counts users deactivated later who
+   * logged time in the period, so past ranges keep their hours (workedDuringPeriodMatch).
    */
   async function getTotalHoursWorked(startDate, endDate) {
     const pdtstart =
@@ -1517,8 +1522,6 @@ const overviewReportHelper = function () {
       {
         $match: {
           ...(await workedDuringPeriodMatch(pdtstart, pdtend)),
-          weeklycommittedHours: { $gte: 1 },
-          role: { $ne: 'Mentor' },
         },
       },
       {
@@ -1539,7 +1542,7 @@ const overviewReportHelper = function () {
                 $and: [
                   { $gte: ['$$timeentry.dateOfWork', pdtstart] },
                   { $lte: ['$$timeentry.dateOfWork', pdtend] },
-                  { $not: [{ $in: ['$$timeentry.entryType', ['person', 'team', 'project']] }] },
+                  { $ne: ['$$timeentry.isActive', false] },
                 ],
               },
             },
