@@ -23,7 +23,10 @@ const {
   consumableType,
   materialType: Catalog,
 } = require('../../models/bmdashboard/buildingInventoryType');
+const materialCostCache = require('../../utilities/cache');
+const costBreakdownCache = require('../../utilities/nodeCache')();
 const { register, editSku, readAssociation } = require('./materialRegistrationService');
+const { getMaterialPurchaseCostByProject } = require('./materialPurchaseCostService');
 
 const describeReplicaSet = process.env.BM_TEST_MONGOD_BINARY ? describe : describe.skip;
 
@@ -289,6 +292,62 @@ describeReplicaSet('Material registration on a disposable replica set', () => {
     httpRequest(app)
       .delete(`/api/bm/invtypes/${typed ? 'materials/' : ''}${materialId}`)
       .set('Authorization', token(owner));
+
+  test('costs an approved purchase at the catalog price and invalidates both caches only on approval', async () => {
+    const { body: catalog } = await httpRequest(app)
+      .post('/api/bm/invtypes/material')
+      .set('Authorization', token(owner))
+      .send({ name: 'Priced fixture board', description: 'Fixture', unit: 'kg', unitPrice: 12.5 })
+      .expect(201);
+    expect(catalog.unitPrice).toBe(12.5);
+
+    await requestPurchase(catalog._id, 5);
+    const pending = await requestPurchase(catalog._id, 4);
+    const [approval, rejection] = pending.purchaseRecord;
+    const projectIds = [String(project._id)];
+    const before = await getMaterialPurchaseCostByProject({ projectIds });
+    const beforeTotal = before[0]?.totalCost ?? 0;
+    const materialKey = `materialCost${project._id}`;
+    const breakdownKey = `cost_breakdown:${project._id}`;
+    const warmCaches = (total) => {
+      materialCostCache.set(materialKey, total);
+      costBreakdownCache.setCache(breakdownKey, total);
+    };
+    const expectCached = (total) => {
+      expect(materialCostCache.get(materialKey)).toBe(total);
+      expect(costBreakdownCache.getCache(breakdownKey)).toBe(total);
+    };
+
+    try {
+      warmCaches(beforeTotal);
+      await statusRequest(approval._id, 'Approved')
+        .set('Authorization', token(volunteer))
+        .expect(403);
+      expectCached(beforeTotal);
+      expect(await updatePurchase(rejection._id, 'Rejected')).toBe(200);
+      expectCached(beforeTotal);
+      expect(await getMaterialPurchaseCostByProject({ projectIds })).toEqual(before);
+
+      expect(await updatePurchase(approval._id, 'Approved', 100)).toBe(200);
+      expect(materialCostCache.get(materialKey)).toBeUndefined();
+      expect(costBreakdownCache.hasCache(breakdownKey)).toBe(false);
+      const total = beforeTotal + 62.5;
+      expect(await getMaterialPurchaseCostByProject({ projectIds })).toEqual([
+        { project: project._id, totalCost: total },
+      ]);
+      expect(await Material.findById(pending._id).lean()).toMatchObject({
+        stockBought: 5,
+        stockAvailable: 0,
+      });
+
+      warmCaches(total);
+      expect(await updatePurchase(approval._id, 'Approved')).toBe(400);
+      expectCached(total);
+    } finally {
+      materialCostCache.delByPrefix(materialKey);
+      costBreakdownCache.removeCache(breakdownKey);
+    }
+  });
 
   test.each(['Owner', 'Administrator'])('%s can approve and reject purchases', async (role) => {
     const actor = role === 'Owner' ? owner : administrator;
