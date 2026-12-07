@@ -194,6 +194,35 @@ describe('timeZoneAPIController Unit Tests', () => {
       expect(hasPermission).toBeCalledTimes(1);
       assertResMock(200, { timezone, currentLocation }, response, mockRes);
     });
+
+    test('Passes a request timeout to the geocoding API call so a stalled upstream cannot hang the request', async () => {
+      const { getTimeZone } = makeSut();
+      mockReq.body.requestor.role = 'Volunteer';
+      mockReq.params.location = 'New Jersey';
+
+      fetch.mockImplementation(successfulFetchRequestWithResults);
+
+      await getTimeZone(mockReq, mockRes);
+      await flushPromises();
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [, options] = fetch.mock.calls[0];
+      expect(options).toEqual(expect.objectContaining({ timeout: expect.any(Number) }));
+      expect(options.timeout).toBeGreaterThan(0);
+    });
+
+    test('Returns 500, when the geocoding API call times out', async () => {
+      const { getTimeZone } = makeSut();
+      mockReq.body.requestor.role = 'Volunteer';
+      mockReq.params.location = 'New Jersey';
+
+      fetch.mockRejectedValue(new Error('network timeout at: https://api.opencagedata.com'));
+
+      const response = await getTimeZone(mockReq, mockRes);
+      await flushPromises();
+
+      assertResMock(500, 'network timeout at: https://api.opencagedata.com', response, mockRes);
+    });
   });
 
   describe('getTimeZoneProfileInitialSetup() function', () => {
