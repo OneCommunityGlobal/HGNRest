@@ -354,7 +354,7 @@ const bmMaterialsController = function (BuildingMaterial) {
     const newPurchaseRecord = {
       quantity: quantityNum,
       priority: body.priority,
-      brandPref: body.brand,
+      brand: body.brand,
       requestedBy: body.requestor?.requestorId,
       ...(body.supplier && { supplier: body.supplier }),
       ...(body.expectedDeliveryDate && {

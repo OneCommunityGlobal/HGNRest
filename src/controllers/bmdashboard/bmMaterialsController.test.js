@@ -270,7 +270,7 @@ describe('bmMaterialsController', () => {
             {
               quantity: 100,
               priority: 'High',
-              brandPref: 'Premium Brand',
+              brand: 'Premium Brand',
               requestedBy: validRequestorId,
             },
           ],
