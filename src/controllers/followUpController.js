@@ -36,6 +36,8 @@ const followUpController = function (followUp) {
 
       if (
         typeof updateData.followUpCheck !== 'boolean' ||
+        (updateData.markedComplete !== undefined &&
+          typeof updateData.markedComplete !== 'boolean') ||
         (!updateData.followUpPercentageDeadline && updateData.followUpPercentageDeadline !== 0)
       ) {
         res.status(400).send('bad request');
