@@ -914,7 +914,8 @@ const taskController = function (Task) {
       delete req.body.deadlineCount;
       const taskUpdate = { ...req.body, modifiedDatetime: Date.now() };
       if (estimatedHoursIncreased(oldTask, req.body)) {
-        taskUpdate.$inc = { deadlineCount: 1 };
+        // Not $inc: some stored tasks have deadlineCount: null, and $inc on null fails.
+        taskUpdate.deadlineCount = (Number(oldTask.deadlineCount) || 0) + 1;
       }
 
       Task.findOneAndUpdate({ _id: taskId }, taskUpdate, { new: true, runValidators: true })
