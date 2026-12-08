@@ -4,7 +4,7 @@ const emailSender = require('../../utilities/emailSender');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const REMINDER_COOLDOWN_MS = DAY_MS;
-const ACTIVE_RENTAL_STATUSES = ['Rental', 'Rented'];
+const ACTIVE_RENTAL_STATUSES = new Set(['Rental', 'Rented']);
 
 const escapeHtml = (value) =>
   String(value ?? '').replace(
@@ -50,7 +50,7 @@ const bmRentalActionsController = function (BuildingTool, BuildingEquipment, Use
       res.status(404).send({ message: 'Tool or equipment not found.' });
       return null;
     }
-    if (!ACTIVE_RENTAL_STATUSES.includes(found.item.purchaseStatus)) {
+    if (!ACTIVE_RENTAL_STATUSES.has(found.item.purchaseStatus)) {
       res.status(409).send({
         message: `This item is not an active rental (status: ${found.item.purchaseStatus}).`,
       });
