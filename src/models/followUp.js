@@ -15,7 +15,7 @@ const followUpSchema = new Schema({
     type: Number,
     default: 0,
   },
-  // purple box: the person said the task is done; time logged after this shows a warning
+  // check mark: task accepted as complete; time logged past acceptedPercentage shows a !
   markedComplete: {
     type: Boolean,
     default: false,

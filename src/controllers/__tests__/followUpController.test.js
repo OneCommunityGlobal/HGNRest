@@ -10,7 +10,7 @@ const mockRes = () => {
 describe('followUpController.setFollowUp', () => {
   const params = { userId: 'u1', taskId: 't1' };
 
-  it('saves markedComplete for a purple (complete) box', async () => {
+  it('saves markedComplete for a done (check mark) box', async () => {
     const saved = { followUpCheck: true, markedComplete: true };
     const model = { findOneAndUpdate: jest.fn().mockResolvedValue(saved) };
     const res = mockRes();
