@@ -20,6 +20,12 @@ const followUpSchema = new Schema({
     type: Boolean,
     default: false,
   },
+  // progress when an admin cleared the ! with the check mark kept; null = no ! acknowledged.
+  // Kept with acceptedPercentage so a later click can restore the check mark and the !.
+  acknowledgedPercentage: {
+    type: Number,
+    default: null,
+  },
   taskId: { type: mongoose.SchemaTypes.ObjectId, ref: 'task', required: true },
   userId: {
     type: mongoose.SchemaTypes.ObjectId,

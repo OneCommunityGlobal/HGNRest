@@ -806,6 +806,27 @@ const taskController = function (Task) {
     return Number.isFinite(next) && next > Number(oldTask.estimatedHours || 0);
   };
 
+  // Jae 12/07: extra hours mean more work is coming, so a check mark (done) goes back to green.
+  // The new progress is the green box's baseline for the next 50/75/90/100% threshold.
+  const reopenDoneFollowUps = async (taskId, updatedTask) => {
+    try {
+      const task = updatedTask?.toObject?.() ?? updatedTask ?? {};
+      const progress = Number(((task.hoursLogged / task.estimatedHours) * 100).toFixed(2)) || 0;
+      await followUp.updateMany(
+        { taskId, markedComplete: true },
+        {
+          $set: {
+            markedComplete: false,
+            acknowledgedPercentage: null,
+            followUpPercentageDeadline: progress,
+          },
+        },
+      );
+    } catch (err) {
+      logger.logException(err);
+    }
+  };
+
   const updateTask = async (req, res) => {
     if (
       !(await hasPermission(req.body.requestor, 'updateTask')) &&
@@ -942,6 +963,10 @@ const taskController = function (Task) {
             }
           } catch (err) {
             logger.logException(err);
+          }
+
+          if (estimatedHoursIncreased(oldTask, req.body)) {
+            await reopenDoneFollowUps(taskId, updatedTask);
           }
 
           console.log('DEBUG: logging check', {

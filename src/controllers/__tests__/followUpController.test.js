@@ -58,4 +58,26 @@ describe('followUpController.setFollowUp', () => {
     expect(res.status).toHaveBeenCalledWith(400);
     expect(model.findOneAndUpdate).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['a number', 90, 200],
+    ['null (cleared)', null, 200],
+    ['a string', '90', 400],
+  ])(
+    'accepts or rejects acknowledgedPercentage as %s',
+    async (_, acknowledgedPercentage, status) => {
+      const model = { findOneAndUpdate: jest.fn().mockResolvedValue({}) };
+      const res = mockRes();
+
+      await followUpController(model).setFollowUp(
+        {
+          params,
+          body: { followUpCheck: true, followUpPercentageDeadline: 90, acknowledgedPercentage },
+        },
+        res,
+      );
+
+      expect(res.status).toHaveBeenCalledWith(status);
+    },
+  );
 });
