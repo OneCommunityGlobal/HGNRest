@@ -1050,14 +1050,19 @@ describe('Unit Tests for taskController.js', () => {
     });
 
     describe('estimated hours change count (deadlineCount)', () => {
-      const runUpdate = async (oldEstimatedHours, body) => {
+      const runUpdate = async (oldEstimatedHours, body, oldDeadlineCount = 0) => {
         const { updateTask } = makeSut();
         hasPermission.mockResolvedValueOnce(true);
         mockReq.params = { ...mockReq.params, taskId: 456 };
         mockReq.body = { ...mockReq.body, ...body };
         jest.spyOn(Task, 'findById').mockResolvedValue({
           estimatedHours: oldEstimatedHours,
-          toObject: () => ({ ...mockedTask, estimatedHours: oldEstimatedHours }),
+          deadlineCount: oldDeadlineCount,
+          toObject: () => ({
+            ...mockedTask,
+            estimatedHours: oldEstimatedHours,
+            deadlineCount: oldDeadlineCount,
+          }),
         });
         const updateSpy = jest
           .spyOn(Task, 'findOneAndUpdate')
@@ -1079,14 +1084,23 @@ describe('Unit Tests for taskController.js', () => {
       });
 
       test('increments deadlineCount when estimated hours increase', async () => {
-        const update = await runUpdate(10, { estimatedHours: 15 });
-        expect(update.$inc).toEqual({ deadlineCount: 1 });
+        const update = await runUpdate(10, { estimatedHours: 15 }, 2);
+        expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBe(3);
         expect(update.estimatedHours).toBe(15);
       });
 
-      test('does not increment when estimated hours decrease', async () => {
-        const update = await runUpdate(10, { estimatedHours: 5 });
+      // Some stored tasks have deadlineCount: null; $inc on null makes Mongo return 500.
+      test('sets deadlineCount to 1 when the stored count is null', async () => {
+        const update = await runUpdate(10, { estimatedHours: 15 }, null);
         expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBe(1);
+      });
+
+      test('does not increment when estimated hours decrease', async () => {
+        const update = await runUpdate(10, { estimatedHours: 5 }, 2);
+        expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBeUndefined();
         expect(update.estimatedHours).toBe(5);
       });
 
