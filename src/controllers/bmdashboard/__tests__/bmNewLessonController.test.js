@@ -438,13 +438,58 @@ describe('bmNewLessonController', () => {
       expect(mockBuildingNewLesson.aggregate).toHaveBeenCalledTimes(3);
     });
 
-    it('should not apply a relatedProject filter when projectId=ALL', async () => {
+    it('should exclude tag storage records when projectId=ALL', async () => {
       mockReq.query = { projectId: 'ALL' };
 
       await controller.getLessonsLearnt(mockReq, mockRes);
 
       const firstMatchStage = mockBuildingNewLesson.aggregate.mock.calls[0][0][0].$match;
-      expect(firstMatchStage.relatedProject).toBeUndefined();
+
+      expect(firstMatchStage.relatedProject.$ne.toString()).toBe('000000000000000000000000');
+    });
+
+    it('should exclude tag storage placeholders from all three aggregations', async () => {
+      await controller.getLessonsLearnt(mockReq, mockRes);
+
+      expect(mockBuildingNewLesson.aggregate).toHaveBeenCalledTimes(3);
+
+      mockBuildingNewLesson.aggregate.mock.calls.forEach(([pipeline]) => {
+        const matchStage = pipeline[0].$match;
+
+        expect(matchStage.relatedProject.$ne.toString()).toBe('000000000000000000000000');
+
+        expect(matchStage.title).toBeUndefined();
+      });
+
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+    });
+
+    it('should show missing project ID when project name is unavailable', async () => {
+      mockBuildingNewLesson.aggregate.mockReset();
+      mockBuildingNewLesson.aggregate
+        .mockResolvedValueOnce([
+          {
+            project: null,
+            projectId: mockProjectObjId,
+            lessonsCount: 2,
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+
+      await controller.getLessonsLearnt(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        data: [
+          {
+            project: `Missing Project (${VALID_PROJECT_ID})`,
+            projectId: mockProjectObjId,
+            lessonsCount: 2,
+            changePercentage: '0%',
+          },
+        ],
+      });
     });
 
     // --- Validation: Issue 3 (invalid dates) ---
