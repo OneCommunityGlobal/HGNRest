@@ -4,6 +4,11 @@ const materialCostCache = require('../../utilities/cache');
 const costBreakdownCache = require('../../utilities/nodeCache')();
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const { invTypeBase } = require('../../models/bmdashboard/buildingInventoryType');
+const {
+  uploadFileToAzureBlobStorage,
+  deleteBlobFromAzureBlobStorage,
+} = require('../../utilities/AzureBlobImages');
+const { ALLOWED_ATTACHMENT_MIME_TYPES } = require('../../middleware/bmPurchaseAttachmentUpload');
 const { parseMultiSelectQueryParam } = require('../../utilities/queryParamParser');
 const {
   parseAndNormalizeDateRangeUTC,
@@ -29,6 +34,56 @@ const DECIMAL_PRECISION = 4;
 // Time period constants (days)
 const DAYS_IN_WEEK = 7;
 const DAYS_IN_TWO_WEEKS = 14;
+
+const MAX_JUSTIFICATION_LENGTH = 500;
+const MS_PER_DAY = 86_400_000;
+const MAX_ATTACHMENT_NAME_LENGTH = 80;
+const ATTACHMENT_EXTENSIONS = {
+  'application/pdf': 'pdf',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+};
+
+/**
+ * Parses a "Needed By" value. A bare YYYY-MM-DD (what the date picker sends) is read as
+ * that calendar day at UTC midnight, so the stored date does not shift with server time zone.
+ * @returns {Date|null}
+ */
+const parseNeededByDate = function (value) {
+  if (!value) return null;
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+/**
+ * True when the date is before "today". The requester's today can be up to a day behind
+ * UTC, so a date counts as past only if it is before yesterday (UTC).
+ */
+const isPastDate = function (date) {
+  const now = new Date();
+  const startOfTodayUTC = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return date.getTime() < startOfTodayUTC - MS_PER_DAY;
+};
+
+/** Validates the optional context fields: neededBy and justification. */
+const validatePurchaseContext = function (body) {
+  const { neededBy, justification } = body || {};
+  if (neededBy) {
+    const date = parseNeededByDate(neededBy);
+    if (!date) return { status: 400, message: 'Needed By date is invalid', field: 'neededBy' };
+    if (isPastDate(date))
+      return { status: 400, message: 'Needed By date cannot be in the past', field: 'neededBy' };
+  }
+  if (justification !== undefined && justification !== null && typeof justification !== 'string')
+    return { status: 400, message: 'Justification must be text', field: 'justification' };
+  if (justification && justification.trim().length > MAX_JUSTIFICATION_LENGTH)
+    return {
+      status: 400,
+      message: `Justification must be ${MAX_JUSTIFICATION_LENGTH} characters or fewer`,
+      field: 'justification',
+    };
+  return null;
+};
 
 /** @returns {{ status: number, message: string, field: string }|null} Validation error or null if valid. */
 const validatePurchaseMaterialsBody = function (body) {
@@ -64,7 +119,7 @@ const validatePurchaseMaterialsBody = function (body) {
       message: 'Priority must be one of: Low, Medium, High',
       field: 'priority',
     };
-  return null;
+  return validatePurchaseContext(body);
 };
 
 /**
@@ -274,15 +329,109 @@ const bmMaterialsController = function (BuildingMaterial) {
     }
   };
 
-  const performMaterialPurchase = async function (body, quantityNum, res) {
+  /**
+   * Average unit price paid for a material type across all projects, from past purchase
+   * records that have a price. Returns null when there is no price history.
+   * @returns {Promise<{ unitCost: number, sampleSize: number }|null>}
+   */
+  const getEstimatedUnitCost = async function (matTypeObjectId) {
+    const [result] =
+      (await BuildingMaterial.aggregate([
+        { $match: { itemType: matTypeObjectId } },
+        { $unwind: '$purchaseRecord' },
+        { $match: { 'purchaseRecord.unitPrice': { $gt: 0 } } },
+        {
+          $group: {
+            _id: null,
+            unitCost: { $avg: '$purchaseRecord.unitPrice' },
+            sampleSize: { $sum: 1 },
+          },
+        },
+      ]).exec()) || [];
+    if (!result || !result.sampleSize) return null;
+    return { unitCost: Math.round(result.unitCost * 100) / 100, sampleSize: result.sampleSize };
+  };
+
+  /**
+   * Uploads the optional attachment to Azure Blob Storage.
+   * @returns {Promise<{ attachment?: object, error?: string, status?: number }>}
+   */
+  const uploadPurchaseAttachment = async function (file, projectId) {
+    if (!file) return {};
+    if (!ALLOWED_ATTACHMENT_MIME_TYPES.includes(file.mimetype)) {
+      return { error: 'Invalid attachment type', status: 400 };
+    }
+    if (!process.env.AZURE_STORAGE_CONNECTION_STRING || !process.env.AZURE_STORAGE_CONTAINER_NAME) {
+      logger.logException(
+        new Error('Azure Blob Storage env vars are not set'),
+        'uploadPurchaseAttachment',
+      );
+      return { error: 'Attachment storage is not configured on this server.', status: 503 };
+    }
+    // Extension comes from the validated MIME type, not the client filename.
+    const ext = ATTACHMENT_EXTENSIONS[file.mimetype];
+    const baseName = (file.originalname || 'attachment').replace(/\.[^.]*$/, '');
+    const safeName = baseName
+      .replace(/[^a-zA-Z0-9]/g, '_')
+      .toLowerCase()
+      .slice(0, MAX_ATTACHMENT_NAME_LENGTH);
+    const blobName = `materials/purchase/${projectId}/${Date.now()}_${safeName}.${ext}`;
+    try {
+      const url = await uploadFileToAzureBlobStorage(file, blobName);
+      return {
+        attachment: {
+          url,
+          fileName: file.originalname || `${safeName}.${ext}`,
+          mimeType: file.mimetype,
+          blobName,
+        },
+      };
+    } catch (err) {
+      logger.logException(err, 'uploadPurchaseAttachment');
+      return { error: 'Attachment could not be saved. Please try again.', status: 500 };
+    }
+  };
+
+  const performMaterialPurchase = async function (body, quantityNum, res, file) {
     const projectObjectId = new mongoose.Types.ObjectId(body.primaryId);
     const matTypeObjectId = new mongoose.Types.ObjectId(body.secondaryId);
+
+    // Estimate is computed here rather than trusted from the client. It is best-effort:
+    // a failed lookup must not block the purchase request.
+    let estimate = null;
+    try {
+      estimate = await getEstimatedUnitCost(matTypeObjectId);
+    } catch (err) {
+      logger.logException(err, 'performMaterialPurchase: cost estimate');
+    }
+    const upload = await uploadPurchaseAttachment(file, body.primaryId);
+    if (upload.error) {
+      return res.status(upload.status).json({ message: upload.error, field: 'attachment' });
+    }
+
     const newPurchaseRecord = {
       quantity: quantityNum,
       priority: body.priority,
       brandPref: body.brand,
       requestedBy: body.requestor?.requestorId,
     };
+    const neededBy = parseNeededByDate(body.neededBy);
+    if (neededBy) newPurchaseRecord.neededBy = neededBy;
+    const justification = typeof body.justification === 'string' ? body.justification.trim() : '';
+    if (justification) newPurchaseRecord.justification = justification;
+    if (estimate) {
+      newPurchaseRecord.estimatedUnitCost = estimate.unitCost;
+      newPurchaseRecord.estimatedTotalCost =
+        Math.round(estimate.unitCost * quantityNum * 100) / 100;
+    }
+    if (upload.attachment) newPurchaseRecord.attachment = upload.attachment;
+
+    // If the DB write fails after the blob was uploaded, remove the orphaned blob.
+    const handleWriteError = async (error) => {
+      if (upload.attachment) await deleteBlobFromAzureBlobStorage(upload.attachment.blobName);
+      return res.status(500).send(error);
+    };
+
     const doc = await BuildingMaterial.findOne({
       project: projectObjectId,
       itemType: matTypeObjectId,
@@ -296,7 +445,7 @@ const bmMaterialsController = function (BuildingMaterial) {
       };
       return BuildingMaterial.create(newDoc)
         .then(() => res.status(201).send())
-        .catch((error) => res.status(500).send(error));
+        .catch(handleWriteError);
     }
     return BuildingMaterial.findOneAndUpdate(
       { _id: doc._id },
@@ -304,7 +453,7 @@ const bmMaterialsController = function (BuildingMaterial) {
     )
       .exec()
       .then(() => res.status(201).send())
-      .catch((error) => res.status(500).send(error));
+      .catch(handleWriteError);
   };
 
   const bmPurchaseMaterials = async function (req, res) {
@@ -317,9 +466,31 @@ const bmMaterialsController = function (BuildingMaterial) {
           .json({ message: validation.message, field: validation.field });
       }
       const quantityNum = Number(body.quantity);
-      await performMaterialPurchase(body, quantityNum, res);
+      await performMaterialPurchase(body, quantityNum, res, req.file);
     } catch (error) {
       res.status(500).send(error);
+    }
+  };
+
+  /**
+   * GET /materials/cost-estimate/:matTypeId
+   * Estimated unit cost for a material type from past purchase prices.
+   * Responds { unitCost: null } when there is no price history.
+   */
+  const bmGetMaterialCostEstimate = async function (req, res) {
+    const { matTypeId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(matTypeId)) {
+      return res.status(400).json({ message: 'Invalid material ID format', field: 'matTypeId' });
+    }
+    try {
+      const estimate = await getEstimatedUnitCost(new mongoose.Types.ObjectId(matTypeId));
+      return res.status(200).json({
+        unitCost: estimate ? estimate.unitCost : null,
+        sampleSize: estimate ? estimate.sampleSize : 0,
+      });
+    } catch (error) {
+      logger.logException(error, 'bmGetMaterialCostEstimate');
+      return res.status(500).json({ message: 'Unable to estimate cost' });
     }
   };
 
@@ -821,6 +992,7 @@ const bmMaterialsController = function (BuildingMaterial) {
     bmPostMaterialUpdateRecord,
     bmPostMaterialUpdateBulk,
     bmPurchaseMaterials,
+    bmGetMaterialCostEstimate,
     bmupdatePurchaseStatus,
     bmGetMaterialSummaryByProject,
     bmGetMaterialStockOutRisk,

@@ -16,6 +16,17 @@ const buildingMaterial = new Schema({
       quantity: { type: Number, required: true },
       priority: { type: String, enum: ['Low', 'Medium', 'High'], required: true },
       brand: String,
+      brandPref: String,
+      neededBy: Date,
+      justification: { type: String, trim: true, maxLength: 500 },
+      estimatedUnitCost: Number, // average of past unit prices at request time; an estimate only
+      estimatedTotalCost: Number,
+      attachment: {
+        url: String,
+        fileName: String,
+        mimeType: String,
+        blobName: String,
+      },
       status: { type: String, default: 'Pending', enum: ['Approved', 'Pending', 'Rejected'] },
       unitPrice: { type: Number, required: true, default: 0 },
     },
