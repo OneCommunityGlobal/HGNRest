@@ -1,4 +1,5 @@
 const { hasPermission } = require('../utilities/permissions');
+const logger = require('../startup/logger');
 const Settings = require('../models/weeklyOrgSummarySettings');
 const service = require('../services/weeklyOrgSummary/weeklyOrgSummaryService');
 const { validateSettings } = require('../services/weeklyOrgSummary/schedule');
@@ -18,6 +19,7 @@ const weeklyOrgSummaryController = () => {
       if (!(await ensureAllowed(req, res))) return undefined;
       return res.status(200).send(await service.getStatus());
     } catch (err) {
+      logger.logException(err, 'weeklyOrgSummaryController.getStatus');
       return res.status(500).send({ error: 'Could not load Total Org Summary email status.' });
     }
   };
@@ -39,6 +41,7 @@ const weeklyOrgSummaryController = () => {
       );
       return res.status(200).send(await service.getStatus());
     } catch (err) {
+      logger.logException(err, 'weeklyOrgSummaryController.updateSettings');
       return res.status(500).send({ error: 'Could not save Total Org Summary email settings.' });
     }
   };
@@ -51,6 +54,7 @@ const weeklyOrgSummaryController = () => {
       const code = result.status === 'failed' ? 500 : 200;
       return res.status(code).send(result);
     } catch (err) {
+      logger.logException(err, 'weeklyOrgSummaryController.sendNow');
       return res.status(500).send({ error: 'Could not start the Total Org Summary email.' });
     }
   };

@@ -1,4 +1,5 @@
 const moment = require('moment-timezone');
+const { isValidEmailAddress } = require('../../utilities/emailValidators');
 
 const GRACE_HOURS = 24;
 const DAYS_IN_WEEK = 7;
@@ -64,7 +65,7 @@ const validateSettings = (input) => {
     input.alertRecipients !== undefined &&
     !(
       Array.isArray(input.alertRecipients) &&
-      input.alertRecipients.every((e) => typeof e === 'string' && /^\S+@\S+\.\S+$/.test(e))
+      input.alertRecipients.every(isValidEmailAddress)
     )
   ) {
     errors.push('alertRecipients must be an array of email addresses');

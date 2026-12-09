@@ -19,7 +19,7 @@ const MESSAGE =
 
 const getSettings = async () => {
   const doc = await Settings.findOne({ key: 'default' }).lean();
-  return { ...DEFAULT_SETTINGS, alertRecipients: [], ...(doc || {}) };
+  return { ...DEFAULT_SETTINGS, alertRecipients: [], ...doc };
 };
 
 // Same recipients as Reports > Weekly Summaries Reports > Weekly Summary Report Recipients,
