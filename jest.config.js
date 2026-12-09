@@ -22,13 +22,15 @@ module.exports = {
     '!src/websockets/lbMessaging/**',
     '!src/websockets/TimerService/connectionsHandler.js',
   ],
-  // Coverage thresholds - Adjusted to match current coverage levels
+  // Coverage floor, set a little below the real numbers (Nov 30, 2026: statements 55.6%,
+  // branches 46%, functions 51.1%, lines 56%) so coverage cannot quietly drop.
+  // Raise these as coverage goes up; never lower them to make a PR pass.
   coverageThreshold: {
     global: {
-      branches: 9,
-      functions: 20,
-      lines: 19,
-      statements: 19, // Adjusted to match current coverage (websocket files with ES6 exports)
+      branches: 45,
+      functions: 50,
+      lines: 55,
+      statements: 55,
     },
   },
 
@@ -39,6 +41,7 @@ module.exports = {
     'lcov', // For CI/CD tools
     'html', // HTML report in coverage/ folder
     'json', // JSON report for parsing
+    'json-summary', // Per-file totals, read by scripts/test-coverage-report.js
   ],
   testTimeout: 60000, // 1 minute for CI environments
   coverageDirectory: 'coverage',
