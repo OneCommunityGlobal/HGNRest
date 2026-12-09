@@ -10,9 +10,7 @@ const PERMISSION = 'putUserProfileImportantInfo';
 const weeklyOrgSummaryController = () => {
   const ensureAllowed = async (req, res) => {
     if (await hasPermission(req.body.requestor, PERMISSION)) return true;
-    res
-      .status(403)
-      .send({ error: 'You are not authorized to manage the Total Org Summary email.' });
+    res.status(403).send({ error: 'You are not authorized to manage the Total Org Summary email.' });
     return false;
   };
 

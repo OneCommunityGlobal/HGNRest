@@ -64,10 +64,7 @@ const bmNewLessonController = function (BuildingNewLesson) {
       const requestorId = req.user && req.user.requestorId;
       const likes =
         requestorId && lessons.length
-          ? await Like.find({
-              user: requestorId,
-              lesson: { $in: lessons.map((lesson) => lesson._id) },
-            })
+          ? await Like.find({ user: requestorId, lesson: { $in: lessons.map((lesson) => lesson._id) } })
               .select('lesson -_id')
               .lean()
           : [];

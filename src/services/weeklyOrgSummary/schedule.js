@@ -63,18 +63,14 @@ const validateSettings = (input) => {
   }
   if (
     input.alertRecipients !== undefined &&
-    !(Array.isArray(input.alertRecipients) && input.alertRecipients.every(isValidEmailAddress))
+    !(
+      Array.isArray(input.alertRecipients) &&
+      input.alertRecipients.every(isValidEmailAddress)
+    )
   ) {
     errors.push('alertRecipients must be an array of email addresses');
   }
   return errors;
 };
 
-module.exports = {
-  GRACE_HOURS,
-  DEFAULT_SETTINGS,
-  getScheduledFor,
-  isDue,
-  getNextSend,
-  validateSettings,
-};
+module.exports = { GRACE_HOURS, DEFAULT_SETTINGS, getScheduledFor, isDue, getNextSend, validateSettings };
