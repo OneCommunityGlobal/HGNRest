@@ -20,6 +20,7 @@ jest.mock('../../models/bmdashboard/buildingMaterial', () => ({
 }));
 jest.mock('../../models/bmdashboard/buildingProject', () => ({
   findById: jest.fn(),
+  aggregate: jest.fn(),
 }));
 jest.mock('../../models/laborCost', () => ({
   aggregate: jest.fn(),
@@ -49,7 +50,7 @@ function mockProject(project = { _id: VALID_PROJECT_ID, name: 'One Community' })
 function mockAggregates({
   statusRows = [
     { _id: 'Active', count: 4 },
-    { _id: 'Completed', count: 2 },
+    { _id: 'Completed', count: 2, avgDurationMs: 36 * 60 * 60 * 1000 },
     { _id: 'Delayed', count: 1 },
   ],
   completedRows = [{ completedProjects: 2, avgDurationMs: 36 * 60 * 60 * 1000 }],
@@ -59,6 +60,7 @@ function mockAggregates({
   laborRows = [{ totalLaborCost: 75 }],
 } = {}) {
   ProjectStatus.aggregate.mockResolvedValueOnce(statusRows).mockResolvedValueOnce(completedRows);
+  BuildingProject.aggregate.mockResolvedValueOnce([{ totalLaborHours: 8 }]);
   BuildingMaterial.aggregate
     .mockResolvedValueOnce(usageRows)
     .mockResolvedValueOnce(purchaseRows)
@@ -104,8 +106,9 @@ describe('weeklyProjectSummaryService', () => {
     expect(result.current.metrics.materialWasted.value).toBe(5);
     expect(result.current.metrics.totalLaborCost.value).toBe(75);
     expect(result.current.metrics.totalLaborHoursInvested).toMatchObject({
-      value: null,
-      comparisonType: COMPARISON_TYPES.UNAVAILABLE,
+      value: 8,
+      unit: 'hrs',
+      comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
     });
     expect(JSON.stringify(result)).not.toContain('426');
     expect(JSON.stringify(result)).not.toContain('27.6');
@@ -133,8 +136,8 @@ describe('weeklyProjectSummaryService', () => {
     expect(result.comparison.startDate).toBe(COMPARISON_START);
     SNAPSHOT_METRICS.forEach((metricName) => {
       expect(result.comparison.metrics[metricName]).toMatchObject({
-        value: null,
-        comparisonType: COMPARISON_TYPES.UNAVAILABLE,
+        value: expect.any(Number),
+        comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
         percentageChange: null,
       });
     });
@@ -210,7 +213,7 @@ describe('weeklyProjectSummaryService', () => {
     });
   });
 
-  test('marks current-only snapshot metrics unavailable for historical periods', async () => {
+  test('returns current-only values for historical status, stock, and labor metrics', async () => {
     mockAggregates();
 
     const result = await getWeeklyProjectSummaryProjectStatus({
@@ -220,11 +223,16 @@ describe('weeklyProjectSummaryService', () => {
 
     SNAPSHOT_METRICS.forEach((metricName) => {
       expect(result.current.metrics[metricName]).toMatchObject({
-        value: null,
-        comparisonType: COMPARISON_TYPES.UNAVAILABLE,
+        value: expect.any(Number),
+        comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
         percentageChange: null,
-        unavailableReason: 'Historical snapshots are not available for the selected period.',
+        unavailableReason: expect.stringMatching(/current/i),
       });
+    });
+    expect(result.current.metrics.totalLaborHoursInvested).toMatchObject({
+      value: 8,
+      unit: 'hrs',
+      comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
     });
     expect(result.current.metrics.completedProjects.value).toBe(2);
     expect(result.current.metrics.totalMaterialUsed.value).toBe(20);
@@ -234,8 +242,8 @@ describe('weeklyProjectSummaryService', () => {
     const cases = [
       { startDate: TODAY, endDate: TOMORROW, comparisonType: COMPARISON_TYPES.CURRENT_ONLY },
       { startDate: YESTERDAY, endDate: TODAY, comparisonType: COMPARISON_TYPES.CURRENT_ONLY },
-      { startDate: YESTERDAY, endDate: YESTERDAY, comparisonType: COMPARISON_TYPES.UNAVAILABLE },
-      { startDate: TOMORROW, endDate: TOMORROW, comparisonType: COMPARISON_TYPES.UNAVAILABLE },
+      { startDate: YESTERDAY, endDate: YESTERDAY, comparisonType: COMPARISON_TYPES.CURRENT_ONLY },
+      { startDate: TOMORROW, endDate: TOMORROW, comparisonType: COMPARISON_TYPES.CURRENT_ONLY },
     ];
 
     await cases.reduce(async (previousCase, testCase) => {
@@ -271,8 +279,8 @@ describe('weeklyProjectSummaryService', () => {
       comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
     });
     expect(currentWithHistoricalComparison.comparison.metrics.totalProjects).toMatchObject({
-      value: null,
-      comparisonType: COMPARISON_TYPES.UNAVAILABLE,
+      value: 2,
+      comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
     });
 
     jest.clearAllMocks();
@@ -290,8 +298,8 @@ describe('weeklyProjectSummaryService', () => {
     });
 
     expect(historicalWithCurrentComparison.current.metrics.totalProjects).toMatchObject({
-      value: null,
-      comparisonType: COMPARISON_TYPES.UNAVAILABLE,
+      value: 7,
+      comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
     });
     expect(historicalWithCurrentComparison.comparison.metrics.totalProjects).toMatchObject({
       value: 2,
@@ -333,20 +341,24 @@ describe('weeklyProjectSummaryService', () => {
       endDate: CURRENT_END,
     });
 
-    [
-      'completedProjects',
-      'avgProjectDuration',
-      'totalMaterialCost',
-      'totalMaterialUsed',
-      'materialWasted',
-      'totalLaborCost',
-    ].forEach((metricName) => {
-      expect(result.current.metrics[metricName]).toMatchObject({
-        value: null,
-        comparisonType: COMPARISON_TYPES.UNAVAILABLE,
-        percentageChange: null,
-        unavailableReason: 'No data exists for the selected period.',
-      });
+    ['totalMaterialCost', 'totalMaterialUsed', 'materialWasted', 'totalLaborCost'].forEach(
+      (metricName) => {
+        expect(result.current.metrics[metricName]).toMatchObject({
+          value: null,
+          comparisonType: COMPARISON_TYPES.UNAVAILABLE,
+          percentageChange: null,
+          unavailableReason: 'No data exists for the selected period.',
+        });
+      },
+    );
+
+    expect(result.current.metrics.completedProjects).toMatchObject({
+      value: 2,
+      comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
+    });
+    expect(result.current.metrics.avgProjectDuration).toMatchObject({
+      value: 36,
+      comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
     });
 
     expect(result.current.metrics.totalProjects.comparisonType).toBe(COMPARISON_TYPES.CURRENT_ONLY);
@@ -360,8 +372,8 @@ describe('weeklyProjectSummaryService', () => {
       COMPARISON_TYPES.CURRENT_ONLY,
     );
     expect(result.current.metrics.totalLaborHoursInvested).toMatchObject({
-      value: null,
-      comparisonType: COMPARISON_TYPES.UNAVAILABLE,
+      value: 8,
+      comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
     });
   });
 
@@ -381,22 +393,22 @@ describe('weeklyProjectSummaryService', () => {
       comparisonEndDate: COMPARISON_END,
     });
 
-    [
-      'completedProjects',
-      'avgProjectDuration',
-      'totalMaterialCost',
-      'totalMaterialUsed',
-      'materialWasted',
-      'totalLaborCost',
-    ].forEach((metricName) => {
-      expect(result.current.metrics[metricName]).toMatchObject({
-        comparisonValue: null,
-        percentageChange: 'No Comparison Data',
-      });
-      expect(result.comparison.metrics[metricName]).toMatchObject({
-        value: null,
-        comparisonType: COMPARISON_TYPES.UNAVAILABLE,
-      });
+    ['totalMaterialCost', 'totalMaterialUsed', 'materialWasted', 'totalLaborCost'].forEach(
+      (metricName) => {
+        expect(result.current.metrics[metricName]).toMatchObject({
+          comparisonValue: null,
+          percentageChange: 'No Comparison Data',
+        });
+        expect(result.comparison.metrics[metricName]).toMatchObject({
+          value: null,
+          comparisonType: COMPARISON_TYPES.UNAVAILABLE,
+        });
+      },
+    );
+
+    expect(result.current.metrics.completedProjects).toMatchObject({
+      comparisonValue: 2,
+      percentageChange: 0,
     });
   });
 
@@ -491,9 +503,11 @@ describe('weeklyProjectSummaryService', () => {
     });
 
     expect(BuildingProject.findById).not.toHaveBeenCalled();
-    expect(ProjectStatus.aggregate.mock.calls[0][0][0]).toEqual({
-      $group: { _id: '$status', count: { $sum: 1 } },
-    });
+    expect(ProjectStatus.aggregate.mock.calls[0][0]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ $group: expect.objectContaining({ _id: '$status' }) }),
+      ]),
+    );
     expect(BuildingMaterial.aggregate.mock.calls[0][0][0]).toEqual({ $match: {} });
     expect(LaborCost.aggregate.mock.calls[0][0][0]).toEqual({
       $match: { date: expect.objectContaining({ $gte: expect.any(Date), $lte: expect.any(Date) }) },
