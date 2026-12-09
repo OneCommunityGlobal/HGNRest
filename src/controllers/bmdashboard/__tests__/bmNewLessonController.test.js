@@ -75,7 +75,9 @@ describe('bmNewLessonController', () => {
 
       expect(mockBuildingNewLesson.find).toHaveBeenCalled();
       expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.send).toHaveBeenCalledWith(mockLessons.map((doc) => ({ ...doc, isLiked: false })));
+      expect(mockRes.send).toHaveBeenCalledWith(
+        mockLessons.map((doc) => ({ ...doc, isLiked: false })),
+      );
     });
 
     it('should handle database errors', async () => {
@@ -96,13 +98,7 @@ describe('bmNewLessonController', () => {
       const mockCreatedLesson = { _id: '123', ...mockLessonData };
 
       mockReq.body = mockLessonData;
-
-      mockBuildingNewLesson.create.mockReturnValue({
-        then: jest.fn().mockImplementation((callback) => {
-          callback(mockCreatedLesson);
-          return { catch: jest.fn() };
-        }),
-      });
+      mockBuildingNewLesson.create.mockResolvedValue(mockCreatedLesson);
 
       await controller.bmPostLessonList(mockReq, mockRes);
 
@@ -111,20 +107,37 @@ describe('bmNewLessonController', () => {
       expect(mockRes.send).toHaveBeenCalledWith(mockCreatedLesson);
     });
 
-    it('should handle creation errors', async () => {
-      const mockError = new Error('Creation error');
-      mockReq.body = { title: 'New Lesson' };
-
-      mockBuildingNewLesson.create.mockReturnValue({
-        then: jest.fn().mockReturnValue({
-          catch: jest.fn().mockImplementation((callback) => callback(mockError)),
-        }),
-      });
+    it('should return 400 with the reason when validation fails', async () => {
+      const validationError = new Error('Validation failed');
+      validationError.name = 'ValidationError';
+      validationError.errors = {
+        title: { message: 'Lesson title must be 40 characters or fewer' },
+      };
+      mockReq.body = { title: 'x'.repeat(41) };
+      mockBuildingNewLesson.create.mockRejectedValue(validationError);
 
       await controller.bmPostLessonList(mockReq, mockRes);
 
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        error: 'Lesson title must be 40 characters or fewer',
+      });
+    });
+
+    it('should return 500 for unexpected errors', async () => {
+      const mockError = new Error('Creation error');
+      mockReq.body = { title: 'New Lesson' };
+      mockBuildingNewLesson.create.mockRejectedValue(mockError);
+      const logExceptionSpy = jest
+        .spyOn(logger, 'logException')
+        .mockReturnValue('mock-tracking-id');
+
+      await controller.bmPostLessonList(mockReq, mockRes);
+
+      expect(logExceptionSpy).toHaveBeenCalledWith(mockError, 'bmPostLessonList');
       expect(mockRes.status).toHaveBeenCalledWith(500);
-      expect(mockRes.send).toHaveBeenCalledWith(mockError);
+      expect(mockRes.json).toHaveBeenCalledWith({ error: 'Internal Server Error' });
+      logExceptionSpy.mockRestore();
     });
   });
 
