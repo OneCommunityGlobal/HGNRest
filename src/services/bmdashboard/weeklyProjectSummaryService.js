@@ -19,17 +19,11 @@ const STATUS_KEYS = {
   Delayed: 'delayedProjects',
 };
 
-const LABOR_HOURS_UNAVAILABLE_REASON =
-  'No reliable dated BM labor-hours source exists for arbitrary report periods.';
-
 const MATERIAL_AVAILABLE_CURRENT_ONLY_REASON =
   'Material available is stored as current stockAvailable, not historical snapshots.';
 
 const PROJECT_STATUS_CURRENT_ONLY_REASON =
-  'ProjectStatus stores current status only; historical Active/Delayed state cannot be reconstructed.';
-
-const HISTORICAL_SNAPSHOT_UNAVAILABLE_REASON =
-  'Historical snapshots are not available for the selected period.';
+  'Current project status is shown because historical status snapshots are unavailable.';
 
 const NO_PERIOD_DATA_REASON = 'No data exists for the selected period.';
 
@@ -49,14 +43,6 @@ function toDateRange(startDate, endDate) {
     start: dayjs(startDate).startOf('day').toDate(),
     end: dayjs(endDate).endOf('day').toDate(),
   };
-}
-
-function dateRangeIncludesToday(startDate, endDate) {
-  const startDay = dayjs(startDate).format('YYYY-MM-DD');
-  const endDay = dayjs(endDate).format('YYYY-MM-DD');
-  const today = dayjs().format('YYYY-MM-DD');
-
-  return startDay <= today && today <= endDay;
 }
 
 function roundToTwoDecimals(value) {
@@ -100,12 +86,6 @@ function unavailableMetric(reason, unit) {
   };
 }
 
-function currentSnapshotMetric(value, includesToday, reason, unit) {
-  return includesToday
-    ? currentOnlyMetric(value, reason, unit)
-    : unavailableMetric(HISTORICAL_SNAPSHOT_UNAVAILABLE_REASON, unit);
-}
-
 async function resolveProject(projectId) {
   if (!projectId || projectId === 'all') {
     return { projectId: 'all', project: null };
@@ -129,9 +109,34 @@ async function getCurrentProjectStatusMetrics(project) {
     match.name = project.name;
   }
 
-  const rows = await ProjectStatus.aggregate([
-    ...(Object.keys(match).length ? [{ $match: match }] : []),
-    { $group: { _id: '$status', count: { $sum: 1 } } },
+  const [rows, laborRows] = await Promise.all([
+    ProjectStatus.aggregate([
+      ...(Object.keys(match).length ? [{ $match: match }] : []),
+      {
+        $project: {
+          status: 1,
+          durationMs: {
+            $cond: [
+              { $and: [{ $eq: ['$status', 'Completed'] }, { $ne: ['$completionDate', null] }] },
+              { $subtract: ['$completionDate', '$startDate'] },
+              null,
+            ],
+          },
+        },
+      },
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 },
+          avgDurationMs: { $avg: '$durationMs' },
+        },
+      },
+    ]),
+    BuildingProject.aggregate([
+      ...(project ? [{ $match: { _id: project._id } }] : []),
+      { $unwind: '$members' },
+      { $group: { _id: null, totalLaborHours: { $sum: '$members.hours' } } },
+    ]),
   ]);
 
   const counts = {
@@ -142,17 +147,29 @@ async function getCurrentProjectStatusMetrics(project) {
 
   rows.forEach((row) => {
     const key = STATUS_KEYS[row._id];
-    if (key) counts[key] = row.count;
+    if (key) {
+      counts[key] = row.count;
+      if (
+        key === 'completedProjects' &&
+        row.avgDurationMs !== null &&
+        row.avgDurationMs !== undefined
+      ) {
+        counts.avgProjectDuration = Math.round(row.avgDurationMs / HOUR_MS);
+      }
+    }
   });
 
   return {
     totalProjects: counts.activeProjects + counts.completedProjects + counts.delayedProjects,
+    completedProjects: counts.completedProjects,
     activeProjects: counts.activeProjects,
     delayedProjects: counts.delayedProjects,
+    avgProjectDuration: counts.avgProjectDuration ?? null,
+    totalLaborHoursInvested: laborRows[0]?.totalLaborHours ?? 0,
   };
 }
 
-async function getCompletedProjectStats(project, startDate, endDate) {
+async function getCompletedProjectStats(project, startDate, endDate, currentStats) {
   const { start, end } = toDateRange(startDate, endDate);
   const match = {
     status: 'Completed',
@@ -184,8 +201,10 @@ async function getCompletedProjectStats(project, startDate, endDate) {
   // No aggregate row means no completed-project source data for this period, not a real zero.
   if (rows.length === 0) {
     return {
-      completedProjects: null,
-      avgProjectDuration: null,
+      completedProjects: currentStats?.completedProjects ?? null,
+      avgProjectDuration: currentStats?.avgProjectDuration ?? null,
+      isCurrentOnly:
+        currentStats?.completedProjects !== null && currentStats?.completedProjects !== undefined,
     };
   }
 
@@ -197,6 +216,7 @@ async function getCompletedProjectStats(project, startDate, endDate) {
       stats.avgDurationMs === null || stats.avgDurationMs === undefined
         ? null
         : Math.round(stats.avgDurationMs / HOUR_MS),
+    isCurrentOnly: false,
   };
 }
 
@@ -363,39 +383,46 @@ function comparableOrUnavailableMetric(value, unit) {
 }
 
 async function calculatePeriodMetrics({ project, startDate, endDate }) {
-  const includesToday = dateRangeIncludesToday(startDate, endDate);
-  const [currentProjectStatus, completedStats, materialStats, totalLaborCost] = await Promise.all([
-    getCurrentProjectStatusMetrics(project),
-    getCompletedProjectStats(project, startDate, endDate),
+  const currentProjectStatus = await getCurrentProjectStatusMetrics(project);
+  const [completedStats, materialStats, totalLaborCost] = await Promise.all([
+    getCompletedProjectStats(project, startDate, endDate, currentProjectStatus),
     getMaterialStats(project, startDate, endDate),
     getLaborCost(project, startDate, endDate),
   ]);
 
   return {
-    totalProjects: currentSnapshotMetric(
+    totalProjects: currentOnlyMetric(
       currentProjectStatus.totalProjects,
-      includesToday,
       PROJECT_STATUS_CURRENT_ONLY_REASON,
     ),
-    completedProjects: comparableOrUnavailableMetric(completedStats.completedProjects),
-    delayedProjects: currentSnapshotMetric(
+    completedProjects: completedStats.isCurrentOnly
+      ? currentOnlyMetric(completedStats.completedProjects, PROJECT_STATUS_CURRENT_ONLY_REASON)
+      : comparableOrUnavailableMetric(completedStats.completedProjects),
+    delayedProjects: currentOnlyMetric(
       currentProjectStatus.delayedProjects,
-      includesToday,
       PROJECT_STATUS_CURRENT_ONLY_REASON,
     ),
-    activeProjects: currentSnapshotMetric(
+    activeProjects: currentOnlyMetric(
       currentProjectStatus.activeProjects,
-      includesToday,
       PROJECT_STATUS_CURRENT_ONLY_REASON,
     ),
-    avgProjectDuration: comparableOrUnavailableMetric(completedStats.avgProjectDuration, 'hrs'),
+    avgProjectDuration: completedStats.isCurrentOnly
+      ? currentOnlyMetric(
+          completedStats.avgProjectDuration,
+          PROJECT_STATUS_CURRENT_ONLY_REASON,
+          'hrs',
+        )
+      : comparableOrUnavailableMetric(completedStats.avgProjectDuration, 'hrs'),
     totalMaterialCost: comparableOrUnavailableMetric(materialStats.totalMaterialCost, 'USD'),
     totalMaterialUsed: comparableOrUnavailableMetric(materialStats.totalMaterialUsed),
-    totalLaborHoursInvested: unavailableMetric(LABOR_HOURS_UNAVAILABLE_REASON, 'hrs'),
+    totalLaborHoursInvested: currentOnlyMetric(
+      currentProjectStatus.totalLaborHoursInvested,
+      'Current total labor hours are sourced from the project records; historical labor snapshots are unavailable.',
+      'hrs',
+    ),
     totalLaborCost: comparableOrUnavailableMetric(totalLaborCost, 'USD'),
-    materialAvailable: currentSnapshotMetric(
+    materialAvailable: currentOnlyMetric(
       materialStats.materialAvailable,
-      includesToday,
       MATERIAL_AVAILABLE_CURRENT_ONLY_REASON,
     ),
     materialWasted: comparableOrUnavailableMetric(materialStats.materialWasted),
