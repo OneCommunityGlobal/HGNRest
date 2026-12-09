@@ -24,9 +24,9 @@ describe('interactWithGPTService', () => {
       }),
     });
 
-    await expect(
-      generateDraft({ prompt: 'Write a note', firstName: 'Sam', userid: 'user-1' }),
-    ).resolves.toBe('A useful draft.');
+    await expect(generateDraft({ prompt: 'Write a note', firstName: 'Sam' })).resolves.toBe(
+      'A useful draft.',
+    );
 
     expect(fetch).toHaveBeenCalledWith(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
@@ -38,6 +38,34 @@ describe('interactWithGPTService', () => {
     expect(JSON.parse(fetch.mock.calls[0][1].body).contents[0].parts[0].text).toContain(
       'Write a note',
     );
+  });
+
+  it('does not send internal user IDs to Gemini', async () => {
+    fetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: 'Draft' }] } }] }),
+    });
+
+    await generateDraft({ prompt: 'Write a note', firstName: 'Sam', userid: 'user-1' });
+
+    const sentText = JSON.parse(fetch.mock.calls[0][1].body).contents[0].parts[0].text;
+    expect(sentText).toContain('for Sam.');
+    expect(sentText).not.toContain('user-1');
+    expect(sentText).not.toMatch(/user ID/i);
+  });
+
+  it('maps an invalid JSON response to 502', async () => {
+    fetch.mockResolvedValue({
+      ok: true,
+      json: async () => {
+        throw new Error('bad json');
+      },
+    });
+
+    await expect(generateDraft({ prompt: 'Write a note' })).rejects.toMatchObject({
+      statusCode: 502,
+      message: 'Gemini service returned an invalid response.',
+    });
   });
 
   it('uses the optional configured model name', async () => {

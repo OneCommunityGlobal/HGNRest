@@ -1,8 +1,12 @@
 const express = require('express');
 const controller = require('../controllers/interactWithGPTController');
+const { interactWithGPTLimiter } = require('../middleware/interactWithGPTRateLimit');
 
-const router = express.Router();
+const createInteractWithGPTRouter = (limiter = interactWithGPTLimiter) => {
+  const router = express.Router();
+  router.post('/interactWithGPT', limiter, controller.interactWithGPT);
+  return router;
+};
 
-router.post('/interactWithGPT', controller.interactWithGPT);
-
-module.exports = router;
+module.exports = createInteractWithGPTRouter();
+module.exports.createInteractWithGPTRouter = createInteractWithGPTRouter;

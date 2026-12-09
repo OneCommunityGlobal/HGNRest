@@ -12,7 +12,7 @@ const createServiceError = (message, statusCode) => {
   return error;
 };
 
-const generateDraft = async ({ prompt, userid, firstName }) => {
+const generateDraft = async ({ prompt, firstName }) => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw createServiceError(
@@ -24,7 +24,7 @@ const generateDraft = async ({ prompt, userid, firstName }) => {
   const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
   const endpoint = `${GEMINI_API_URL}/${encodeURIComponent(model)}:generateContent`;
   const userContext = [
-    `Write a clear, helpful draft for ${firstName || 'the user'} (user ID: ${userid || 'unknown'}).`,
+    `Write a clear, helpful draft for ${firstName || 'the user'}.`,
     'Return only the draft text.',
     '',
     `User request:\n${prompt}`,
