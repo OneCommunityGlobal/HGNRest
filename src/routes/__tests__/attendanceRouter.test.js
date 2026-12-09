@@ -20,6 +20,7 @@ jest.mock('../../controllers/attendanceController', () => () => ({
   getMockAttendanceForEvent: (req, res) => res.status(200).json([]),
   updateAttendanceLog: (req, res) => res.status(200).json({ ok: true }),
   deleteAttendanceLog: (req, res) => res.status(200).json({ ok: true }),
+  selfCheckIn: (req, res) => res.status(201).json({ ok: true }),
 }));
 
 const attendanceRouter = require('../attendanceRouter');

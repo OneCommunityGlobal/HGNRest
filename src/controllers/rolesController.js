@@ -21,8 +21,22 @@ const rolesController = function (Role) {
       return;
     }
 
+    const roleName = String(req.body.roleName).trim();
+    // One definition per role: block 'Visitor' when 'visitor' (or 'Visitor ') already exists.
+    const escapedRoleName = roleName.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+    const existingRole = await Role.findOne({
+      roleName: {
+        $regex: String.raw`^\s*${escapedRoleName}\s*$`,
+        $options: 'i',
+      },
+    });
+    if (existingRole) {
+      res.status(409).send({ error: `A role named "${existingRole.roleName}" already exists.` });
+      return;
+    }
+
     const role = new Role();
-    role.roleName = req.body.roleName;
+    role.roleName = roleName;
     role.permissions = req.body.permissions;
     role.permissionsBackEnd = req.body.permissionsBackEnd;
 
