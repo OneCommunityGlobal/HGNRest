@@ -8,7 +8,7 @@ function parseDate(value, field) {
   const date =
     typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
       ? new Date(`${value}T00:00:00.000Z`)
-      : new Date(NaN);
+      : new Date(Number.NaN);
   if (Number.isNaN(date.getTime()) || date.toISOString().split('T')[0] !== value) {
     throw new Error(`${field} must be a valid YYYY-MM-DD date`);
   }
@@ -54,7 +54,7 @@ function summarizeWaste(materials, { start, end }) {
         quantityWasted < 0
       )
         return;
-      const timestamp = date === null || date === undefined ? NaN : new Date(date).getTime();
+      const timestamp = date === null || date === undefined ? Number.NaN : new Date(date).getTime();
       if (!Number.isFinite(timestamp) || (start && timestamp < start) || (end && timestamp > end))
         return;
       row.totalUsed += quantityUsed;
