@@ -329,6 +329,7 @@ const toolAvailabilityRouter = require('../routes/bmdashboard/toolAvailabilityRo
 );
 
 const downloadReportRouter = require('../routes/educationPortal/downloadReportRouter');
+const educationInsightsRouter = require('../routes/educationPortal/insightsRouter')();
 
 const projectCostTracking = require('../models/bmdashboard/projectCostTracking');
 const projectCostTrackingRouter = require('../routes/bmdashboard/projectCostTrackingRouter')(
@@ -755,6 +756,7 @@ module.exports = function (app) {
   app.use('/api/education', browsableLessonPlanRouter);
 
   app.use('/api/educator/reportdownload', downloadReportRouter);
+  app.use('/api/educator/insights', educationInsightsRouter);
 
   // Kitchen and Inventory portal routes
   app.use('/api/kitchenandinventory/inventory', kitchenInventoryRouter);
