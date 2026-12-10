@@ -65,10 +65,10 @@ async function computeGroupPerformance(groupId) {
 
 // ---------------------- Classes for the reports dropdown ----------------------
 // Owners and Administrators see every class; educators see the classes they created.
-const ADMIN_ROLES = ['Owner', 'Administrator'];
+const ADMIN_ROLES = new Set(['Owner', 'Administrator']);
 
 async function listClassesForRequestor(requestor, db = mongoose.connection.db) {
-  const isAdmin = ADMIN_ROLES.includes(requestor?.role);
+  const isAdmin = ADMIN_ROLES.has(requestor?.role);
   const filter = isAdmin ? {} : { educator_id: new mongoose.Types.ObjectId(requestor.requestorId) };
   const groups = await db.collection('studentgroups').find(filter).sort({ name: 1 }).toArray();
   const counts = await db
