@@ -352,6 +352,8 @@ const weeklySummaryEmailAssignmentRouter = require('../routes/WeeklySummaryEmail
   userProfile,
 );
 
+const bidOverviewRouter = require('../routes/lbdashboard/bidOverviewRouter');
+
 // Automations
 const appAccessRouter = require('../routes/automation/appAccessRouter');
 const dropboxRouter = require('../routes/automation/dropboxRouter');
@@ -754,6 +756,8 @@ module.exports = function (app) {
 
   app.use('/api/education', browsableLessonPlanRouter);
 
+  app.use('/api/educator/reports', downloadReportRouter);
+  app.use('/api/lb/bidoverview', bidOverviewRouter);
   app.use('/api/educator/reportdownload', downloadReportRouter);
 
   // Kitchen and Inventory portal routes
