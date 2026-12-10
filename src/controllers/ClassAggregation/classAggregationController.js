@@ -63,8 +63,32 @@ async function computeGroupPerformance(groupId) {
   return validScores.reduce((a, b) => a + b, 0) / validScores.length;
 }
 
+// ---------------------- Classes for the reports dropdown ----------------------
+// Owners and Administrators see every class; educators see the classes they created.
+const ADMIN_ROLES = ['Owner', 'Administrator'];
+
+async function listClassesForRequestor(requestor, db = mongoose.connection.db) {
+  const isAdmin = ADMIN_ROLES.includes(requestor?.role);
+  const filter = isAdmin ? {} : { educator_id: new mongoose.Types.ObjectId(requestor.requestorId) };
+  const groups = await db.collection('studentgroups').find(filter).sort({ name: 1 }).toArray();
+  const counts = await db
+    .collection('studentgroupmembers')
+    .aggregate([
+      { $match: { groupId: { $in: groups.map((g) => g._id) } } },
+      { $group: { _id: '$groupId', n: { $sum: 1 } } },
+    ])
+    .toArray();
+  const countById = new Map(counts.map((row) => [String(row._id), row.n]));
+  return groups.map((g) => ({
+    classId: String(g._id),
+    className: g.name,
+    totalStudents: countById.get(String(g._id)) || 0,
+  }));
+}
+
 module.exports = {
   computeStudentScore,
   performanceCategory,
   computeGroupPerformance,
+  listClassesForRequestor,
 };
