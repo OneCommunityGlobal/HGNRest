@@ -6,9 +6,6 @@ const escapeRegex = require('../utilities/escapeRegex');
 const helper = require('../utilities/permissions');
 const { hasPermission } = require('../utilities/permissions');
 
-// New purchases historically return timestamp failures as messages, rather than error objects.
-class InventoryPurchaseTimestampError extends Error {}
-
 const inventoryController = function (Item, ItemType, projects) {
   const getAllInvInProjectWBS = async function (req, res) {
     if (!(await helper.hasPermission(req.body.requestor, 'getAllInvInProjectWBS'))) {
@@ -111,15 +108,16 @@ const inventoryController = function (Item, ItemType, projects) {
       record = await inventoryItem.save();
     }
 
+    // The purchase is already durable at this point. Treat a timestamp failure as
+    // non-fatal so the client isn't told to retry (and risk double-purchasing) over
+    // a secondary field that only affects sort order.
+    let timestampWarning;
     try {
       await updateProjectInventoryModifiedTime(projectId);
     } catch (error) {
-      if (!inventoryExists) {
-        throw new InventoryPurchaseTimestampError(error.message, { cause: error });
-      }
-      throw error;
+      timestampWarning = `Inventory saved, but the project's last-edited sort timestamp could not be updated: ${error.message}`;
     }
-    return record;
+    return { record, timestampWarning };
   };
 
   // Add purchased inventory to the project/WBS, preserving purchase history.
@@ -151,18 +149,22 @@ const inventoryController = function (Item, ItemType, projects) {
         .select('_id')
         .lean();
       try {
-        const record = await saveInventoryPurchase({
+        const { record, timestampWarning } = await saveInventoryPurchase({
           projectId: req.params.projectId,
           wbsId: req.params.wbsId,
           inventoryItemType,
           purchase: req.body,
           inventoryExists,
         });
-        return res.status(201).send(record);
-      } catch (error) {
         return res
-          .status(500)
-          .send(error instanceof InventoryPurchaseTimestampError ? error.message : error);
+          .status(201)
+          .send(
+            timestampWarning
+              ? { ...(record.toObject ? record.toObject() : record), warning: timestampWarning }
+              : record,
+          );
+      } catch (error) {
+        return res.status(500).send(error.message);
       }
     }
     return res
@@ -228,18 +230,22 @@ const inventoryController = function (Item, ItemType, projects) {
         .select('_id')
         .lean();
       try {
-        const record = await saveInventoryPurchase({
+        const { record, timestampWarning } = await saveInventoryPurchase({
           projectId: req.params.projectId,
           wbsId: null,
           inventoryItemType,
           purchase: req.body,
           inventoryExists,
         });
-        return res.status(201).send(record);
-      } catch (error) {
         return res
-          .status(500)
-          .send(error instanceof InventoryPurchaseTimestampError ? error.message : error);
+          .status(201)
+          .send(
+            timestampWarning
+              ? { ...(record.toObject ? record.toObject() : record), warning: timestampWarning }
+              : record,
+          );
+      } catch (error) {
+        return res.status(500).send(error.message);
       }
     }
     return res.status(400).send('Valid Project, Quantity and Type Id are necessary');

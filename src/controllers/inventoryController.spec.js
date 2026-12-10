@@ -729,20 +729,22 @@ describe('inventory sorting timestamps', () => {
     expect(res.status).toHaveBeenCalledTimes(1);
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.send).toHaveBeenCalledTimes(1);
-    expect(res.send).toHaveBeenCalledWith(error);
+    expect(res.send).toHaveBeenCalledWith(error.message);
   });
 
   test.each(purchaseCases)(
-    '%s preserves timestamp error responses for existing inventory=%s',
+    '%s still reports success with a warning when only the timestamp write fails, for existing inventory=%s',
     async (handler, existing) => {
       const error = new Error('timestamp write failed');
       Item.findOne.mockImplementation(() => query(existing ? record : null));
       Project.findByIdAndUpdate.mockRejectedValueOnce(error);
       await controller[handler](req, res);
       expect(res.status).toHaveBeenCalledTimes(1);
-      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.status).toHaveBeenCalledWith(201);
       expect(res.send).toHaveBeenCalledTimes(1);
-      expect(res.send).toHaveBeenCalledWith(existing ? error : error.message);
+      expect(res.send).toHaveBeenCalledWith(
+        expect.objectContaining({ warning: expect.stringContaining('timestamp write failed') }),
+      );
     },
   );
 
@@ -829,15 +831,12 @@ describe('inventory sorting timestamps', () => {
     expect(res.status).toHaveBeenLastCalledWith(500);
   });
 
-  test.each(['postInvInProject', 'postInvInProjectWBS', 'putInvById'])(
-    '%s reports a timestamp write failure once',
-    async (handler) => {
-      Project.findByIdAndUpdate.mockRejectedValueOnce(new Error('timestamp write failed'));
-      await controller[handler](req, res);
-      expect(res.status).toHaveBeenLastCalledWith(500);
-      expect(res.send).toHaveBeenCalledTimes(1);
-    },
-  );
+  test('putInvById reports a timestamp write failure once', async () => {
+    Project.findByIdAndUpdate.mockRejectedValueOnce(new Error('timestamp write failed'));
+    await controller.putInvById(req, res);
+    expect(res.status).toHaveBeenLastCalledWith(500);
+    expect(res.send).toHaveBeenCalledTimes(1);
+  });
 
   test('a missing item does not advance any timestamp', async () => {
     Item.findById.mockResolvedValueOnce(null);
