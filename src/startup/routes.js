@@ -159,6 +159,7 @@ const loginRouter = require('../routes/loginRouter')();
 const forgotPwdRouter = require('../routes/forgotPwdRouter')(userProfile);
 const forcePwdRouter = require('../routes/forcePwdRouter')(userProfile);
 const reportsRouter = require('../routes/reportsRouter')();
+const weeklyOrgSummaryRouter = require('../routes/weeklyOrgSummaryRouter')();
 const wbsRouter = require('../routes/wbsRouter')(wbs);
 const taskRouter = require('../routes/taskRouter')(task);
 const studentTaskRouter = require('../routes/studentTaskRouter')();
@@ -303,6 +304,11 @@ const bmToolStoppageReasonRouter = require('../routes/bmdashboard/bmToolStoppage
 const bmActualVsPlannedCostRouter = require('../routes/bmdashboard/bmActualVsPlannedCostRouter');
 const bmRentalChart = require('../routes/bmdashboard/bmRentalChartRouter')();
 const bmToolsReturnedLateRouter = require('../routes/bmdashboard/bmToolsReturnedLateRouter')();
+const bmRentalActionsRouter = require('../routes/bmdashboard/bmRentalActionsRouter')(
+  buildingTool,
+  buildingEquipment,
+  userProfile,
+);
 const toolUtilizationRouter = require('../routes/bmdashboard/toolUtilizationRouter')(buildingTool);
 const bmToolsDowntimeRouter = require('../routes/bmdashboard/bmToolsDowntimeRouter');
 
@@ -317,9 +323,9 @@ const bmFinancialRouter = require('../routes/bmdashboard/bmFinancialRouter')(
   buildingToolModel,
 );
 const bookingRouter = require('../routes/lbdashboard/bookingsRouter');
-const toolAvailability = require('../models/bmdashboard/toolAvailability');
+// Same tool model as the Tools List (bmToolRouter), so the charts show the same tools.
 const toolAvailabilityRouter = require('../routes/bmdashboard/toolAvailabilityRouter')(
-  toolAvailability,
+  buildingTool,
 );
 
 const downloadReportRouter = require('../routes/educationPortal/downloadReportRouter');
@@ -505,6 +511,7 @@ module.exports = function (app) {
   app.use('/api', notificationRouter);
   app.use('/api', announcementRouter);
   app.use('/api', reportsRouter);
+  app.use('/api', weeklyOrgSummaryRouter);
   app.use('/api', wbsRouter);
   app.use('/api', taskRouter);
   app.use('/api', educationTaskRouter);
@@ -611,6 +618,7 @@ module.exports = function (app) {
   app.use('/api/bm', bmNewLessonRouter);
   app.use('/api/bm', bmInventoryTypeRouter);
   app.use('/api/bm', bmToolsReturnedLateRouter);
+  app.use('/api/bm', bmRentalActionsRouter);
   app.use('/api/bm', bmRentalChart);
   app.use('/api/bm', bmToolRouter);
   app.use('/api/bm', bmEquipmentRouter);
