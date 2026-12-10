@@ -3,8 +3,8 @@ const { CronJob } = require('cron');
 const { captureDailyRisk } = require('../services/projectRiskHistory');
 const logger = require('../startup/logger');
 
-module.exports = () =>
-  new CronJob(
+module.exports = function startProjectRiskJobs() {
+  return new CronJob(
     '0 5 0 * * *',
     async () => {
       try {
@@ -17,3 +17,4 @@ module.exports = () =>
     true,
     'UTC',
   );
+};

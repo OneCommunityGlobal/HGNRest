@@ -1,5 +1,5 @@
 // v1.1.0
-const { createHash } = require('crypto');
+const { createHash } = require('node:crypto');
 const mongoose = require('mongoose');
 const Profile = require('../models/bmdashboard/projectRiskProfile');
 const Observation = require('../models/bmdashboard/projectRiskObservation');
@@ -10,6 +10,9 @@ const { calculateRiskMetrics } = require('./projectRiskMetrics');
 const DAY = 86400000;
 // A new fixture namespace preserves existing legacy demo records without mapping them.
 const DATASET = 'project-risk-demo-v2';
+// Spend for a cost variance (%) at a share of the schedule; null when variance is unknown.
+const costAt = (variance, progress) =>
+  variance === null ? null : 100000 * (1 + variance / 100) * progress;
 const demoId = (key) =>
   mongoose.Types.ObjectId(
     createHash('sha256').update(`${DATASET}:${key}`).digest('hex').slice(0, 24),
@@ -68,12 +71,10 @@ async function seedProjectRisk(now = new Date()) {
         plannedTime: scenario.planned,
         status: scenario.completed ? 'completed' : 'active',
         completedAt: scenario.completed ? new Date(start.getTime() + 200 * DAY) : null,
-        currentCostIncurred:
-          scenario.variance === null
-            ? null
-            : 100000 *
-              (1 + scenario.variance / 100) *
-              (scenario.completed ? 1 : Math.min(240 / scenario.planned, 1)),
+        currentCostIncurred: costAt(
+          scenario.variance,
+          scenario.completed ? 1 : Math.min(240 / scenario.planned, 1),
+        ),
         issues: issueIds,
         demoDataset: DATASET,
       };
@@ -87,20 +88,16 @@ async function seedProjectRisk(now = new Date()) {
         const date = new Date(today.getTime() - daysAgo * DAY);
         const elapsed = 240 - daysAgo;
         const completed = scenario.completed && elapsed >= 200;
-        const variance =
-          scenario.variance === null
-            ? null
-            : scenario.variance - (scenario.completed ? 0 : daysAgo / 10);
+        const drift = scenario.completed ? 0 : daysAgo / 10;
+        const variance = scenario.variance === null ? null : scenario.variance - drift;
         const metrics = calculateRiskMetrics(
           {
             ...profile,
             status: completed ? 'completed' : 'active',
-            currentCostIncurred:
-              variance === null
-                ? null
-                : 100000 *
-                  (1 + variance / 100) *
-                  (completed ? 1 : Math.min(elapsed / scenario.planned, 1)),
+            currentCostIncurred: costAt(
+              variance,
+              completed ? 1 : Math.min(elapsed / scenario.planned, 1),
+            ),
           },
           date,
         );
