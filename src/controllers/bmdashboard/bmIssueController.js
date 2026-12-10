@@ -18,14 +18,6 @@ const END_OF_DAY_MS = 999;
 const MS_PER_DAY = 86400000;
 const TOP_ISSUES_LIMIT = 5;
 
-const toSanitizedStringArray = (value, maxLen) => {
-  if (!Array.isArray(value) || value.length === 0) return null;
-  const out = value
-    .filter((item) => item !== null && item !== undefined)
-    .map((item) => String(item).slice(0, maxLen));
-  return out.length > 0 ? out : null;
-};
-
 const buildOpenOrClosedAfter = (start) => [{ status: 'open' }, { closedDate: { $gte: start } }];
 
 const omitUndefined = (obj) =>
@@ -214,6 +206,17 @@ function buildIssueFilterQuery(reqQuery, dateField, baseQuery) {
 
   return query;
 }
+
+const extractFirstNonEmptyString = (val) => {
+  const raw = Array.isArray(val) ? val[0] : val;
+  return typeof raw === 'string' ? raw.trim() : '';
+};
+
+const resolveIssueTitle = (issue) =>
+  extractFirstNonEmptyString(issue.issueTitle) ||
+  extractFirstNonEmptyString(issue.description) ||
+  extractFirstNonEmptyString(issue.issueText) ||
+  'Untitled';
 
 /* eslint-disable-next-line max-lines-per-function */
 const bmIssueController = function (BuildingIssue, injuryIssue) {
@@ -467,12 +470,15 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
     try {
       const query = buildIssueFilterQuery(req.query, 'issueDate', { status: 'open' });
       const today = new Date();
-      const issues = await BuildingIssue.find(query).select('issueTitle issueDate').lean();
+      const issues = await BuildingIssue.find(query)
+        .select('issueTitle issueText description issueDate projectId')
+        .lean();
 
       const result = issues
         .map((issue) => ({
           issueId: issue._id,
-          title: Array.isArray(issue.issueTitle) ? issue.issueTitle[0] : issue.issueTitle,
+          projectId: issue.projectId,
+          title: resolveIssueTitle(issue),
           daysOpen: Math.floor((today - new Date(issue.issueDate)) / MS_PER_DAY),
         }))
         .sort((a, b) => b.daysOpen - a.daysOpen)
@@ -490,14 +496,20 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
     try {
       const query = buildIssueFilterQuery(req.query, 'openDate', {});
       const today = new Date();
-      const issues = await injuryIssue.find(query).select('name openDate totalCost').lean();
+      const issues = await injuryIssue
+        .find(query)
+        .select('name openDate totalCost projectId')
+        .lean();
 
       const result = issues
         .filter((issue) => issue.totalCost !== null && issue.totalCost !== undefined)
         .map((issue) => ({
           issueId: issue._id,
+          projectId: issue.projectId,
           title: issue.name,
           issueName: issue.name,
+          name: issue.name,
+          openDate: issue.openDate,
           totalCost: issue.totalCost,
           cost: issue.totalCost,
           daysOpen: Math.floor((today - new Date(issue.openDate)) / MS_PER_DAY),
@@ -531,3 +543,4 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
 };
 
 module.exports = bmIssueController;
+module.exports.buildIssueFilterQuery = buildIssueFilterQuery;
