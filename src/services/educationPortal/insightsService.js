@@ -31,6 +31,15 @@ const upperGradeExpr = {
   $toUpper: { $trim: { input: { $ifNull: ['$grade', ''] } } },
 };
 
+/**
+ * Default letter mapping as nested $cond (A -> 95, B -> 85, ..., otherwise null).
+ * Nested $cond is used instead of $switch so no object carries a `then` key.
+ */
+const DEFAULT_LETTER_EXPR = Object.entries(DEFAULT_LETTER_PERCENT).reduceRight(
+  (otherwise, [letter, pct]) => ({ $cond: [{ $eq: ['$$grade', letter] }, pct, otherwise] }),
+  null,
+);
+
 /** Percentage score (0-100) for one task, or null when it has no usable grade. */
 const SCORE_EXPR = {
   $let: {
@@ -80,15 +89,7 @@ const SCORE_EXPR = {
                     },
                     '$$scaled',
                     // 3. Default letter mapping
-                    {
-                      $switch: {
-                        branches: Object.entries(DEFAULT_LETTER_PERCENT).map(([letter, pct]) => ({
-                          case: { $eq: ['$$grade', letter] },
-                          then: pct,
-                        })),
-                        default: null,
-                      },
-                    },
+                    DEFAULT_LETTER_EXPR,
                   ],
                 },
               },
@@ -109,19 +110,17 @@ const windowExpr = (dateExpr, now) => {
     $let: {
       vars: { d: dateExpr },
       in: {
-        $switch: {
-          branches: [
-            {
-              case: { $and: [{ $gt: ['$$d', currentStart] }, { $lte: ['$$d', nowDate] }] },
-              then: 'current',
-            },
-            {
-              case: { $and: [{ $gt: ['$$d', previousStart] }, { $lte: ['$$d', currentStart] }] },
-              then: 'previous',
-            },
-          ],
-          default: null,
-        },
+        $cond: [
+          { $and: [{ $gt: ['$$d', currentStart] }, { $lte: ['$$d', nowDate] }] },
+          'current',
+          {
+            $cond: [
+              { $and: [{ $gt: ['$$d', previousStart] }, { $lte: ['$$d', currentStart] }] },
+              'previous',
+              null,
+            ],
+          },
+        ],
       },
     },
   };

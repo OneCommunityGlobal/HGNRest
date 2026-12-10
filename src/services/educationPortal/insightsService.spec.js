@@ -43,19 +43,25 @@ describe('insightsService', () => {
     });
 
     it('uses 30-day windows ending at "now"', () => {
-      const { branches } = project.$project.dueWin.$let.in.$switch;
-      const currentStart = branches[0].case.$and[0].$gt[1];
-      const previousStart = branches[1].case.$and[0].$gt[1];
-      expect(currentStart.toISOString()).toBe('2026-11-09T12:00:00.000Z');
-      expect(previousStart.toISOString()).toBe('2026-10-10T12:00:00.000Z');
-      expect(branches[0].case.$and[1].$lte[1].toISOString()).toBe('2026-12-09T12:00:00.000Z');
+      const [currentCase, current, otherwise] = project.$project.dueWin.$let.in.$cond;
+      const [previousCase, previous, none] = otherwise.$cond;
+      expect([current, previous, none]).toEqual(['current', 'previous', null]);
+      expect(currentCase.$and[0].$gt[1].toISOString()).toBe('2026-11-09T12:00:00.000Z');
+      expect(currentCase.$and[1].$lte[1].toISOString()).toBe('2026-12-09T12:00:00.000Z');
+      expect(previousCase.$and[0].$gt[1].toISOString()).toBe('2026-10-10T12:00:00.000Z');
     });
 
     it('falls back to the default letter mapping', () => {
       const json = JSON.stringify(SCORE_EXPR);
       Object.entries(DEFAULT_LETTER_PERCENT).forEach(([letter, pct]) => {
-        expect(json).toContain(`{"case":{"$eq":["$$grade","${letter}"]},"then":${pct}}`);
+        expect(json).toContain(`{"$cond":[{"$eq":["$$grade","${letter}"]},${pct},`);
       });
+    });
+
+    it('never puts a `then` key on an expression object (Sonar S7739)', () => {
+      const json = JSON.stringify(buildTaskInsightsPipeline(NOW));
+      expect(json).not.toContain('"then"');
+      expect(json).not.toContain('$switch');
     });
   });
 
