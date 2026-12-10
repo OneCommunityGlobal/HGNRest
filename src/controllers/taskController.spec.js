@@ -1050,18 +1050,25 @@ describe('Unit Tests for taskController.js', () => {
     });
 
     describe('estimated hours change count (deadlineCount)', () => {
-      const runUpdate = async (oldEstimatedHours, body) => {
+      const runUpdate = async (oldEstimatedHours, body, oldDeadlineCount = 0) => {
         const { updateTask } = makeSut();
         hasPermission.mockResolvedValueOnce(true);
         mockReq.params = { ...mockReq.params, taskId: 456 };
         mockReq.body = { ...mockReq.body, ...body };
         jest.spyOn(Task, 'findById').mockResolvedValue({
           estimatedHours: oldEstimatedHours,
-          toObject: () => ({ ...mockedTask, estimatedHours: oldEstimatedHours }),
+          deadlineCount: oldDeadlineCount,
+          toObject: () => ({
+            ...mockedTask,
+            estimatedHours: oldEstimatedHours,
+            deadlineCount: oldDeadlineCount,
+          }),
         });
         const updateSpy = jest
           .spyOn(Task, 'findOneAndUpdate')
-          .mockResolvedValueOnce({ toObject: () => ({ ...mockedTask }) });
+          .mockImplementationOnce((_, update) =>
+            Promise.resolve({ toObject: () => ({ ...mockedTask, ...update }) }),
+          );
         jest.spyOn(WBS, 'findById').mockResolvedValue(mockedWBS);
         jest.spyOn(Project, 'findById').mockResolvedValue(mockedProject);
         jest.spyOn(UserProfile, 'findById').mockImplementation(() => ({
@@ -1073,20 +1080,35 @@ describe('Unit Tests for taskController.js', () => {
         return updateSpy.mock.calls[0][1];
       };
 
+      let followUpUpdateSpy;
+      beforeEach(() => {
+        followUpUpdateSpy = jest.spyOn(FollowUp, 'updateMany').mockResolvedValue({});
+      });
+
       afterEach(() => {
         delete mockReq.body.estimatedHours;
         delete mockReq.body.deadlineCount;
+        delete mockReq.body.hoursLogged;
       });
 
       test('increments deadlineCount when estimated hours increase', async () => {
-        const update = await runUpdate(10, { estimatedHours: 15 });
-        expect(update.$inc).toEqual({ deadlineCount: 1 });
+        const update = await runUpdate(10, { estimatedHours: 15 }, 2);
+        expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBe(3);
         expect(update.estimatedHours).toBe(15);
       });
 
-      test('does not increment when estimated hours decrease', async () => {
-        const update = await runUpdate(10, { estimatedHours: 5 });
+      // Some stored tasks have deadlineCount: null; $inc on null makes Mongo return 500.
+      test('sets deadlineCount to 1 when the stored count is null', async () => {
+        const update = await runUpdate(10, { estimatedHours: 15 }, null);
         expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBe(1);
+      });
+
+      test('does not increment when estimated hours decrease', async () => {
+        const update = await runUpdate(10, { estimatedHours: 5 }, 2);
+        expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBeUndefined();
         expect(update.estimatedHours).toBe(5);
       });
 
@@ -1104,6 +1126,34 @@ describe('Unit Tests for taskController.js', () => {
         const update = await runUpdate(10, { deadlineCount: 99 });
         expect(update.deadlineCount).toBeUndefined();
         expect(update.$inc).toBeUndefined();
+      });
+
+      // Jae 12/07: extra hours mean more work is coming, so a check mark (done) goes back to green.
+      test('clears the check mark on the task follow-ups when estimated hours increase', async () => {
+        await runUpdate(10, { estimatedHours: 20, hoursLogged: 15 });
+        expect(followUpUpdateSpy).toHaveBeenCalledWith(
+          { taskId: 456, markedComplete: true },
+          {
+            $set: {
+              markedComplete: false,
+              acknowledgedPercentage: null,
+              followUpPercentageDeadline: 75,
+            },
+          },
+        );
+        expect(mockRes.status).toHaveBeenCalledWith(201);
+      });
+
+      test('keeps the check mark when estimated hours do not increase', async () => {
+        await runUpdate(10, { estimatedHours: 5 });
+        await runUpdate(10, {});
+        expect(followUpUpdateSpy).not.toHaveBeenCalled();
+      });
+
+      test('still saves the task when clearing the check mark fails', async () => {
+        followUpUpdateSpy.mockRejectedValueOnce(new Error('db down'));
+        await runUpdate(10, { estimatedHours: 20 });
+        expect(mockRes.status).toHaveBeenCalledWith(201);
       });
     });
 
