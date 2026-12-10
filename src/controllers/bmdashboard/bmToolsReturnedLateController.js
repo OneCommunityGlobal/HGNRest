@@ -3,6 +3,9 @@ const mongoose = require('mongoose');
 const bmToolsReturnedLateController = function () {
   const ToolReturn = require('../../models/bmdashboard/toolReturn');
   const Project = require('../../models/project');
+  const BuildingProject = require('../../models/bmdashboard/buildingProject');
+
+  const UNKNOWN_PROJECT = 'Unknown Project';
 
   const getSingleQueryValue = (value) => {
     if (value === undefined || value === null || value === '') return null;
@@ -27,19 +30,36 @@ const bmToolsReturnedLateController = function () {
       .filter(Boolean);
   };
 
-  const getProjectNameMap = async (projectIds) => {
-    const projectDocs = await Project.find({ _id: { $in: projectIds } }, '_id projectName').lean();
-    const projectNameById = projectDocs.reduce((acc, project) => {
-      acc[project._id.toString()] = project.projectName;
-      return acc;
-    }, {});
+  // Tool returns store BM Dashboard project ids (buildingProjects, field "name").
+  // Older records may point to main HGN projects (field "projectName").
+  const findProjectNames = async (projectIds) => {
+    const ids = projectIds.map((id) => id.toString());
+    const nameById = {};
+    const buildingProjects = await BuildingProject.find({ _id: { $in: ids } }, '_id name').lean();
+    buildingProjects.forEach((project) => {
+      nameById[project._id.toString()] = project.name;
+    });
+    const missingIds = ids.filter((id) => !nameById[id]);
+    if (missingIds.length > 0) {
+      const hgnProjects = await Project.find(
+        { _id: { $in: missingIds } },
+        '_id projectName',
+      ).lean();
+      hgnProjects.forEach((project) => {
+        nameById[project._id.toString()] = project.projectName;
+      });
+    }
+    return nameById;
+  };
 
-    projectIds.forEach((currentProjectId, index) => {
-      if (!projectNameById[currentProjectId]) {
-        projectNameById[currentProjectId] = `Project ${index + 1}`;
+  const getProjectNameMap = async (projectIds) => {
+    const projectNameById = await findProjectNames(projectIds);
+    projectIds.forEach((currentProjectId) => {
+      const key = currentProjectId.toString();
+      if (!projectNameById[key]) {
+        projectNameById[key] = UNKNOWN_PROJECT;
       }
     });
-
     return projectNameById;
   };
 
@@ -168,17 +188,13 @@ const bmToolsReturnedLateController = function () {
   const getAvailableProjects = async (req, res) => {
     try {
       const projectIds = await ToolReturn.distinct('projectId');
-      const projects = await Project.find({ _id: { $in: projectIds } }, '_id projectName')
-        .sort({ projectName: 1 })
-        .lean();
-      const knownProjectIds = new Set(projects.map((project) => project._id.toString()));
-      const fallbackProjects = projectIds
-        .filter((projectId) => !knownProjectIds.has(projectId.toString()))
-        .map((projectId, index) => ({
+      const projectNameById = await getProjectNameMap(projectIds);
+      const allProjects = projectIds
+        .map((projectId) => ({
           _id: projectId,
-          projectName: `Project ${index + 1}`,
-        }));
-      const allProjects = [...projects, ...fallbackProjects];
+          projectName: projectNameById[projectId.toString()],
+        }))
+        .sort((a, b) => a.projectName.localeCompare(b.projectName));
       res.status(200).json({
         success: true,
         data: allProjects.map((project) => ({
