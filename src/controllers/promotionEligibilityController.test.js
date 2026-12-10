@@ -459,37 +459,72 @@ describe('getPromotionEligibilityData, weekly requirements and remaining weeks',
   });
 
   it.each([
+    [0, false],
     [6, false],
     [7, true],
-  ])('uses %i saved qualifying reviews for the current weekly quota', async (count, met) => {
-    const reviewerId = REVIEWER._id;
-    const entries = {
-      aggregate: jest.fn().mockResolvedValue([
-        { _id: { reviewerId, ...CURRENT_WEEK }, reviewCount: count },
-        { _id: { reviewerId, year: 2026, week: 32 }, reviewCount: 7 },
-      ]),
-    };
-    const gradingController = promotionEligibilityController(
-      UserProfile, TimeEntry, Task, PromotionEligibility, null, null, null, entries,
-    );
+  ])(
+    'uses %i saved qualifying reviews in graded weeks and preserves task-only weeks',
+    async (count, met) => {
+      const reviewerId = REVIEWER._id;
+      Task.find = jest.fn(() => ({
+        lean: () =>
+          Promise.resolve([
+            {
+              _id: 'historical-task',
+              completedDatetime: new Date('2026-08-05T12:00:00Z'),
+              resources: [{ userID: reviewerId, completedTask: true }],
+              links: ['https://github.com/OneCommunityGlobal/HGNRest/pull/200'],
+            },
+          ]),
+      }));
+      givenWeeklyCounts([
+        {
+          personId: reviewerId,
+          ...CURRENT_WEEK,
+          reviewCount: 7,
+          tasks: [
+            { id: 'duplicate', links: ['https://github.com/OneCommunityGlobal/HGNRest/pull/100'] },
+          ],
+        },
+        { personId: reviewerId, year: 2026, week: 32, reviewCount: 7 },
+        { personId: reviewerId, year: 2026, week: 31, reviewCount: 7 },
+        { personId: reviewerId, year: 2026, week: 34, reviewCount: 7 },
+      ]);
+      const entries = {
+        aggregate: jest.fn().mockResolvedValue([
+          { _id: { reviewerId, ...CURRENT_WEEK }, reviewCount: count, prNumbers: ['100'] },
+          { _id: { reviewerId, year: 2026, week: 31 }, reviewCount: 7, prNumbers: ['101'] },
+        ]),
+      };
+      const gradingController = promotionEligibilityController(
+        UserProfile,
+        TimeEntry,
+        Task,
+        PromotionEligibility,
+        null,
+        null,
+        null,
+        entries,
+      );
 
-    await gradingController.getPromotionEligibilityData(request(), mockRes);
+      await gradingController.getPromotionEligibilityData(request(), mockRes);
 
-    expect(entryReturned()).toMatchObject({
-      totalReviews: count + 7,
-      weeklyRequirementsMet: met,
-      remainingWeeks: 1,
-    });
-    const [match, group] = entries.aggregate.mock.calls[0][0];
-    expect(match.$match.$or).toContainEqual({ year: 2026, week: { $lte: 33 } });
-    expect(group.$group.reviewCount.$sum.$cond).toEqual([
-      { $in: ['$rating', ['Needs more details', 'Good', 'Exceptional', 'No Image']] },
-      1,
-      0,
-    ]);
-    expect(Task.countDocuments).not.toHaveBeenCalled();
-    expect(TimeEntry.aggregate).not.toHaveBeenCalled();
-  });
+      expect(entryReturned()).toMatchObject({
+        totalReviews: count + 15,
+        weeklyRequirementsMet: met,
+        remainingWeeks: 0,
+      });
+      const [match, group] = entries.aggregate.mock.calls[0][0];
+      expect(match.$match.$or).toContainEqual({ year: 2026, week: { $lte: 33 } });
+      expect(group.$group.reviewCount.$sum.$cond).toEqual([
+        { $in: ['$rating', ['Needs more details', 'Good', 'Exceptional']] },
+        1,
+        0,
+      ]);
+      expect(Task.countDocuments).not.toHaveBeenCalled();
+      expect(TimeEntry.aggregate).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('never counts a week for a reviewer whose committed hours require nothing', async () => {
     UserProfile.find = jest.fn(() => ({
