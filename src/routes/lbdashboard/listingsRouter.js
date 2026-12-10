@@ -1,11 +1,15 @@
 const express = require('express');
 const multer = require('multer');
+const { requireListingAndBiddingAdvancedAccess } = require('../../middleware/requirePermission');
+
+const MAX_IMAGE_SIZE_BYTES = 5242880; // 5 MB
+const MAX_IMAGES = 10;
 
 const storage = multer.memoryStorage();
 const upload = multer({
   storage,
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    fileSize: MAX_IMAGE_SIZE_BYTES,
   },
 });
 
@@ -16,13 +20,21 @@ const routes = function (ListingHome) {
   listingRouter
     .route('/listings')
     .get(controller.getListings)
-    .post(upload.array('images', 10), controller.createListing);
+    .post(
+      requireListingAndBiddingAdvancedAccess,
+      upload.array('images', MAX_IMAGES),
+      controller.createListing,
+    );
 
   listingRouter
     .route('/listings/id')
     .get(controller.getListingById)
-    .put(upload.array('images', 10), controller.updateListing)
-    .delete(controller.deleteListing);
+    .put(
+      requireListingAndBiddingAdvancedAccess,
+      upload.array('images', MAX_IMAGES),
+      controller.updateListing,
+    )
+    .delete(requireListingAndBiddingAdvancedAccess, controller.deleteListing);
 
   return listingRouter;
 };
