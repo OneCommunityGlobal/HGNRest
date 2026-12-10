@@ -7,6 +7,7 @@ const {
   computeStudentScore,
   performanceCategory,
   computeGroupPerformance,
+  listClassesForRequestor,
 } = require('../controllers/ClassAggregation/classAggregationController');
 
 // ---------------------- Helpers ----------------------
@@ -29,6 +30,18 @@ async function getStudentData(studentId) {
     .findOne({ studentId: new mongoose.Types.ObjectId(studentId) });
   return { profile, metrics: metrics?.metrics || null };
 }
+
+// ---------------------- GET /educator/reports/classes ----------------------
+router.get('/classes', async (req, res) => {
+  try {
+    const requestor = req.body?.requestor;
+    if (!requestor?.requestorId) return res.status(401).json({ error: 'Unauthorized' });
+    return res.json(await listClassesForRequestor(requestor));
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
 
 // ---------------------- GET /educator/reports/class/:classId ----------------------
 router.get('/class/:classId', async (req, res) => {
