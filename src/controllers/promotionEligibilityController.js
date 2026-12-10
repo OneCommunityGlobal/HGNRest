@@ -28,10 +28,56 @@ const PromotionDetail = require('../models/promotionDetail');
 const FormResponse = require('../models/hgnFormResponse');
 
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const COMPLETED_REVIEW_RATINGS = ['Needs more details', 'Good', 'Exceptional'];
 
 const PROMOTED_ROLE = 'Promoted Reviewer';
 
 const PENDING_EXCLUDED_ROLES = ['Owner', 'Administrator', PROMOTED_ROLE];
+
+function trailingPrNumber(value) {
+  const text = String(value);
+  let start = text.length;
+  while (start > 0 && text[start - 1] >= '0' && text[start - 1] <= '9') {
+    start -= 1;
+  }
+  return text.slice(start);
+}
+
+function countDistinctLinkedTasks(tasks, prNumbers) {
+  const gradedNumbers = prNumbers.map(trailingPrNumber);
+  if (gradedNumbers.includes('')) return 0;
+
+  // A single explicit link must identify a different PR from every grade.
+  return tasks.filter(({ links = [], relatedLinks = [] }) => {
+    const numbers = new Set(
+      [...links, ...relatedLinks]
+        .map(
+          (link) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#]|$)/i.exec(link)?.[1],
+        )
+        .filter(Boolean),
+    );
+    return numbers.size === 1 && gradedNumbers.every((number) => !numbers.has(number));
+  }).length;
+}
+
+function mergePromotionReviewWeeks(gradedWeeks, taskWeeks, currentWeek) {
+  const weeksByKey = new Map(gradedWeeks.map((week) => [`${week.year}:${week.week}`, week]));
+
+  for (const { year, week, reviewCount, tasks } of taskWeeks) {
+    if (year > currentWeek.year || (year === currentWeek.year && week > currentWeek.week)) continue;
+    const key = `${year}:${week}`;
+    const existing = weeksByKey.get(key);
+    if (!existing) {
+      weeksByKey.set(key, { year, week, reviewCount, taskOnly: true });
+    } else if (existing.taskOnly) {
+      existing.reviewCount += reviewCount;
+    } else if (existing.prNumbers) {
+      existing.reviewCount += countDistinctLinkedTasks(tasks || [], existing.prNumbers);
+    }
+  }
+
+  return [...weeksByKey.values()].sort((a, b) => b.year - a.year || b.week - a.week);
+}
 
 /**
  * Upper bound on a single bulk PR entries read. The active table is about
@@ -107,7 +153,7 @@ const promotionEligibilityController = function (
    * @param {Array<mongoose.Types.ObjectId|string>} userIds
    * @returns {Promise<Map<string, Array<{year: number, week: number, reviewCount: number}>>>}
    */
-  const weeklyReviewCountsByUserIds = async (userIds) => {
+  const weeklyReviewCountsByUserIds = async (userIds, includeTasks = false) => {
     const objectIds = (userIds || [])
       .filter((id) => mongoose.Types.ObjectId.isValid(id))
       .map((id) => mongoose.Types.ObjectId(id));
@@ -135,7 +181,15 @@ const promotionEligibilityController = function (
             year: { $year: { $toDate: '$dateOfWork' } },
             week: { $week: { $toDate: '$dateOfWork' } },
           },
-          reviewedTaskIds: { $addToSet: '$taskId' },
+          reviewedTaskIds: {
+            $addToSet: includeTasks
+              ? {
+                  id: '$taskId',
+                  links: '$taskInfo.links',
+                  relatedLinks: '$taskInfo.relatedWorkLinks',
+                }
+              : '$taskId',
+          },
         },
       },
       {
@@ -145,6 +199,7 @@ const promotionEligibilityController = function (
           year: '$_id.year',
           week: '$_id.week',
           reviewCount: { $size: '$reviewedTaskIds' },
+          ...(includeTasks && { tasks: '$reviewedTaskIds' }),
         },
       },
       { $sort: { personId: 1, year: -1, week: -1 } },
@@ -157,11 +212,114 @@ const promotionEligibilityController = function (
         year: row.year,
         week: row.week,
         reviewCount: row.reviewCount,
+        tasks: row.tasks,
       });
       countsByUserId.set(key, list);
     });
 
     return countsByUserId;
+  };
+
+  const gradedReviewCountsByUserIds = async (userIds, currentWeek) => {
+    if (!userIds.length) return new Map();
+
+    const rows = await PromotionPrEntry.aggregate([
+      {
+        $match: {
+          reviewerId: { $in: userIds.map((id) => mongoose.Types.ObjectId(id)) },
+          $or: [
+            { year: { $lt: currentWeek.year } },
+            { year: currentWeek.year, week: { $lte: currentWeek.week } },
+          ],
+        },
+      },
+      {
+        $group: {
+          _id: { reviewerId: '$reviewerId', year: '$year', week: '$week' },
+          reviewCount: {
+            $sum: { $cond: [{ $in: ['$rating', COMPLETED_REVIEW_RATINGS] }, 1, 0] },
+          },
+          prNumbers: { $addToSet: '$prNumber' },
+        },
+      },
+    ]);
+
+    const counts = new Map();
+    rows.forEach(({ _id: { reviewerId, year, week }, reviewCount, prNumbers }) => {
+      const key = String(reviewerId);
+      if (!counts.has(key)) counts.set(key, []);
+      counts.get(key).push({ year, week, reviewCount, prNumbers });
+    });
+    counts.forEach((weeks) => weeks.sort((a, b) => b.year - a.year || b.week - a.week));
+    return counts;
+  };
+
+  const includeCompletedReviewTasks = (userIds, taskCounts, gradeCounts, completedTasks) => {
+    const users = new Set(userIds.map(String));
+    const loggedTasks = new Map(
+      [...taskCounts].map(([key, weeks]) => [
+        key,
+        new Set(weeks.flatMap(({ tasks }) => (tasks || []).map(({ id }) => String(id)))),
+      ]),
+    );
+    const undatedCounts = new Map();
+    for (const task of completedTasks) {
+      const reviewers = new Set(
+        task.resources
+          .filter(({ completedTask }) => completedTask)
+          .map(({ userID }) => String(userID)),
+      );
+      for (const key of reviewers) {
+        if (!users.has(key) || loggedTasks.get(key)?.has(String(task._id))) continue;
+        if (!task.completedDatetime) {
+          if (!gradeCounts.get(key)?.length)
+            undatedCounts.set(key, (undatedCounts.get(key) || 0) + 1);
+          continue;
+        }
+        const weeks = taskCounts.get(key) || [];
+        weeks.push({
+          ...mongoWeekOf(task.completedDatetime),
+          reviewCount: 1,
+          tasks: [{ links: task.links, relatedLinks: task.relatedWorkLinks }],
+        });
+        taskCounts.set(key, weeks);
+      }
+    }
+
+    return undatedCounts;
+  };
+
+  const promotionReviewCountsByUserIds = async (userIds, currentWeek) => {
+    if (!userIds.length) return { gradeCounts: new Map(), undatedCounts: new Map() };
+    const [taskCounts, gradeCounts, completedTasks] = await Promise.all([
+      weeklyReviewCountsByUserIds(userIds, true),
+      gradedReviewCountsByUserIds(userIds, currentWeek),
+      Task.find(
+        {
+          resources: { $elemMatch: { userID: { $in: userIds }, completedTask: true } },
+          taskName: { $regex: /review|pr/i },
+        },
+        'resources.userID resources.completedTask completedDatetime links relatedWorkLinks',
+      ).lean(),
+    ]);
+
+    const undatedCounts = includeCompletedReviewTasks(
+      userIds,
+      taskCounts,
+      gradeCounts,
+      completedTasks,
+    );
+    userIds.map(String).forEach((key) => {
+      gradeCounts.set(
+        key,
+        mergePromotionReviewWeeks(
+          gradeCounts.get(key) || [],
+          taskCounts.get(key) || [],
+          currentWeek,
+        ),
+      );
+    });
+    return { gradeCounts, undatedCounts };
   };
 
   /**
@@ -243,6 +401,14 @@ const promotionEligibilityController = function (
         existingRecords.map((record) => [record.reviewerId.toString(), record]),
       );
 
+      const currentWeek = mongoWeekOf(now);
+      const reviewCounts = PromotionPrEntry
+        ? await promotionReviewCountsByUserIds(
+            scopedUsers.map((user) => user._id),
+            currentWeek,
+          )
+        : null;
+
       // Refactor: Use map and Promise.all for concurrent processing
       const eligibilityPromises = scopedUsers.map(async (user) => {
         const pledgedHours = user.weeklycommittedHours || 0;
@@ -251,13 +417,16 @@ const promotionEligibilityController = function (
           existingRecord: recordsByReviewerId.get(user._id.toString()) || null,
         });
 
-        const totalReviews = await Task.countDocuments({
-          resources: { $elemMatch: { userID: user._id, completedTask: true } },
-          taskName: { $regex: /review|pr/i },
-        });
-
-        const weeklyCounts = await weeklyReviewCounts(user._id);
-        const currentWeek = mongoWeekOf(now);
+        const weeklyCounts = reviewCounts
+          ? reviewCounts.gradeCounts.get(String(user._id)) || []
+          : await weeklyReviewCounts(user._id);
+        const totalReviews = reviewCounts
+          ? weeklyCounts.reduce((sum, week) => sum + week.reviewCount, 0) +
+            (reviewCounts.undatedCounts.get(String(user._id)) || 0)
+          : await Task.countDocuments({
+              resources: { $elemMatch: { userID: user._id, completedTask: true } },
+              taskName: { $regex: /review|pr/i },
+            });
 
         const { successfulWeeks, remainingWeeks, weeklyRequirementsMet } = summariseWeeks({
           weeklyCounts,
@@ -618,7 +787,7 @@ const promotionEligibilityController = function (
         reviewers[id] = { weeks: groupEntriesByWeek(reviewerEntries) };
       });
 
-      return res.status(200).json({ reviewers });
+      return res.status(200).json({ reviewers, currentWeek: mongoWeekOf(new Date()) });
     } catch (error) {
       logger.logException(error, {
         endpoint: 'getPrEntriesForReviewers',
@@ -901,7 +1070,10 @@ const promotionEligibilityController = function (
         existingRecords.map((record) => [record.reviewerId.toString(), record]),
       );
 
-      const weeklyCountsByUserId = await weeklyReviewCountsByUserIds(users.map((user) => user._id));
+      const userIds = users.map((user) => user._id);
+      const weeklyCountsByUserId = PromotionPrEntry
+        ? (await promotionReviewCountsByUserIds(userIds, currentWeek)).gradeCounts
+        : await weeklyReviewCountsByUserIds(userIds);
 
       const pendingUsers = users
         .map((user) => {
