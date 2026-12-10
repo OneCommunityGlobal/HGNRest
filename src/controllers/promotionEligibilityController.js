@@ -34,6 +34,51 @@ const PROMOTED_ROLE = 'Promoted Reviewer';
 
 const PENDING_EXCLUDED_ROLES = ['Owner', 'Administrator', PROMOTED_ROLE];
 
+function trailingPrNumber(value) {
+  const text = String(value);
+  let start = text.length;
+  while (start > 0 && text[start - 1] >= '0' && text[start - 1] <= '9') {
+    start -= 1;
+  }
+  return text.slice(start);
+}
+
+function countDistinctLinkedTasks(tasks, prNumbers) {
+  const gradedNumbers = prNumbers.map(trailingPrNumber);
+  if (gradedNumbers.includes('')) return 0;
+
+  // A single explicit link must identify a different PR from every grade.
+  return tasks.filter(({ links = [], relatedLinks = [] }) => {
+    const numbers = new Set(
+      [...links, ...relatedLinks]
+        .map(
+          (link) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#]|$)/i.exec(link)?.[1],
+        )
+        .filter(Boolean),
+    );
+    return numbers.size === 1 && gradedNumbers.every((number) => !numbers.has(number));
+  }).length;
+}
+
+function mergePromotionReviewWeeks(gradedWeeks, taskWeeks, currentWeek) {
+  const weeksByKey = new Map(gradedWeeks.map((week) => [`${week.year}:${week.week}`, week]));
+
+  for (const { year, week, reviewCount, tasks } of taskWeeks) {
+    if (year > currentWeek.year || (year === currentWeek.year && week > currentWeek.week)) continue;
+    const key = `${year}:${week}`;
+    const existing = weeksByKey.get(key);
+    if (!existing) {
+      weeksByKey.set(key, { year, week, reviewCount, taskOnly: true });
+    } else if (existing.taskOnly) {
+      existing.reviewCount += reviewCount;
+    } else if (existing.prNumbers) {
+      existing.reviewCount += countDistinctLinkedTasks(tasks || [], existing.prNumbers);
+    }
+  }
+
+  return [...weeksByKey.values()].sort((a, b) => b.year - a.year || b.week - a.week);
+}
+
 /**
  * Upper bound on a single bulk PR entries read. The active table is about
  * 1,600 reviewers, so this only refuses a payload the page could not have
@@ -209,20 +254,7 @@ const promotionEligibilityController = function (
     return counts;
   };
 
-  const promotionReviewCountsByUserIds = async (userIds, currentWeek) => {
-    if (!userIds.length) return { gradeCounts: new Map(), undatedCounts: new Map() };
-    const [taskCounts, gradeCounts, completedTasks] = await Promise.all([
-      weeklyReviewCountsByUserIds(userIds, true),
-      gradedReviewCountsByUserIds(userIds, currentWeek),
-      Task.find(
-        {
-          resources: { $elemMatch: { userID: { $in: userIds }, completedTask: true } },
-          taskName: { $regex: /review|pr/i },
-        },
-        'resources.userID resources.completedTask completedDatetime links relatedWorkLinks',
-      ).lean(),
-    ]);
-
+  const includeCompletedReviewTasks = (userIds, taskCounts, gradeCounts, completedTasks) => {
     const users = new Set(userIds.map(String));
     const loggedTasks = new Map(
       [...taskCounts].map(([key, weeks]) => [
@@ -254,46 +286,39 @@ const promotionEligibilityController = function (
       }
     }
 
-    for (const userId of userIds) {
-      const key = String(userId);
-      const weeksByKey = new Map(
-        (gradeCounts.get(key) || []).map((week) => [`${week.year}:${week.week}`, week]),
+    return undatedCounts;
+  };
+
+  const promotionReviewCountsByUserIds = async (userIds, currentWeek) => {
+    if (!userIds.length) return { gradeCounts: new Map(), undatedCounts: new Map() };
+    const [taskCounts, gradeCounts, completedTasks] = await Promise.all([
+      weeklyReviewCountsByUserIds(userIds, true),
+      gradedReviewCountsByUserIds(userIds, currentWeek),
+      Task.find(
+        {
+          resources: { $elemMatch: { userID: { $in: userIds }, completedTask: true } },
+          taskName: { $regex: /review|pr/i },
+        },
+        'resources.userID resources.completedTask completedDatetime links relatedWorkLinks',
+      ).lean(),
+    ]);
+
+    const undatedCounts = includeCompletedReviewTasks(
+      userIds,
+      taskCounts,
+      gradeCounts,
+      completedTasks,
+    );
+    userIds.map(String).forEach((key) => {
+      gradeCounts.set(
+        key,
+        mergePromotionReviewWeeks(
+          gradeCounts.get(key) || [],
+          taskCounts.get(key) || [],
+          currentWeek,
+        ),
       );
-      for (const { year, week, reviewCount, tasks } of taskCounts.get(key) || []) {
-        if (year > currentWeek.year || (year === currentWeek.year && week > currentWeek.week))
-          continue;
-        const weekKey = `${year}:${week}`;
-        const existing = weeksByKey.get(weekKey);
-        // In a graded week, only credit tasks with an explicit PR link that
-        // identifies a different PR. Compare numeric IDs conservatively.
-        const taskCredit = existing?.prNumbers
-          ? (tasks || []).filter(({ links = [], relatedLinks = [] }) => {
-              const numbers = new Set(
-                [...links, ...relatedLinks]
-                  .map(
-                    (link) =>
-                      /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)(?:[/?#]|$)/i.exec(
-                        link,
-                      )?.[1],
-                  )
-                  .filter(Boolean),
-              );
-              return (
-                numbers.size === 1 &&
-                existing.prNumbers.every(
-                  (pr) => /\d+$/.test(pr) && !numbers.has(pr.match(/\d+$/)[0]),
-                )
-              );
-            }).length
-          : existing && !Object.hasOwn(existing, 'taskOnly')
-            ? 0
-            : reviewCount;
-        if (existing) existing.reviewCount += taskCredit;
-        else weeksByKey.set(weekKey, { year, week, reviewCount: taskCredit, taskOnly: true });
-      }
-      const weeks = [...weeksByKey.values()].sort((a, b) => b.year - a.year || b.week - a.week);
-      gradeCounts.set(key, weeks);
-    }
+    });
     return { gradeCounts, undatedCounts };
   };
 
