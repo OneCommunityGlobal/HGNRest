@@ -47,20 +47,15 @@ module.exports = function (app) {
       next();
       return;
     }
-    if (
-      (req.originalUrl === '/api/lbdashboard/register' ||
-        req.originalUrl === '/lbdashboard/register') &&
-      req.method === 'POST'
-    ) {
+    if (req.originalUrl === '/api/lbdashboard/register' && req.method === 'POST') {
       next();
       return;
     }
-    // LB admin routes verify the JWT and admin role themselves (requireLBAdmin) so they can
-    // return their own 401/403 bodies.
-    if (
-      req.path.startsWith('/api/lbdashboard/admin') ||
-      req.path.startsWith('/lbdashboard/admin')
-    ) {
+    // Skip the global HGN JWT check here ONLY because every route under /api/lbdashboard/admin
+    // must be guarded by requireLBAdmin (mounted with router.use('/admin', requireLBAdmin) in
+    // routes/lbdashboard/lbdashboardRoutes.js), which verifies the token and admin role itself.
+    // Never mount an /api/lbdashboard/admin route outside that router.
+    if (req.path.startsWith('/api/lbdashboard/admin')) {
       next();
       return;
     }

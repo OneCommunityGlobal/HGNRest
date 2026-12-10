@@ -4,9 +4,8 @@ const mongoose = require('mongoose');
 const config = require('../../config');
 const LBUser = require('../../models/lbdashboard/LBuser');
 const { validateInput } = require('../../controllers/lbdashboard/lbdashboardController');
-const lbUserManagementController = require('../../controllers/lbUserManagementController');
+const lbAdminUserController = require('../../controllers/lbdashboard/lbAdminUserController');
 const { requireLBAdmin } = require('../../middleware/lbdashboard/requireLBAdmin');
-const lbUserManagementRouter = require('../../routes/lbUserManagementRouter');
 const lbdashboardRoutes = require('../../routes/lbdashboard/lbdashboardRoutes');
 const registerMiddleware = require('../../startup/middleware');
 
@@ -50,13 +49,12 @@ describe('validateInput', () => {
 });
 
 describe('routers', () => {
-  it('exports configured lbUserManagementRouter and lbdashboardRoutes', () => {
-    expect(typeof lbUserManagementRouter).toBe('function');
+  it('exports a configured lbdashboardRoutes router', () => {
     const routerInstance = lbdashboardRoutes();
     expect(typeof routerInstance).toBe('function');
   });
 
-  it('allows public register and delegates admin routes in startup/middleware', () => {
+  it('only exempts POST /api/lbdashboard/register and /api/lbdashboard/admin from global auth', () => {
     const mockApp = { use: jest.fn(), all: jest.fn(), post: jest.fn() };
     registerMiddleware(mockApp);
     const allHandler = mockApp.all.mock.calls[0][1];
@@ -67,30 +65,105 @@ describe('routers', () => {
         path: '/api/lbdashboard/register',
         method: 'POST',
       },
-      { originalUrl: '/lbdashboard/register', path: '/lbdashboard/register', method: 'POST' },
       {
         originalUrl: '/api/lbdashboard/admin/users',
         path: '/api/lbdashboard/admin/users',
         method: 'GET',
       },
-      { originalUrl: '/lbdashboard/admin/users', path: '/lbdashboard/admin/users', method: 'GET' },
     ].forEach((req) => {
       const next = jest.fn();
       allHandler(req, makeRes(), next);
       expect(next).toHaveBeenCalled();
     });
 
-    const getRegisterReq = {
-      originalUrl: '/lbdashboard/register',
-      path: '/lbdashboard/register',
-      method: 'GET',
-      header: () => undefined,
+    // The removed duplicate /lbdashboard mount must no longer bypass the global JWT check.
+    [
+      { originalUrl: '/lbdashboard/register', path: '/lbdashboard/register', method: 'POST' },
+      { originalUrl: '/lbdashboard/admin/users', path: '/lbdashboard/admin/users', method: 'GET' },
+      { originalUrl: '/api/lbdashboard/register', path: '/api/lbdashboard/register', method: 'GET' },
+    ].forEach((req) => {
+      const res = makeRes();
+      Object.defineProperty(res, 'headersSent', { get: () => true });
+      const next = jest.fn();
+      allHandler({ ...req, header: () => undefined }, res, next);
+      expect(next).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('/api/lbdashboard/admin guard', () => {
+  const ADMIN_PREFIX = '/admin';
+
+  // Collect every route registered under /admin so newly added admin routes are covered too.
+  const getAdminRoutes = (router) =>
+    router.stack
+      .filter((layer) => layer.route && layer.route.path.startsWith(ADMIN_PREFIX))
+      .flatMap((layer) =>
+        Object.keys(layer.route.methods).map((method) => ({
+          method: method.toUpperCase(),
+          url: layer.route.path.replace(':id', new mongoose.Types.ObjectId().toString()),
+        })),
+      );
+
+  const dispatch = (router, { method, url, authorization }) => {
+    const res = makeRes();
+    const next = jest.fn();
+    const req = {
+      method,
+      url,
+      originalUrl: `/api/lbdashboard${url}`,
+      headers: authorization ? { authorization } : {},
+      header: (name) => (name.toLowerCase() === 'authorization' ? authorization : undefined),
+      query: {},
+      params: {},
+      body: {},
     };
-    const res401 = makeRes();
-    Object.defineProperty(res401, 'headersSent', { get: () => true });
-    const nextNotCalled = jest.fn();
-    allHandler(getRegisterReq, res401, nextNotCalled);
-    expect(nextNotCalled).not.toHaveBeenCalled();
+    router(req, res, next);
+    return { res, next };
+  };
+
+  const signToken = (role) =>
+    jwt.sign(
+      { userid: 'u1', role, expiryTimestamp: moment().add(1, 'hour').toISOString() },
+      config.JWT_SECRET,
+    );
+
+  it('registers at least the documented /admin/users routes', () => {
+    const routes = getAdminRoutes(lbdashboardRoutes());
+    expect(routes.map((r) => `${r.method} ${r.url.split('/').slice(0, 3).join('/')}`)).toEqual(
+      expect.arrayContaining(['GET /admin/users', 'PATCH /admin/users', 'DELETE /admin/users']),
+    );
+  });
+
+  it('rejects every /admin route without a valid LB admin token (401) or with a non-admin token (403)', () => {
+    const handlerNames = ['listUsers', 'getUserById', 'updateUser', 'deleteUser'];
+    const spies = handlerNames.map((name) =>
+      jest.spyOn(lbAdminUserController, name).mockImplementation(() => {}),
+    );
+    const router = lbdashboardRoutes();
+    const routes = getAdminRoutes(router);
+    expect(routes.length).toBeGreaterThan(0);
+
+    routes.forEach((route) => {
+      const noToken = dispatch(router, route);
+      expect(noToken.res.status).toHaveBeenCalledWith(401);
+      expect(noToken.res.json).toHaveBeenCalledWith({ error: 'Authentication required' });
+      expect(noToken.next).not.toHaveBeenCalled();
+
+      const badToken = dispatch(router, { ...route, authorization: 'Bearer not-a-jwt' });
+      expect(badToken.res.status).toHaveBeenCalledWith(401);
+
+      const nonAdmin = dispatch(router, {
+        ...route,
+        authorization: `Bearer ${signToken('Volunteer')}`,
+      });
+      expect(nonAdmin.res.status).toHaveBeenCalledWith(403);
+      expect(nonAdmin.res.json).toHaveBeenCalledWith({ error: 'Admin access required' });
+    });
+    spies.forEach((spy) => {
+      expect(spy).not.toHaveBeenCalled();
+      spy.mockRestore();
+    });
   });
 });
 
@@ -201,7 +274,7 @@ describe('requireLBAdmin middleware', () => {
   });
 });
 
-describe('lbUserManagementController', () => {
+describe('lbAdminUserController', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     LBUser.find = jest.fn();
@@ -212,7 +285,7 @@ describe('lbUserManagementController', () => {
     LBUser.findByIdAndDelete = jest.fn();
   });
 
-  describe('listUsers (GET /lbdashboard/admin/users)', () => {
+  describe('listUsers (GET /api/lbdashboard/admin/users)', () => {
     it('lists users with default pagination, sorted by createdAt desc, and excludes sensitive fields', async () => {
       const mockChain = {
         select: jest.fn().mockReturnThis(),
@@ -239,7 +312,7 @@ describe('lbUserManagementController', () => {
       const req = {};
       const res = makeRes();
 
-      await lbUserManagementController.listUsers(req, res);
+      await lbAdminUserController.listUsers(req, res);
 
       expect(LBUser.find).toHaveBeenCalledWith({});
       expect(mockChain.sort).toHaveBeenCalledWith({ createdAt: -1 });
@@ -271,7 +344,7 @@ describe('lbUserManagementController', () => {
       const req = { query: { page: '2', limit: '5', search: 'alice' } };
       const res = makeRes();
 
-      await lbUserManagementController.listUsers(req, res);
+      await lbAdminUserController.listUsers(req, res);
 
       const expectedPattern = { $regex: 'alice', $options: 'i' };
       expect(LBUser.find).toHaveBeenCalledWith({
@@ -288,18 +361,18 @@ describe('lbUserManagementController', () => {
 
     it('returns 400 for invalid page/limit and 500 on database error', async () => {
       const res1 = makeRes();
-      await lbUserManagementController.listUsers({ query: { page: '0' } }, res1);
+      await lbAdminUserController.listUsers({ query: { page: '0' } }, res1);
       expect(res1.status).toHaveBeenCalledWith(400);
 
       const res2 = makeRes();
-      await lbUserManagementController.listUsers({ query: { limit: 'abc' } }, res2);
+      await lbAdminUserController.listUsers({ query: { limit: 'abc' } }, res2);
       expect(res2.status).toHaveBeenCalledWith(400);
 
       LBUser.find.mockImplementation(() => {
         throw new Error('DB fail');
       });
       const res3 = makeRes();
-      await lbUserManagementController.listUsers({ query: {} }, res3);
+      await lbAdminUserController.listUsers({ query: {} }, res3);
       expect(res3.status).toHaveBeenCalledWith(500);
     });
   });
@@ -323,23 +396,23 @@ describe('lbUserManagementController', () => {
       });
 
       const res = makeRes();
-      await lbUserManagementController.getUserById({ params: { id: validId } }, res);
+      await lbAdminUserController.getUserById({ params: { id: validId } }, res);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json.mock.calls[0][0].user.passwordHash).toBeUndefined();
 
       const res400 = makeRes();
-      await lbUserManagementController.getUserById({ params: { id: 'bad-id' } }, res400);
+      await lbAdminUserController.getUserById({ params: { id: 'bad-id' } }, res400);
       expect(res400.status).toHaveBeenCalledWith(400);
 
       const res400TwelveChar = makeRes();
-      await lbUserManagementController.getUserById(
+      await lbAdminUserController.getUserById(
         { params: { id: '123456789012' } },
         res400TwelveChar,
       );
       expect(res400TwelveChar.status).toHaveBeenCalledWith(400);
 
       const res400Undefined = makeRes();
-      await lbUserManagementController.getUserById({ params: {} }, res400Undefined);
+      await lbAdminUserController.getUserById({ params: {} }, res400Undefined);
       expect(res400Undefined.status).toHaveBeenCalledWith(400);
 
       LBUser.findById.mockReturnValue({
@@ -347,14 +420,14 @@ describe('lbUserManagementController', () => {
         lean: jest.fn().mockResolvedValue(null),
       });
       const res404 = makeRes();
-      await lbUserManagementController.getUserById({ params: { id: validId } }, res404);
+      await lbAdminUserController.getUserById({ params: { id: validId } }, res404);
       expect(res404.status).toHaveBeenCalledWith(404);
 
       LBUser.findById.mockImplementation(() => {
         throw new Error('DB fail');
       });
       const res500 = makeRes();
-      await lbUserManagementController.getUserById({ params: { id: validId } }, res500);
+      await lbAdminUserController.getUserById({ params: { id: validId } }, res500);
       expect(res500.status).toHaveBeenCalledWith(500);
     });
 
@@ -376,7 +449,7 @@ describe('lbUserManagementController', () => {
       });
 
       const res = makeRes();
-      await lbUserManagementController.updateUser(
+      await lbAdminUserController.updateUser(
         {
           params: { id: validId },
           body: { firstName: 'Bobby', email: 'bobby@example.com', password: 'Password1!' },
@@ -387,15 +460,15 @@ describe('lbUserManagementController', () => {
       expect(res.json.mock.calls[0][0].user.firstName).toBe('Bobby');
 
       const resInvalidId = makeRes();
-      await lbUserManagementController.updateUser({ params: { id: 'bad' } }, resInvalidId);
+      await lbAdminUserController.updateUser({ params: { id: 'bad' } }, resInvalidId);
       expect(resInvalidId.status).toHaveBeenCalledWith(400);
 
       const resEmpty = makeRes();
-      await lbUserManagementController.updateUser({ params: { id: validId } }, resEmpty);
+      await lbAdminUserController.updateUser({ params: { id: validId } }, resEmpty);
       expect(resEmpty.status).toHaveBeenCalledWith(400);
 
       const resInvalidField = makeRes();
-      await lbUserManagementController.updateUser(
+      await lbAdminUserController.updateUser(
         { params: { id: validId }, body: { firstName: 'A' } },
         resInvalidField,
       );
@@ -405,7 +478,7 @@ describe('lbUserManagementController', () => {
         select: jest.fn().mockResolvedValue({ _id: 'other' }),
       });
       const resDup = makeRes();
-      await lbUserManagementController.updateUser(
+      await lbAdminUserController.updateUser(
         { params: { id: validId }, body: { email: 'taken@example.com' } },
         resDup,
       );
@@ -419,7 +492,7 @@ describe('lbUserManagementController', () => {
         lean: jest.fn().mockResolvedValue(null),
       });
       const res404 = makeRes();
-      await lbUserManagementController.updateUser(
+      await lbAdminUserController.updateUser(
         { params: { id: validId }, body: { firstName: 'Bobby' } },
         res404,
       );
@@ -431,7 +504,7 @@ describe('lbUserManagementController', () => {
         throw err;
       });
       const resDupKey = makeRes();
-      await lbUserManagementController.updateUser(
+      await lbAdminUserController.updateUser(
         { params: { id: validId }, body: { firstName: 'Bobby' } },
         resDupKey,
       );
@@ -441,7 +514,7 @@ describe('lbUserManagementController', () => {
         throw new Error('DB fail');
       });
       const res500 = makeRes();
-      await lbUserManagementController.updateUser(
+      await lbAdminUserController.updateUser(
         { params: { id: validId }, body: { firstName: 'Bobby' } },
         res500,
       );
@@ -454,7 +527,7 @@ describe('lbUserManagementController', () => {
       });
 
       const res = makeRes();
-      await lbUserManagementController.deleteUser({ params: { id: validId } }, res);
+      await lbAdminUserController.deleteUser({ params: { id: validId } }, res);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({
         message: 'User deleted',
@@ -462,21 +535,21 @@ describe('lbUserManagementController', () => {
       });
 
       const res400 = makeRes();
-      await lbUserManagementController.deleteUser({ params: { id: 'bad' } }, res400);
+      await lbAdminUserController.deleteUser({ params: { id: 'bad' } }, res400);
       expect(res400.status).toHaveBeenCalledWith(400);
 
       LBUser.findByIdAndDelete.mockReturnValue({
         select: jest.fn().mockResolvedValue(null),
       });
       const res404 = makeRes();
-      await lbUserManagementController.deleteUser({ params: { id: validId } }, res404);
+      await lbAdminUserController.deleteUser({ params: { id: validId } }, res404);
       expect(res404.status).toHaveBeenCalledWith(404);
 
       LBUser.findByIdAndDelete.mockImplementation(() => {
         throw new Error('DB fail');
       });
       const res500 = makeRes();
-      await lbUserManagementController.deleteUser({ params: { id: validId } }, res500);
+      await lbAdminUserController.deleteUser({ params: { id: validId } }, res500);
       expect(res500.status).toHaveBeenCalledWith(500);
     });
   });
