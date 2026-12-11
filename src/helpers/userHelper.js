@@ -31,6 +31,7 @@ const logger = require('../startup/logger');
 const token = require('../models/profileInitialSetupToken');
 const BlueSquareEmailAssignment = require('../models/BlueSquareEmailAssignment');
 const cache = require('../utilities/nodeCache')();
+const { activeFields } = require('./userStatusFields');
 const timeOffRequest = require('../models/timeOffRequest');
 const notificationService = require('../services/notificationService');
 const { NEW_USER_BLUE_SQUARE_NOTIFICATION_MESSAGE } = require('../constants/message');
@@ -70,44 +71,41 @@ const userHelper = function () {
     });
   };
 
-  async function getCurrentTeamCode(teamId) {
-    // Ensure teamId is a valid MongoDB ObjectId
-    if (!mongoose.Types.ObjectId.isValid(teamId)) return null;
+  async function getActiveTeamCodes(excludeUserId) {
+    if (!mongoose.Types.ObjectId.isValid(excludeUserId)) {
+      return [];
+    }
 
-    // Fetch the current team code of the given teamId from active users
+    // Quick Setup team codes can be out of sync with recorded team memberships.
     const result = await userProfile.aggregate([
       {
         $match: {
-          teams: mongoose.Types.ObjectId(teamId),
           isActive: true,
+          _id: { $ne: mongoose.Types.ObjectId(excludeUserId) },
         },
       },
-      { $limit: 1 },
       { $project: { teamCode: 1 } },
     ]);
 
-    // Return the teamCode if found
-    return result.length > 0 ? result[0].teamCode : null;
+    return result
+      .map(({ teamCode }) => (typeof teamCode === 'string' ? teamCode.trim() : ''))
+      .filter(Boolean);
   }
 
   async function checkTeamCodeMismatch(user) {
     try {
-      // no user or no teams → nothing to compare
-      if (!user || !user.teams.length) {
+      if (!user) {
         return false;
       }
 
-      // looks like they always checked the first (latest) team
-      const latestTeamId = user.teams[0];
-
-      // this was in your diff: getCurrentTeamCode(latestTeamId)
-      const teamCodeFromFirstActive = await getCurrentTeamCode(latestTeamId);
-      if (!teamCodeFromFirstActive) {
+      const userCode = typeof user.teamCode === 'string' ? user.teamCode.trim() : '';
+      if (userCode.length < 3) {
         return false;
       }
+      const userSuffix = userCode.slice(-3);
 
-      // mismatch if user's stored teamCode != that team's current code
-      return teamCodeFromFirstActive !== user.teamCode;
+      const otherActiveCodes = await getActiveTeamCodes(user._id);
+      return otherActiveCodes.some((code) => code.endsWith(userSuffix) && code !== userCode);
     } catch (error) {
       logger.logException(error);
       return false;
@@ -237,6 +235,10 @@ const userHelper = function () {
     };
   };
 
+  const isClosingOut = (user) => !!(user && user.endDate);
+
+  const CLOSING_OUT_LABEL = '<span style="color: red;"><b>(Closing Out)</b></span>';
+
   const getInfringementEmailBody = function (
     firstName,
     lastName,
@@ -315,7 +317,7 @@ const userHelper = function () {
       }
     }
     // add administrative content
-    const text = `Good Morning <b>${firstName}</b>,
+    const text = `Dear <b>${firstName}</b>,
         <p>Oops, it looks like something happened and you’ve managed to get a blue square.</p>
         <p><b>Date Assigned:</b> ${moment(new Date(infringement.date)).format('M-D-YYYY')}</p>\
         <p><b>Description:</b> ${emailDescription}</p>
@@ -328,7 +330,7 @@ const userHelper = function () {
         <hr style="border-top: 1px dashed #000;"/>
         <p><b>ADMINISTRATIVE DETAILS:</b></p>
         <p><b>Start Date:</b> ${administrativeContent.startDate}</p>
-        <p><b>Name:</b> ${firstName} ${lastName}</p>
+        <p><b>Name:</b> ${administrativeContent.isClosingOut ? `${CLOSING_OUT_LABEL} ` : ''}${firstName} ${lastName}</p>
         <p><b>Role:</b> ${administrativeContent.role}</p>
         <p><b>Title:</b> ${administrativeContent.userTitle || 'Volunteer'} </p>
         <p><b>Previous Blue Square Reasons: </b></p>
@@ -816,6 +818,7 @@ const userHelper = function () {
           role: status.role,
           userTitle: status.jobTitle?.[0] ?? 'N/A',
           historyInfringements,
+          isClosingOut: isClosingOut(status),
         };
 
         const emailBody =
@@ -933,10 +936,6 @@ const userHelper = function () {
             weekStart: email.weekStart,
           },
         );
-      }
-
-      if (!emailConfig.targetUserId) {
-        await deleteOldTimeOffRequests();
       }
 
       if (usersRequiringBlueSqNotification.length > 0) {
@@ -1278,200 +1277,6 @@ const userHelper = function () {
     }
   };
 
-  const hasAutoReplyWeeklySummary = (user) =>
-    user?.weeklySummaryOption === 'Not Required' ||
-    user?.weeklySummaryNotReq ||
-    (Array.isArray(user.weeklySummaries) &&
-      user.weeklySummaries.length > 1 &&
-      !!user.weeklySummaries[1].summary);
-
-  const sendAutoReplyWarningEmail = async (
-    user,
-    updatedUser,
-    newWarning,
-    currentWarningDescriptions,
-  ) => {
-    try {
-      const { sendEmail, size } = warningsHelper.filterWarnings(
-        currentWarningDescriptions,
-        updatedUser.warnings,
-        newWarning.iconId,
-        newWarning.color,
-      );
-      if (sendEmail !== null) {
-        const adminEmails = await getUserRoleByEmail(user);
-        await warningsHelper.sendEmailToUser(
-          sendEmail,
-          'Removed Blue Square for Hours Close Enough',
-          { firstName: user.firstName, lastName: user.lastName, email: user.email },
-          {
-            firstName: MONITOR_CONTACT_CONFIG.FIRST_NAME,
-            lastName: MONITOR_CONTACT_CONFIG.LAST_NAME,
-            email: MONITOR_CONTACT_CONFIG.EMAIL,
-          },
-          size,
-          adminEmails,
-        );
-      }
-    } catch (err) {
-      console.error(`[autoReply] warning email failed for ${user.email}:`, err);
-    }
-  };
-
-  const sendAutoReplyInfringementEmail = async (user, updatedUser) => {
-    try {
-      await notifyInfringements(
-        user.infringements || [],
-        updatedUser.infringements,
-        updatedUser.firstName,
-        updatedUser.lastName,
-        updatedUser.email,
-        updatedUser.role,
-        updatedUser.startDate,
-        updatedUser.jobTitle ? updatedUser.jobTitle[0] : 'Member',
-        updatedUser.weeklycommittedHours,
-      );
-    } catch (err) {
-      console.error(`[autoReply] infringement email failed for ${user.email}:`, err);
-    }
-  };
-
-  const claimAutoReplyWarning = async (user, assignmentDate, currentWarningDescriptions) => {
-    const WARNING_DESC = 'Blu Sq Rmvd - Hrs Close Enoug';
-
-    const occurrence =
-      (user.warnings?.filter((w) => w.description === WARNING_DESC).length ?? 0) + 1;
-
-    let color = 'blue';
-    if (occurrence === 3) color = 'yellow';
-    else if (occurrence >= 4) color = 'red';
-    const issueBlueSquare = occurrence >= 4;
-
-    const newWarning = {
-      _id: new mongoose.Types.ObjectId(),
-      iconId: uuidv4(),
-      color,
-      date: assignmentDate,
-      description: WARNING_DESC,
-      warningId: currentWarningDescriptions.find((w) => w.warningTitle === WARNING_DESC)?._id,
-    };
-
-    const replacementSquares = issueBlueSquare
-      ? [
-          {
-            _id: new mongoose.Types.ObjectId(),
-            date: assignmentDate,
-            description: `Issued a blue square for an Admin having to remove past blue squares ${occurrence} times for "completing most of your hours but not all".`,
-            createdDate: moment().tz(COMPANY_TZ).format('YYYY-MM-DD'),
-            manuallyAssigned: false,
-            reason: 'missingHours',
-            reasons: ['time not met'],
-            editedBy: [],
-          },
-        ]
-      : [];
-
-    const updatedUser = await userProfile.findOneAndUpdate(
-      {
-        _id: user._id,
-        // system square for this week must still exist
-        infringements: {
-          $elemMatch: { date: assignmentDate, manuallyAssigned: { $ne: true } },
-        },
-        // and this week's warning must not have been recorded yet
-        warnings: {
-          $not: { $elemMatch: { description: WARNING_DESC, date: assignmentDate } },
-        },
-      },
-      [
-        {
-          $set: {
-            infringements: {
-              $concatArrays: [
-                {
-                  $filter: {
-                    input: { $ifNull: ['$infringements', []] },
-                    cond: {
-                      $not: {
-                        $and: [
-                          { $eq: ['$$this.date', assignmentDate] },
-                          { $ne: ['$$this.manuallyAssigned', true] },
-                        ],
-                      },
-                    },
-                  },
-                },
-                replacementSquares, // empty unless 4th+ offense
-              ],
-            },
-            warnings: { $concatArrays: [{ $ifNull: ['$warnings', []] }, [newWarning]] },
-          },
-        },
-        { $set: { infringementCount: { $size: '$infringements' } } },
-      ],
-      { new: true },
-    );
-
-    // Another run (cron/manual) already claimed this user/week, or nothing to remove
-    if (!updatedUser) return false;
-
-    await sendAutoReplyWarningEmail(user, updatedUser, newWarning, currentWarningDescriptions);
-    if (issueBlueSquare) {
-      await sendAutoReplyInfringementEmail(user, updatedUser);
-      return false;
-    }
-    return true;
-  };
-
-  const sendWeeklyAutoReplyForUser = async (user, emailConfig, context) => {
-    const {
-      pdtStartOfLastWeek,
-      pdtEndOfLastWeek,
-      assignmentDate,
-      resolvedBCCs,
-      currentWarningDescriptions,
-    } = context;
-    const timeSpent = await getUserTimeSpent(user._id, pdtStartOfLastWeek, pdtEndOfLastWeek);
-    const weeklycommittedHours = user.weeklycommittedHours + (user.missedHours ?? 0);
-
-    // Skip users who already received a priority-1 email from
-    // completeHoursAndMissedSummary() — they met hours but missed summary.
-    const metHours = weeklycommittedHours > 0 && timeSpent >= weeklycommittedHours;
-    const hasSummary = hasAutoReplyWeeklySummary(user);
-    if (metHours && !hasSummary) return; // handled by completeHoursAndMissedSummary
-
-    const numMonths = getNumMonthsOnTeam(user);
-    const hasTimeOff = await userHasTimeOff(user._id, pdtStartOfLastWeek, pdtEndOfLastWeek);
-    const hasTodayBlueSquare = user.infringements.some(
-      (inf) => inf.date === assignmentDate && inf.manuallyAssigned === false,
-    );
-
-    const templateKey = resolveAutoReplyTemplate(
-      timeSpent,
-      weeklycommittedHours,
-      numMonths,
-      user.infringements.length,
-      hasTodayBlueSquare,
-      hasTimeOff,
-    );
-
-    if (!templateKey) return;
-
-    console.log(`[autoReply] ${user.email} → ${templateKey}`);
-    if (templateKey === 'MISSED_HOURS_BY_<15%' && hasSummary) {
-      const claimed = await claimAutoReplyWarning(user, assignmentDate, currentWarningDescriptions);
-      if (!claimed) return;
-    }
-
-    await sendBlueSquareEmail(
-      emailConfig,
-      user,
-      pdtStartOfLastWeek,
-      WeeklyReminderEmailBody(templateKey, user.firstName),
-      resolvedBCCs,
-    );
-  };
-
   /**
    * Single unified auto-reply function implementing Jae's priority hierarchy.
    * Replaces inCompleteHoursEmailFunction + weeklyBlueSquareReminderFunction.
@@ -1479,14 +1284,15 @@ const userHelper = function () {
    *
    * Priority order:
    * 1. Met hours, missed summary → handled by completeHoursAndMissedSummary (separate)
-   * 2. 85–99% hours → MISSED_HOURS_BY_<15%
-   * 3. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
-   * 4. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
-   * 5. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
-   * 6. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
-   * 7. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
-   * 8. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
-   * 9. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
+   * 2. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
+   * 3. Scheduled Time Off → SCHEDULED_TIME_OFF
+   * 4. 85–99% hours → MISSED_HOURS_BY_<15%
+   * 5. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
+   * 6. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
+   * 7. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
+   * 8. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
+   * 9. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
+   * 10. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
    */
   const weeklyAutoReplyEmailFunction = async (emailConfig = {}) => {
     try {
@@ -1507,15 +1313,176 @@ const userHelper = function () {
       const assignmentDate = moment().tz(COMPANY_TZ).startOf('week').format('YYYY-MM-DD');
       const resolvedBCCs = await resolveBCCs(emailConfig);
 
-      const context = {
-        pdtStartOfLastWeek,
-        pdtEndOfLastWeek,
-        assignmentDate,
-        resolvedBCCs,
-        currentWarningDescriptions,
-      };
       for (const user of users) {
-        await sendWeeklyAutoReplyForUser(user, emailConfig, context);
+        const timeSpent = await getUserTimeSpent(user._id, pdtStartOfLastWeek, pdtEndOfLastWeek);
+        const weeklycommittedHours = user.weeklycommittedHours + (user.missedHours ?? 0);
+
+        // Skip users who already received a priority-1 email from
+        // completeHoursAndMissedSummary() — they met hours but missed summary.
+        const metHours = weeklycommittedHours > 0 && timeSpent >= weeklycommittedHours;
+        const hasSummary =
+          user?.weeklySummaryOption === 'Not Required' ||
+          user?.weeklySummaryNotReq ||
+          (Array.isArray(user.weeklySummaries) &&
+            user.weeklySummaries.length > 1 &&
+            !!user.weeklySummaries[1].summary);
+        if (metHours && !hasSummary) continue; // handled by completeHoursAndMissedSummary
+
+        const numMonths = getNumMonthsOnTeam(user);
+        const hasTimeOff = await userHasTimeOff(user._id, pdtStartOfLastWeek, pdtEndOfLastWeek);
+        const hasTodayBlueSquare = user.infringements.some(
+          (inf) => inf.date === assignmentDate && inf.manuallyAssigned === false,
+        );
+
+        const templateKey = resolveAutoReplyTemplate(
+          timeSpent,
+          weeklycommittedHours,
+          numMonths,
+          user.infringements.length,
+          hasTodayBlueSquare,
+          hasTimeOff,
+        );
+
+        if (!templateKey) continue;
+
+        console.log(`[autoReply] ${user.email} → ${templateKey}`);
+
+        // Remove the blue square from the database if hours were close enough
+        if (templateKey === 'MISSED_HOURS_BY_<15%' && hasSummary) {
+          const WARNING_DESC = 'Blu Sq Rmvd - Hrs Close Enoug';
+
+          const occurrence =
+            (user.warnings?.filter((w) => w.description === WARNING_DESC).length ?? 0) + 1;
+
+          let color = 'blue';
+          if (occurrence === 3) color = 'yellow';
+          else if (occurrence >= 4) color = 'red';
+          const issueBlueSquare = occurrence >= 4;
+
+          const newWarning = {
+            _id: new mongoose.Types.ObjectId(),
+            iconId: uuidv4(),
+            color,
+            date: assignmentDate,
+            description: WARNING_DESC,
+            warningId: currentWarningDescriptions.find((w) => w.warningTitle === WARNING_DESC)?._id,
+          };
+
+          const replacementSquares = issueBlueSquare
+            ? [
+                {
+                  _id: new mongoose.Types.ObjectId(),
+                  date: assignmentDate,
+                  description: `Issued a blue square for an Admin having to remove past blue squares ${occurrence} times for "completing most of your hours but not all".`,
+                  createdDate: moment().tz(COMPANY_TZ).format('YYYY-MM-DD'),
+                  manuallyAssigned: false,
+                  reason: 'missingHours',
+                  reasons: ['time not met'],
+                  editedBy: [],
+                },
+              ]
+            : [];
+
+          const updatedUser = await userProfile.findOneAndUpdate(
+            {
+              _id: user._id,
+              // system square for this week must still exist
+              infringements: {
+                $elemMatch: { date: assignmentDate, manuallyAssigned: { $ne: true } },
+              },
+              // and this week's warning must not have been recorded yet
+              warnings: {
+                $not: { $elemMatch: { description: WARNING_DESC, date: assignmentDate } },
+              },
+            },
+            [
+              {
+                $set: {
+                  infringements: {
+                    $concatArrays: [
+                      {
+                        $filter: {
+                          input: { $ifNull: ['$infringements', []] },
+                          cond: {
+                            $not: {
+                              $and: [
+                                { $eq: ['$$this.date', assignmentDate] },
+                                { $ne: ['$$this.manuallyAssigned', true] },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                      replacementSquares, // empty unless 4th+ offense
+                    ],
+                  },
+                  warnings: { $concatArrays: [{ $ifNull: ['$warnings', []] }, [newWarning]] },
+                },
+              },
+              { $set: { infringementCount: { $size: '$infringements' } } },
+            ],
+            { new: true },
+          );
+
+          // Another run (cron/manual) already claimed this user/week, or nothing to remove
+          if (!updatedUser) continue;
+
+          // ---- State is fully committed. Emails below can fail without corrupting data ----
+          try {
+            const { sendEmail, size } = warningsHelper.filterWarnings(
+              currentWarningDescriptions,
+              updatedUser.warnings,
+              newWarning.iconId,
+              color,
+            );
+            if (sendEmail !== null) {
+              const adminEmails = await getUserRoleByEmail(user);
+              await warningsHelper.sendEmailToUser(
+                sendEmail,
+                'Removed Blue Square for Hours Close Enough',
+                { firstName: user.firstName, lastName: user.lastName, email: user.email },
+                {
+                  firstName: MONITOR_CONTACT_CONFIG.FIRST_NAME,
+                  lastName: MONITOR_CONTACT_CONFIG.LAST_NAME,
+                  email: MONITOR_CONTACT_CONFIG.EMAIL,
+                },
+                size,
+                adminEmails,
+              );
+            }
+          } catch (err) {
+            console.error(`[autoReply] warning email failed for ${user.email}:`, err);
+          }
+
+          if (issueBlueSquare) {
+            try {
+              await notifyInfringements(
+                user.infringements || [],
+                updatedUser.infringements,
+                updatedUser.firstName,
+                updatedUser.lastName,
+                updatedUser.email,
+                updatedUser.role,
+                updatedUser.startDate,
+                updatedUser.jobTitle ? updatedUser.jobTitle[0] : 'Member',
+                updatedUser.weeklycommittedHours,
+                undefined, // cc list
+                updatedUser.endDate,
+              );
+            } catch (err) {
+              console.error(`[autoReply] infringement email failed for ${user.email}:`, err);
+            }
+            continue; // skip the "close enough" template on a 4th+ offense
+          }
+        }
+
+        await sendBlueSquareEmail(
+          emailConfig,
+          user,
+          pdtStartOfLastWeek,
+          WeeklyReminderEmailBody(templateKey, user.firstName),
+          resolvedBCCs,
+        );
       }
     } catch (error) {
       console.error('Error in weeklyAutoReplyEmailFunction:', error);
@@ -1544,17 +1511,22 @@ const userHelper = function () {
     // double-emailing. They will have metHours=true and no blue square today.
     if (metHours) return null;
 
-    // Priority 2: 85–99% hours, got a blue square today, fewer than 4 total
-    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
-      return 'MISSED_HOURS_BY_<15%';
-    }
-
-    // Priority 3: 4th blue square (beats all lower priorities regardless of hours bucket)
+    // Priority 2: 4th blue square (beats all lower priorities regardless of hours bucket)
     if (infringementCount === 4 && hasTodayBlueSquare) {
       return hasTimeOff ? 'SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE' : '4TH_BLUE_SQUARE';
     }
 
-    // Priorities 4–7: early-team-member patterns.
+    // Priority 3: Scheduled Time Off
+    if (hasTimeOff && hasTodayBlueSquare) {
+      return 'SCHEDULED_TIME_OFF';
+    }
+
+    // Priority 4: 85–99% hours, got a blue square today, fewer than 4 total
+    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
+      return 'MISSED_HOURS_BY_<15%';
+    }
+
+    // Priorities 5–8: early-team-member patterns.
     // Only applies when a blue square was received today, no time off,
     // and not a near/medium miss (those have their own emails below).
     if (hasTodayBlueSquare && !hasTimeOff && !nearMiss && !mediumMiss) {
@@ -1855,61 +1827,97 @@ const userHelper = function () {
     return null;
   };
 
-  const reActivateUser = async () => {
-    const currentFormattedDate = moment().tz(COMPANY_TZ).format();
-
+  /**
+   * Daily job: bring paused users back on the date they were paused until.
+   *
+   * The manual Resume button and this job have to agree about what "active"
+   * means, so the fields written here mirror the ACTIVATE branch of
+   * userProfileController exactly. Leaving any of them behind has real
+   * consequences: a stale `reactivationDate` permanently excludes the user
+   * from finalizeUserEndDates, which deliberately skips anyone who still looks
+   * paused, so they could never be separated afterwards.
+   */
+  const reactivateUser = async () => {
     logger.logInfo(
-      `Job for activating users based on scheduled re-activation date starting at ${currentFormattedDate}`,
+      `Job for activating users based on scheduled re-activation date starting at ${moment()
+        .tz(COMPANY_TZ)
+        .format()}`,
     );
 
+    let users;
     try {
-      const users = await userProfile.find(
-        { isActive: false, reactivationDate: { $exists: true } },
-        '_id isActive reactivationDate',
+      users = await userProfile.find(
+        { isActive: false, reactivationDate: { $ne: null } },
+        '_id firstName lastName email deactivatedAt reactivationDate',
       );
-      for (let i = 0; i < users.length; i += 1) {
-        const user = users[i];
-        const canActivate = moment().isSameOrAfter(moment(user.reactivationDate));
-        if (canActivate) {
-          // Use '!' to invert the boolean value for testing
-          await userProfile.findByIdAndUpdate(
-            user._id,
-            {
-              $set: {
-                isActive: true,
-              },
-              $unset: {
-                endDate: user.endDate,
-              },
-            },
-            { new: true },
-          );
-          logger.logInfo(
-            `User with id: ${user._id} was re-acticated at ${moment().tz(COMPANY_TZ).format()}.`,
-          );
-          const id = user._id;
-          const person = await userProfile.findById(id);
-
-          const endDate = moment(person.endDate).format('YYYY-MM-DD');
-          logger.logInfo(`User with id: ${user._id} was re-acticated at ${moment().format()}.`);
-
-          const subject = `IMPORTANT:${person.firstName} ${person.lastName} has been RE-activated in the Highest Good Network`;
-
-          const emailBody = `<p> Hi Admin! </p>
-
-          <p>This email is to let you know that ${person.firstName} ${person.lastName} has been made active again in the Highest Good Network application after being paused on ${endDate}.</p>
-
-          <p>If you need to communicate anything with them, this is their email from the system: ${person.email}.</p>
-
-          <p> Thanks! </p>
-
-          <p>The HGN A.I. (and One Community)</p>`;
-
-          emailSender('onecommunityglobal@gmail.com', subject, emailBody, null, null, person.email);
-        }
-      }
     } catch (err) {
-      logger.logException(err);
+      logger.logException(err, 'reactivateUser: could not load paused users');
+      return;
+    }
+
+    const now = moment().tz(COMPANY_TZ);
+
+    for (let i = 0; i < users.length; i += 1) {
+      const user = users[i];
+
+      // Per user, so one unreadable record cannot stop everybody else from
+      // being reactivated.
+      try {
+        const reactivateOn = moment(user.reactivationDate).tz(COMPANY_TZ);
+        if (!reactivateOn.isValid()) {
+          logger.logInfo(`reactivateUser: skipping user ${user._id}, unreadable reactivationDate.`);
+          continue;
+        }
+
+        // The date is stored as the start of the day in company time and this
+        // job runs just after midnight, so "on that day" is an inclusive
+        // comparison rather than a strict one.
+        if (now.isBefore(reactivateOn)) continue;
+
+        // Read before the update, because the email reports the date they were
+        // paused on and the update clears it.
+        const pausedOn = user.deactivatedAt;
+        const recipients = await getEmailRecipientsForStatusChange(user._id);
+
+        // The same fields the Resume button and the lifecycle Activate action
+        // write, as an update document: everything except inactiveReason, which
+        // is removed rather than set.
+        const { inactiveReason, ...activate } = activeFields();
+
+        // Only if the user is still in the state this job read. The list was
+        // loaded before the awaits above, and an admin may have resumed,
+        // re-paused or separated the user in between; matching on `_id` alone
+        // would overwrite that newer change with this stale one.
+        const reactivated = await userProfile.findOneAndUpdate(
+          { _id: user._id, isActive: false, reactivationDate: user.reactivationDate },
+          {
+            $set: activate,
+            $unset: { inactiveReason: '' },
+          },
+          { new: true },
+        );
+
+        if (!reactivated) {
+          logger.logInfo(
+            `reactivateUser: skipping user ${user._id}, status changed since the job started.`,
+          );
+          continue;
+        }
+
+        logger.logInfo(
+          `User with id: ${user._id} was reactivated at ${moment().tz(COMPANY_TZ).format()}.`,
+        );
+
+        sendUserResumedEmail({
+          firstName: user.firstName,
+          lastName: user.lastName,
+          email: user.email,
+          recipients,
+          pausedOn,
+        });
+      } catch (err) {
+        logger.logException(err, `reactivateUser: failed for user ${user._id}`);
+      }
     }
   };
 
@@ -1924,6 +1932,7 @@ const userHelper = function () {
     jobTitle,
     weeklycommittedHours,
     infringementCCList,
+    endDate,
   ) => {
     if (!current) return;
     const newOriginal = original.toObject();
@@ -1999,6 +2008,7 @@ const userHelper = function () {
       role,
       userTitle: jobTitle,
       historyInfringements,
+      isClosingOut: isClosingOut({ endDate }),
     };
     newInfringements = _.differenceWith(newCurrent, newOriginal, (arrVal, othVal) =>
       arrVal._id.equals(othVal._id),
@@ -2800,7 +2810,13 @@ const userHelper = function () {
 
   const checkLeadTeamOfXplus = async function (personId, user, badgeCollection) {
     const leaderRoles = new Set(['Mentor', 'Manager', 'Administrator', 'Owner', 'Core Team']);
-    const approvedRoles = ['Mentor', 'Manager'];
+    // The Badges Detail doc specifies this badge for "a Manager, Core Team, or
+    // Admin class", and Jae's comment there puts it as "the Users Class being
+    // one of the Management classes". Core Team and Administrator were missing,
+    // so no Administrator could ever earn it. Mentor is not named in the doc but
+    // has always been allowed and is kept on purpose, confirmed with Sita Ram.
+    // Owner is not named either and stays out, matching the previous behaviour.
+    const approvedRoles = ['Mentor', 'Manager', 'Core Team', 'Administrator'];
     if (!approvedRoles.includes(user.role)) return;
     const teams = await getAllTeamMembers(personId);
     // Calculate total unique non-leader members across all teams
@@ -2835,7 +2851,14 @@ const userHelper = function () {
     await badge
       .find({
         type: 'Lead a team of X+',
-        people: { $lte: totalNonLeaderMembers }, // Only get badges where requirement is <= team size
+        // At or below the team size, and never a zero-threshold record. Dev
+        // holds a badge called "0 Hours for 7 Week Streak" saved with this
+        // type and people: 0. Because this query takes the highest qualifying
+        // badge, that record would be handed to anyone leading 1 to 4 people,
+        // which is the wrong badge entirely. Guarded here rather than by
+        // correcting the record, because one mistyped row should not be able
+        // to award something unrelated.
+        people: { $lte: totalNonLeaderMembers, $gt: 0 },
       })
       .sort({ people: -1 }) // Sort descending
       .limit(1) // Get only the highest qualifying badge
@@ -3326,6 +3349,7 @@ const userHelper = function () {
           role: user.role,
           userTitle: user.jobTitle?.[0] || 'Volunteer',
           historyInfringements: 'Previously assigned blue square – resend only.',
+          isClosingOut: isClosingOut(user),
         };
 
         const emailBody =
@@ -3369,10 +3393,10 @@ const userHelper = function () {
   };
 
   const sendUserPausedEmail = ({ firstName, lastName, email, reactivationDate, recipients }) => {
-    const returnDate = moment(reactivationDate)
-      .tz(COMPANY_TZ)
-      .add(1, 'day') // adding a day to make it clear they return on the day of reactivation
-      .format('M-D-YYYY');
+    // The reactivation date is the day they are back, so it is the date to
+    // name here. It used to carry a day added on top, which compensated for the
+    // date being stored a day early.
+    const returnDate = moment(reactivationDate).tz(COMPANY_TZ).format('M-D-YYYY');
     const subject = `IMPORTANT: ${firstName} ${lastName} has been PAUSED in the Highest Good Network`;
 
     const emailBody = `
@@ -3686,7 +3710,7 @@ const userHelper = function () {
     // inCompleteHoursEmailFunction,
     // weeklyBlueSquareReminderFunction,
     weeklyAutoReplyEmailFunction,
-    reActivateUser,
+    reactivateUser,
     sendDeactivateEmailBody,
     deActivateUser,
     notifyInfringements,
@@ -3722,6 +3746,7 @@ const userHelper = function () {
     getUserRoleByEmail,
     getTeamManagementEmail,
     resendBlueSquareEmailsOnlyForLastWeek,
+    resolveAutoReplyTemplate,
   };
 };
 

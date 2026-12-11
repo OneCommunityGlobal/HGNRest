@@ -1,17 +1,19 @@
 const express = require('express');
+const toolAvailabilityController = require('../../controllers/bmdashboard/toolAvailabilityController');
 
-const routes = function () {
+const routes = function (BuildingTool) {
   const toolAvailabilityRouter = express.Router();
+  const controller = toolAvailabilityController(BuildingTool);
 
   // GET /api/bm/projects/:id/tools-availability
   toolAvailabilityRouter
     .route('/bm/projects/:id/tools-availability')
-    .get((req, res) => res.json({ message: 'Get tools availability' }));
+    .get(controller.getToolsAvailability);
 
   // GET /api/bm/tools-availability/projects
   toolAvailabilityRouter
     .route('/bm/tools-availability/projects')
-    .get((req, res) => res.json({ message: 'Get unique project IDs' }));
+    .get(controller.getUniqueProjectIds);
 
   return toolAvailabilityRouter;
 };
