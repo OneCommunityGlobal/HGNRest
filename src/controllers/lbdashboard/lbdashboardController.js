@@ -69,3 +69,16 @@ exports.registerUser = async (req, res) => {
 };
 
 exports.validateInput = validateInput;
+
+exports.getRegisteredUsers = async (req, res) => {
+  try {
+    const users = await LBUser.find()
+      .select('firstName lastName email phone createdAt')
+      .sort({ createdAt: -1 });
+
+    return res.status(200).json({ data: users });
+  } catch (err) {
+    console.error('Error fetching registered users:', err);
+    return res.status(500).json({ error: 'Failed to fetch registered users' });
+  }
+};

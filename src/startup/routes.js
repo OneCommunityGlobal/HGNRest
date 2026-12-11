@@ -285,6 +285,9 @@ const knowledgeEvolutionRouter = require('../routes/bmdashboard/knowledgeEvoluti
 // lb dashboard
 const lbRegisterRouter = require('../routes/lbdashboard/lbdashboardRoutes')();
 const lbListingsRouter = require('../routes/lbdashboard/listingsRouter')(listings);
+const lbAnalyticsRouter = require('../routes/lbdashboard/analyticsRouter');
+const lbListingViewsRouter = require('../routes/lbdashboard/listingViewsRouter');
+const lbMarketplaceVisitsRouter = require('../routes/lbdashboard/marketplaceVisitsRouter');
 
 const lbWishlistsRouter = require('../routes/lbdashboard/wishlistsRouter')(wishlists);
 const biddingRouter = require('../routes/lbdashboard/biddingRouter')(biddingHome);
@@ -670,8 +673,11 @@ module.exports = function (app) {
   app.use('/api', eventRouter);
 
   // lb dashboard
+  app.use('/api/lb', lbListingViewsRouter);
+  app.use('/api/lb', lbMarketplaceVisitsRouter);
   app.use('/api/lbdashboard', lbRegisterRouter);
   app.use('/api/lb', lbListingsRouter);
+  app.use('/api/lb/analytics', lbAnalyticsRouter);
 
   app.use('/api/villages', require('../routes/lbdashboard/villages'));
   app.use('/api/lb', lbMessageRouter);

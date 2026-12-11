@@ -22,7 +22,7 @@ const listings = new Schema({
     required: true,
   },
   status: { type: String, required: true, enum: ['draft', 'complete'], default: 'draft' },
-  village: { type: mongoose.SchemaTypes.ObjectId, ref: 'villages', required: true },
+  village: { type: mongoose.SchemaTypes.ObjectId, ref: 'Village', required: true },
   coordinates: {
     type: [Number], // Format: [longitude, latitude]
     index: '2dsphere',

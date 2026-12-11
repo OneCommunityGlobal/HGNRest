@@ -22,7 +22,15 @@ const {
 } = paymentControllerInstance;
 
 const parseDate = (dateStr) => {
-  const [month, day, year] = dateStr.split('/'); // Extract parts
+  if (typeof dateStr !== 'string' || !dateStr.trim()) {
+    return new Date(Number.NaN);
+  }
+
+  if (!dateStr.includes('/')) {
+    return new Date(dateStr);
+  }
+
+  const [month, day, year] = dateStr.split('/');
   return new Date(`${month}-${day}-${year}`); // Convert to YYYY-MM-DD format
 };
 
@@ -79,13 +87,20 @@ const bidsController = function (Bids) {
       }
 
       const paypalCheckoutNowLink = ordDetails?.links.find((u) => u.href.includes('checkoutnow'));
+      const now = new Date();
       const newBidsData = {
         listingId: req.body.listingId,
         termsAgreed: req.body.termsAgreed,
         email: req.body.email,
         startDate: req.body.startDate,
         endDate: req.body.endDate,
-        biddingHistory: req.body.biddingHistory,
+        biddingHistory: [
+          {
+            ...req.body.biddingHistory,
+            createdDatetime: now,
+          },
+        ],
+        createdDatetime: now,
         phone: req.body.phone,
         userId: userExists._id,
         paypalOrderId: ordDetails?.id,
@@ -117,11 +132,20 @@ const bidsController = function (Bids) {
   const postBids = async (req, res) => {
     try {
       const savedBids = await postBidsloc(req);
-      if (savedBids !== 200)
-        return res.status(500).json({ success: false, error: savedBids.error });
-      res.status(200).json({ success: true, data: savedBids.data });
+
+      if (savedBids?.status !== 200) {
+        return res.status(savedBids?.status || 500).json({
+          success: false,
+          error: savedBids.error,
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: savedBids.data,
+      });
     } catch (error) {
-      res.status(500).json({
+      return res.status(500).json({
         success: false,
         error: error.response?.data?.error || error.message || 'Unknown error',
       });
@@ -382,11 +406,11 @@ const bidsController = function (Bids) {
     if (!userExists._id) {
       return { status: 400, error: 'userId cannot be empty' };
     }
-    if (!inStartDate) {
-      return { status: 400, error: 'startDate cannot be empty' };
+    if (Number.isNaN(inStartDate.getTime())) {
+      return { status: 400, error: 'Invalid startDate' };
     }
-    if (!inEndDate) {
-      return { status: 400, error: 'endDate cannot be empty' };
+    if (Number.isNaN(inEndDate.getTime())) {
+      return { status: 400, error: 'Invalid endDate' };
     }
     if (inEndDate <= inStartDate) {
       return { status: 400, error: 'endDate should be greater than the startDate' };
