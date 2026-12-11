@@ -289,7 +289,7 @@ describe('getTeamsCommittedHours', () => {
         teamName: 'Team Alpha',
         members: [
           { userId: objectId },
-          { userId: memberId1 },
+          { userId: memberId1.toUpperCase() },
           { userId: 'invalid-member-id' },
           null,
           {},
@@ -318,12 +318,12 @@ describe('getTeamsCommittedHours', () => {
     ]);
   });
 
-  test('returns zero logged hours when a team has no members', async () => {
+  test.each([undefined, null, {}, []])('returns zero hours for members %j', async (members) => {
     setTeams([
       {
         _id: 'team-1',
         teamName: 'Empty Team',
-        members: [],
+        members,
       },
     ]);
 

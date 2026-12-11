@@ -133,7 +133,8 @@ const teamcontroller = function (Team) {
       if (!(await hasPermission(req.body.requestor, 'getReports'))) {
         return res.status(403).json('You are not authorized to view volunteer hours reports.');
       }
-      const { fromDate, toDate } = ['GET', 'HEAD'].includes(req.method) ? req.query : req.body;
+      const dates = ['GET', 'HEAD'].includes(req.method) ? req.query : req.body;
+      const { fromDate, toDate } = dates || {};
       const timezone = 'America/Los_Angeles';
 
       const start = moment.tz(fromDate, 'YYYY-MM-DD', true, timezone);
@@ -162,9 +163,9 @@ const teamcontroller = function (Team) {
         teamName,
         memberIds: [
           ...new Set(
-            (members || [])
+            (Array.isArray(members) ? members : [])
               .map((member) => member?.userId)
-              .filter(Boolean)
+              .filter((id) => typeof id === 'string' || id instanceof mongoose.Types.ObjectId)
               .map((id) => String(id).toLowerCase())
               .filter((id) => /^[0-9a-f]{24}$/.test(id)),
           ),
@@ -205,15 +206,12 @@ const teamcontroller = function (Team) {
 
       const result = teamsWithMemberIds.map(({ teamId, teamName, memberIds: teamMemberIds }) => {
         const membersHours = teamMemberIds
-          .map((userId) => {
-            const totalHours = hoursByUser.get(userId) || 0;
-
-            return {
-              userId,
-              totalHours:
-                Math.round(totalHours * HOURS_DECIMAL_PRECISION) / HOURS_DECIMAL_PRECISION,
-            };
-          })
+          .map((userId) => ({
+            userId,
+            totalHours:
+              Math.round((hoursByUser.get(userId) || 0) * HOURS_DECIMAL_PRECISION) /
+              HOURS_DECIMAL_PRECISION,
+          }))
           .filter((member) => member.totalHours > 0);
 
         const totalHours = teamMemberIds.reduce(
