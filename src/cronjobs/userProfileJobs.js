@@ -89,8 +89,20 @@ const userProfileJobs = () => {
     // '* * * * *', // Comment out for testing. Run Every minute.
     '1 0 * * *', // Every day, 1 minute past midnight
     async () => {
-      await userhelper.reactivateUser();
-      await userhelper.finalizeUserEndDates();
+      // Calling the helper by the wrong name threw every night, so nobody was reactivated
+      // and finalizeUserEndDates never ran. Each step is isolated so one failure cannot stop
+      // the other.
+      try {
+        await userhelper.reactivateUser();
+      } catch (error) {
+        logger.logException(error, 'Daily cron: reactivateUser');
+      }
+
+      try {
+        await userhelper.finalizeUserEndDates();
+      } catch (error) {
+        logger.logException(error, 'Daily cron: finalizeUserEndDates');
+      }
     },
     null,
     false,
