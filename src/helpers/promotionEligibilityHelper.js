@@ -191,6 +191,141 @@ function summariseWeeks({ weeklyCounts, prsNeeded, currentWeek }) {
   };
 }
 
+/**
+ * True when `entry` lies in a week strictly after `referenceWeek`.
+ *
+ * @param {{year: number, week: number}} entry
+ * @param {{year: number, week: number}|null|undefined} referenceWeek
+ * @returns {boolean}
+ */
+function isAfterWeek(entry, referenceWeek) {
+  if (!referenceWeek) return false;
+  return (
+    entry.year > referenceWeek.year ||
+    (entry.year === referenceWeek.year && entry.week > referenceWeek.week)
+  );
+}
+
+/**
+ * Number of qualifying PR reviews completed in `currentWeek`.
+ *
+ * Exposed separately from `summariseWeeks` so `dataEntry` can surface this
+ * week's progress (`currentWeekReviews` / `reviewsThisWeek`) without changing
+ * `summariseWeeks`'s existing return shape.
+ *
+ * @param {Array<{year: number, week: number, reviewCount: number}>} weeklyCounts
+ * @param {{year: number, week: number}} currentWeek
+ * @returns {number}
+ */
+function getCurrentWeekReviews(weeklyCounts, currentWeek) {
+  if (!Array.isArray(weeklyCounts) || !currentWeek) return 0;
+
+  const currentEntry = weeklyCounts.find(
+    (entry) => entry.year === currentWeek.year && entry.week === currentWeek.week,
+  );
+  const reviewed = currentEntry ? Number(currentEntry.reviewCount) : 0;
+  return Number.isFinite(reviewed) && reviewed > 0 ? reviewed : 0;
+}
+
+/**
+ * Reconcile task-based weekly review counts (`TimeEntry` + `Task`) with rated
+ * weekly PR entries (`PromotionPrEntry`) up through `currentWeek`.
+ *
+ * - Weeks that have at least one rated `PromotionPrEntry` record use the
+ *   graded qualifying count as authoritative (even when 0, e.g. all entries
+ *   rated "Did not review" or "No Image"), preventing generic "PR Review"
+ *   task time entries from double-counting or overriding human grades.
+ * - Weeks without rated `PromotionPrEntry` records (including historical weeks
+ *   or weeks with only unrated summary imports) preserve their task-based
+ *   review counts.
+ *
+ * @param {object} params
+ * @param {Array<{year: number, week: number, reviewCount: number}>} [params.taskWeeklyCounts]
+ * @param {Array<{year: number, week: number, reviewCount: number}>} [params.gradedWeeklyCounts]
+ * @param {{year: number, week: number}} [params.currentWeek]
+ * @returns {{
+ *   weeklyCounts: Array<{year: number, week: number, reviewCount: number}>,
+ *   gradedTotalReviews: number,
+ *   ungradedTaskReviews: number,
+ * }}
+ */
+function reconcileWeeklyReviewCounts({
+  taskWeeklyCounts = [],
+  gradedWeeklyCounts = [],
+  currentWeek,
+} = {}) {
+  const weeksByKey = new Map();
+  let gradedTotalReviews = 0;
+  let ungradedTaskReviews = 0;
+
+  (Array.isArray(gradedWeeklyCounts) ? gradedWeeklyCounts : []).forEach((entry) => {
+    if (!entry || isAfterWeek(entry, currentWeek)) return;
+    const key = `${entry.year}:${entry.week}`;
+    const count = Number.isFinite(Number(entry.reviewCount)) ? Number(entry.reviewCount) : 0;
+    const prev = weeksByKey.get(key);
+    const mergedCount = (prev ? prev.reviewCount : 0) + count;
+    weeksByKey.set(key, {
+      year: entry.year,
+      week: entry.week,
+      reviewCount: mergedCount,
+      graded: true,
+    });
+  });
+
+  weeksByKey.forEach((week) => {
+    gradedTotalReviews += week.reviewCount;
+  });
+
+  (Array.isArray(taskWeeklyCounts) ? taskWeeklyCounts : []).forEach((entry) => {
+    if (!entry || isAfterWeek(entry, currentWeek)) return;
+    const key = `${entry.year}:${entry.week}`;
+    const existing = weeksByKey.get(key);
+    if (existing && existing.graded) return;
+
+    const count = Number.isFinite(Number(entry.reviewCount)) ? Number(entry.reviewCount) : 0;
+    const mergedCount = (existing ? existing.reviewCount : 0) + count;
+    weeksByKey.set(key, {
+      year: entry.year,
+      week: entry.week,
+      reviewCount: mergedCount,
+      graded: false,
+    });
+    ungradedTaskReviews += count;
+  });
+
+  const weeklyCounts = [...weeksByKey.values()]
+    .map(({ year, week, reviewCount }) => ({ year, week, reviewCount }))
+    .sort((a, b) => b.year - a.year || b.week - a.week);
+
+  return {
+    weeklyCounts,
+    gradedTotalReviews,
+    ungradedTaskReviews,
+  };
+}
+
+/**
+ * Compute lifetime `totalReviews` without double-counting generic "PR Review"
+ * tasks against graded `PromotionPrEntry` reviews or losing historical task
+ * completions.
+ *
+ * @param {object} params
+ * @param {number} [params.taskTotalReviews]
+ * @param {number} [params.gradedTotalReviews]
+ * @param {number} [params.ungradedTaskReviews]
+ * @returns {number}
+ */
+function resolveTotalReviews({
+  taskTotalReviews = 0,
+  gradedTotalReviews = 0,
+  ungradedTaskReviews = 0,
+} = {}) {
+  const completedTasks = Number.isFinite(Number(taskTotalReviews)) ? Number(taskTotalReviews) : 0;
+  const graded = Number.isFinite(Number(gradedTotalReviews)) ? Number(gradedTotalReviews) : 0;
+  const ungraded = Number.isFinite(Number(ungradedTaskReviews)) ? Number(ungradedTaskReviews) : 0;
+  return Math.max(completedTasks, ungraded + graded);
+}
+
 module.exports = {
   PRS_NEEDED_BANDS,
   SUCCESSFUL_WEEKS_REQUIRED,
@@ -199,4 +334,7 @@ module.exports = {
   mongoWeekOf,
   weekMeetsRequirement,
   summariseWeeks,
+  getCurrentWeekReviews,
+  reconcileWeeklyReviewCounts,
+  resolveTotalReviews,
 };
