@@ -281,13 +281,20 @@ describe('getTeamsCommittedHours', () => {
     expect(res.json).toHaveBeenCalledWith([]);
   });
 
-  test('counts duplicate membership records for the same team only once', async () => {
+  test('ignores invalid member IDs and counts duplicate memberships once', async () => {
     const objectId = new mongoose.Types.ObjectId(memberId1);
     setTeams([
       {
         _id: 'team-1',
         teamName: 'Team Alpha',
-        members: [{ userId: objectId }, { userId: memberId1 }, null, {}, { userId: memberId2 }],
+        members: [
+          { userId: objectId },
+          { userId: memberId1 },
+          { userId: 'invalid-member-id' },
+          null,
+          {},
+          { userId: memberId2 },
+        ],
       },
     ]);
     TimeEntry.aggregate.mockResolvedValue([

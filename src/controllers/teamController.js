@@ -165,7 +165,8 @@ const teamcontroller = function (Team) {
             (members || [])
               .map((member) => member?.userId)
               .filter(Boolean)
-              .map(String),
+              .map((id) => String(id).toLowerCase())
+              .filter((id) => /^[0-9a-f]{24}$/.test(id)),
           ),
         ],
       }));
