@@ -1,3 +1,10 @@
+jest.mock('../../models/userProfile', () => ({ findById: jest.fn() }));
+jest.mock('../../services/bmdashboard/materialCatalogReferences', () => ({
+  lockCatalogMaterial: jest.fn().mockResolvedValue(undefined),
+  withMaterialTransaction: (operation) => operation('session'),
+}));
+
+const User = require('../../models/userProfile');
 const bmMaterialsController = require('./bmMaterialsController');
 
 jest.mock('mongoose', () => {
@@ -32,7 +39,13 @@ describe('bmMaterialsController', () => {
 
     controller = bmMaterialsController(BuildingMaterialMock);
 
+    User.findById.mockReturnValue({
+      select: jest
+        .fn()
+        .mockReturnValue({ lean: jest.fn().mockResolvedValue({ role: 'Owner', isActive: true }) }),
+    });
     req = {
+      user: { requestorId: '507f1f77bcf86cd799439013' },
       body: {},
       params: {},
     };
@@ -132,12 +145,7 @@ describe('bmMaterialsController', () => {
 
       req.body = purchaseData;
       BuildingMaterialMock.findOne.mockResolvedValue(null);
-      BuildingMaterialMock.create.mockReturnValue({
-        then: (callback) => {
-          callback();
-          return { catch: jest.fn() };
-        },
-      });
+      BuildingMaterialMock.create.mockResolvedValue({});
 
       await controller.bmPurchaseMaterials(req, res);
 
@@ -148,17 +156,20 @@ describe('bmMaterialsController', () => {
         }),
       );
       expect(BuildingMaterialMock.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          purchaseRecord: [
-            {
-              quantity: 100,
-              priority: 'High',
-              brandPref: 'Premium Brand',
-              requestedBy: validRequestorId,
-            },
-          ],
-          stockBought: 100,
-        }),
+        [
+          expect.objectContaining({
+            purchaseRecord: [
+              {
+                quantity: 100,
+                priority: 'High',
+                brandPref: 'Premium Brand',
+                requestedBy: validRequestorId,
+              },
+            ],
+            stockBought: 0,
+          }),
+        ],
+        { session: 'session' },
       );
       expect(res.status).toHaveBeenCalledWith(201);
       expect(res.send).toHaveBeenCalled();

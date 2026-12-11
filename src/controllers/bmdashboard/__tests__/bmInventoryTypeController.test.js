@@ -1,3 +1,12 @@
+jest.mock('../../../services/bmdashboard/materialCatalogReferences', () => ({
+  MATERIAL_IN_USE: 'MATERIAL_IN_USE',
+  isTransactionUnsupported: (error) => error.code === 20,
+  deleteUnreferencedMaterial: jest.fn(),
+}));
+
+const {
+  deleteUnreferencedMaterial,
+} = require('../../../services/bmdashboard/materialCatalogReferences');
 const controllerFactory = require('../bmInventoryTypeController');
 
 const ID = '507f1f77bcf86cd799439011';
@@ -12,6 +21,7 @@ const model = () => ({
   find: jest.fn(),
   findById: jest.fn(),
   findByIdAndDelete: jest.fn(),
+  findOneAndDelete: jest.fn(),
   findByIdAndUpdate: jest.fn(),
   findOne: jest.fn(),
   insertMany: jest.fn(),
@@ -46,6 +56,7 @@ describe('bmInventoryTypeController', () => {
   let InvUnit;
 
   beforeEach(() => {
+    deleteUnreferencedMaterial.mockReset().mockResolvedValue(null);
     InvType = model();
     MatType = model();
     ConsType = model();
@@ -141,16 +152,16 @@ describe('bmInventoryTypeController', () => {
   describe('generic handlers', () => {
     it('deletes successfully, not found, and error', async () => {
       req.params.id = ID;
-      InvType.findByIdAndDelete.mockResolvedValue({ _id: ID });
+      InvType.findOneAndDelete.mockResolvedValue({ _id: ID });
       await c.deleteInvType(req, res);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ message: 'Deleted successfully', id: ID });
       res = response();
-      InvType.findByIdAndDelete.mockResolvedValue(null);
+      InvType.findOneAndDelete.mockResolvedValue(null);
       await c.deleteInvType(req, res);
       expect(res.status).toHaveBeenCalledWith(404);
       res = response();
-      InvType.findByIdAndDelete.mockRejectedValue(Error('delete'));
+      InvType.findOneAndDelete.mockRejectedValue(Error('delete'));
       await c.deleteInvType(req, res);
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({ error: 'delete' });
@@ -183,6 +194,27 @@ describe('bmInventoryTypeController', () => {
   });
 
   describe('create handlers', () => {
+    it.each(['', '   ', ' A ', ' AB ', 123])(
+      'rejects invalid new material name %p',
+      async (name) => {
+        req.body = { name, description: 'Mix', unit: 'kg' };
+        await c.addMaterialType(req, res);
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(MatType.find).not.toHaveBeenCalled();
+        expect(MatType.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['ABC', 'A'.repeat(151)])('creates a material with trimmed name %p', async (name) => {
+      req.body = { name: ` ${name} `, description: 'Mix', unit: 'kg' };
+      MatType.find.mockResolvedValue([]);
+      MatType.create.mockResolvedValue({ _id: ID });
+      await c.addMaterialType(req, res);
+      expect(MatType.find).toHaveBeenCalledWith({ name });
+      expect(MatType.create).toHaveBeenCalledWith(expect.objectContaining({ name }));
+      expect(res.status).toHaveBeenCalledWith(201);
+    });
+
     it('adds materials including custom units, duplicate, validation and server errors', async () => {
       req.body = {
         name: 'Concrete',
@@ -222,6 +254,15 @@ describe('bmInventoryTypeController', () => {
       await tick();
       expect(console.error).toHaveBeenCalledWith('Error saving custom unit:', expect.any(Error));
     });
+    it('keeps the legacy duplicate response when the normalized material index rejects a write', async () => {
+      req.body = { name: 'CONCRETE', description: 'Mix', unit: 'kg' };
+      MatType.find.mockResolvedValue([]);
+      MatType.create.mockRejectedValue({ code: 11000, keyPattern: { normalizedName: 1 } });
+      await c.addMaterialType(req, res);
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.send).toHaveBeenCalledWith('Oops!! Material already exists!');
+    });
+
     it('adds consumables through every branch', async () => {
       req.body = {
         name: 'Screws',
@@ -642,7 +683,8 @@ describe('bmInventoryTypeController', () => {
     it.each(cases)('deletes %s', async (type, getModel) => {
       const m = getModel();
       req.params = { type, invtypeId: ID };
-      m.findByIdAndDelete.mockResolvedValue({ _id: ID });
+      const remove = type === 'materials' ? deleteUnreferencedMaterial : m.findByIdAndDelete;
+      remove.mockResolvedValue({ _id: ID });
       m.find.mockResolvedValue([]);
       await c.deleteSingleInvType(req, res);
       expect(res.status).toHaveBeenCalledWith(200);
@@ -656,6 +698,23 @@ describe('bmInventoryTypeController', () => {
       expect(res.status).toHaveBeenCalledWith(404);
       expect(res.json).toHaveBeenCalledWith({ error: message });
     });
+    it.each([
+      ['deleteInvType', { id: ID }],
+      ['deleteSingleInvType', { type: 'materials', invtypeId: ID }],
+    ])('returns a clear conflict via %s', async (handler, params) => {
+      const message =
+        'This material is linked to project inventory or a supplier and cannot be deleted.';
+      deleteUnreferencedMaterial.mockRejectedValue(
+        Object.assign(new Error(message), {
+          code: 'MATERIAL_IN_USE',
+        }),
+      );
+      req.params = params;
+      await c[handler](req, res);
+      expect(deleteUnreferencedMaterial).toHaveBeenCalledWith(ID);
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith({ error: message });
+    });
     it('rejects unsupported/invalid ids and sanitizes failures', async () => {
       req.params = { type: '<bad>', invtypeId: ID };
       await c.deleteSingleInvType(req, res);
@@ -667,7 +726,7 @@ describe('bmInventoryTypeController', () => {
       expect(res.status).toHaveBeenCalledWith(400);
       res = response();
       req.params.invtypeId = ID;
-      MatType.findByIdAndDelete.mockRejectedValue(Error(`bad ${ID}`));
+      deleteUnreferencedMaterial.mockRejectedValue(Error(`bad ${ID}`));
       await c.deleteSingleInvType(req, res);
       expect(res.status).toHaveBeenCalledWith(400);
       expect(res.json).toHaveBeenCalledWith({ error: 'Unable to delete inventory type' });
