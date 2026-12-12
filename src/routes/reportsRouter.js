@@ -15,6 +15,7 @@ const route = function () {
 
   reportsRouter.route('/reports/weeklysummaries').get(controller.getWeeklySummaries);
   reportsRouter.get('/reports/weeklysummaries/teamcodes', controller.getAllDistinctTeamCodes);
+  reportsRouter.get('/reports/weeklysummaries/bio', controller.getWeeklySummariesBio);
 
   reportsRouter
     .route('/reports/overviewsummaries/volunteerstats')
