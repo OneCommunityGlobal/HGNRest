@@ -1509,6 +1509,7 @@ const overviewReportHelper = function () {
    * getLeaderboard logic:
    * - Uses inclusive YYYY-MM-DD boundaries matching timeEntries.dateOfWork
    * - Includes users of every role and commitment, like the leaderboard
+   * - Counts every entryType, including 'person' (individual task entries)
    * - Excludes inactive time entries
    * Unlike the leaderboard (active users only), it also counts users deactivated later who
    * logged time in the period, so past ranges keep their hours (workedDuringPeriodMatch).
