@@ -371,4 +371,24 @@ describe('reviewerGroupController', () => {
       expect(logger.logException).toHaveBeenCalled();
     });
   });
+
+  describe('GET request compatibility via req.user', () => {
+    it('authorises GET /api/reviewer-groups when requestor is attached on req.user without req.body', async () => {
+      await controller.getReviewerGroups(
+        { user: { requestorId: OWNER_ID, role: 'Administrator' } },
+        mockRes,
+      );
+
+      expect(hasPermission).toHaveBeenCalledWith(
+        { requestorId: OWNER_ID, role: 'Administrator' },
+        'getReports',
+      );
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      expect(mockRes.json.mock.calls[0][0].groups.map((g) => g.key)).toEqual([
+        'all',
+        '95xx',
+        '97xx',
+      ]);
+    });
+  });
 });

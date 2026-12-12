@@ -20,6 +20,10 @@ const promotionEligibilitySchema = new Schema({
   // "New Members" and "Existing Members" sections.
   isNewMember: { type: Boolean, required: true },
 
+  // Qualifying PR reviews completed in the current week, alongside whether
+  // that count meets `prsNeeded` for the current period.
+  currentWeekReviews: { type: Number, default: 0 },
+
   // Whether the requirement is met for the current week. Not a synonym for
   // being eligible to promote, which is `remainingWeeks === 0`.
   weeklyRequirementsMet: { type: Boolean, required: true },

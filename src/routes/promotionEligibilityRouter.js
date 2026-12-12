@@ -24,19 +24,30 @@ const routes = function (
   const reviewerGroups = require('../controllers/reviewerGroupController')(ReviewerGroup);
   const router = express.Router();
 
-  router.route('/promotion-eligibility').post(controller.getPromotionEligibilityData);
+  router
+    .route('/promotion-eligibility')
+    .get(controller.getPromotionEligibilityData)
+    .post(controller.getPromotionEligibilityData);
 
-  // Confirmation modal pending list. POST for the same requestor-in-body reason
-  // as /promotion-eligibility (see BE PR 2201).
-  router.route('/promotion-pending').post(controller.getPromotionPending);
+  // Confirmation modal pending list. Supports both GET (JWT middleware attaches
+  // req.user / req.body.requestor) and POST (explicit requestor in body).
+  router
+    .route('/promotion-pending')
+    .get(controller.getPromotionPending)
+    .post(controller.getPromotionPending);
 
   router.route('/promotion-eligibility/:reviewerId/prs-needed').patch(controller.updatePrsNeeded);
 
-  // "+ Add New" column. Reads are POST for the same requestor-in-body reason
-  // as everything else on this router.
-  router.route('/promotion-eligibility/pr-ratings').post(controller.getPrRatings);
+  // "+ Add New" column. Supports both GET and POST reads.
+  router
+    .route('/promotion-eligibility/pr-ratings')
+    .get(controller.getPrRatings)
+    .post(controller.getPrRatings);
 
-  router.route('/promotion-eligibility/:reviewerId/pr-entries').post(controller.getPrEntries);
+  router
+    .route('/promotion-eligibility/:reviewerId/pr-entries')
+    .get(controller.getPrEntries)
+    .post(controller.getPrEntries);
 
   // Same read for a list of reviewers, so a table does not make one request per
   // row. Two path segments where the single reviewer route has three, so the
@@ -64,11 +75,12 @@ const routes = function (
 
   router.route('/promote-members').post(controller.promoteMembers);
 
-  // Reads are POST for the same reason the dashboard read is: the permission
-  // check reads `req.body.requestor`, and a GET carries no body. That was fixed
-  // once already in BE PR 2201, so it is not re-litigated here. It is also why
-  // creating a group posts to /new rather than to the collection path.
-  router.route('/reviewer-groups').post(reviewerGroups.getReviewerGroups);
+  // Supports both GET (via JWT middleware req.user / req.body.requestor) and
+  // POST (used by promotionActions.js with explicit requestor in body).
+  router
+    .route('/reviewer-groups')
+    .get(reviewerGroups.getReviewerGroups)
+    .post(reviewerGroups.getReviewerGroups);
 
   router.route('/reviewer-groups/new').post(reviewerGroups.createReviewerGroup);
 
