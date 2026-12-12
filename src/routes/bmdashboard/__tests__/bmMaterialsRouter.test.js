@@ -9,6 +9,7 @@ const mockController = {
   bmGetMaterialCostCorrelation: jest.fn(),
   bmGetMaterialStockOutRisk: jest.fn(),
   bmGetMaterialSummaryByProject: jest.fn(),
+  bmGetMaterialCostEstimate: jest.fn(),
 };
 
 jest.mock('../../../controllers/bmdashboard/bmMaterialsController', () =>
