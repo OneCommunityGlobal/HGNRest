@@ -140,7 +140,8 @@ describe('lesson-list queries against disposable MongoDB', () => {
       });
     });
     test.each(['tags[name]=Safety', 'tags[20]=Safety', 'tags[0][name]=Safety', 'tags[$ne]=Safety'])(
-      'malformed object-shaped parameters return a format error: %s', async (query) => {
+      'malformed object-shaped parameters return a format error: %s',
+      async (query) => {
         const res = await request(app).get(`/api/bm/lessons?${query}`);
         expect(res.status).toBe(400);
         expect(res.body.error).toBe(
