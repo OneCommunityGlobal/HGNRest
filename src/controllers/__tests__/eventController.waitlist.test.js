@@ -351,8 +351,11 @@ describe('eventController waitlist', () => {
   });
 
   describe('leaveEvent', () => {
+    const requester = id();
+
     beforeEach(() => {
       req.params.eventId = EVENT_ID;
+      req.communityPortalUserId = requester.toString();
     });
 
     it('returns 404 when the event does not exist', async () => {
@@ -361,22 +364,28 @@ describe('eventController waitlist', () => {
       expect(res.status).toHaveBeenCalledWith(404);
     });
 
-    it('returns 400 when there are no attendees', async () => {
-      Event.findById.mockResolvedValue(makeEvent({ currentAttendees: 0 }));
+    it('returns 400 when the requester is not registered', async () => {
+      const event = makeEvent({ waitlist: [{ userId: id() }] });
+      Event.findById.mockResolvedValue(event);
       await eventController.leaveEvent(req, res);
       expect(res.status).toHaveBeenCalledWith(400);
+      expect(event.save).not.toHaveBeenCalled();
     });
 
-    it('promotes from the waitlist and reports the promoted count', async () => {
+    it('removes the requester and promotes the next waitlisted user', async () => {
       const next = makeUser('Next', { email: undefined });
-      const event = makeEvent({ waitlist: [{ userId: next._id }], date: null });
+      const event = makeEvent({
+        resources: [{ name: 'Me', userID: requester }],
+        waitlist: [{ userId: next._id }],
+        date: null,
+      });
       Event.findById.mockResolvedValue(event);
       mockUsers([next]);
 
       await eventController.leaveEvent(req, res);
 
       expect(event.currentAttendees).toBe(1);
-      expect(event.resources[0].userID).toBe(next._id);
+      expect(event.resources.map((r) => r.userID)).toEqual([next._id]);
       expect(emailSender).not.toHaveBeenCalled();
       expect(res.json).toHaveBeenCalledWith({
         message: 'Left event successfully',
@@ -384,8 +393,27 @@ describe('eventController waitlist', () => {
       });
     });
 
+    it('does not promote when the event is cancelled', async () => {
+      const next = makeUser('Next');
+      const event = makeEvent({
+        isActive: false,
+        resources: [{ name: 'Me', userID: requester }],
+        waitlist: [{ userId: next._id }],
+      });
+      Event.findById.mockResolvedValue(event);
+
+      await eventController.leaveEvent(req, res);
+
+      expect(event.resources).toEqual([]);
+      expect(emailSender).not.toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Left event successfully',
+        promotedCount: 0,
+      });
+    });
+
     it('returns 500 when saving fails', async () => {
-      const event = makeEvent();
+      const event = makeEvent({ resources: [{ name: 'Me', userID: requester }] });
       event.save.mockRejectedValue(new Error('db down'));
       Event.findById.mockResolvedValue(event);
       await eventController.leaveEvent(req, res);

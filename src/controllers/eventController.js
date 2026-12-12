@@ -35,6 +35,13 @@ const UPDATABLE_FIELDS = [
 
 const getRequestorId = (req) => req.body?.requestor?.requestorId || req.user?.requestorId;
 
+const hasTimeChanged = (next, previous) => {
+  const nextMs = new Date(next).getTime();
+  const previousMs = new Date(previous).getTime();
+  if (Number.isNaN(nextMs) || Number.isNaN(previousMs)) return next !== previous;
+  return nextMs !== previousMs;
+};
+
 const toPlainText = (value) =>
   sanitizeHtml(String(value ?? ''), { allowedTags: [], allowedAttributes: {} });
 
@@ -235,7 +242,7 @@ const getEventById = async (req, res) => {
     }
     event.status = updateEventStatus(event);
 
-    res.json(event);
+    res.json(formatEvent(event, getRequestorId(req) || req.communityPortalUserId));
   } catch (error) {
     res.status(500).json({
       error: 'Failed to fetch event',
@@ -345,8 +352,8 @@ const updateEvent = async (req, res) => {
     const wasRescheduled =
       !wasCancelled &&
       (event.date?.getTime() !== previous.date ||
-        event.startTime !== previous.startTime ||
-        event.endTime !== previous.endTime);
+        hasTimeChanged(event.startTime, previous.startTime) ||
+        hasTimeChanged(event.endTime, previous.endTime));
 
     const promotedUsers = event.isActive ? await autoPromoteFromWaitlist(event) : [];
     event.status = updateEventStatus(event);
@@ -431,7 +438,7 @@ const unregisterFromEvent = async (req, res) => {
     event.currentAttendees = Math.max(0, event.currentAttendees - 1);
     event.status = updateEventStatus(event);
 
-    const promotedUsers = await autoPromoteFromWaitlist(event);
+    const promotedUsers = event.isActive ? await autoPromoteFromWaitlist(event) : [];
     const updatedEvent = await event.save({ validateModifiedOnly: true });
     await sendWaitlistNotification(promotedUsers, updatedEvent);
 
@@ -500,13 +507,17 @@ const leaveEvent = async (req, res) => {
 
     if (!event) return res.status(404).json({ error: 'Event not found' });
 
-    if (event.currentAttendees === 0) {
-      return res.status(400).json({ error: 'No attendees to remove' });
+    const requesterId = req.communityPortalUserId;
+    const registrantIndex = event.resources.findIndex((r) => r.userID?.toString() === requesterId);
+    if (registrantIndex === -1) {
+      return res.status(400).json({ error: 'You are not registered for this event' });
     }
-    event.currentAttendees -= 1;
+
+    event.resources.splice(registrantIndex, 1);
+    event.currentAttendees = Math.max(0, event.currentAttendees - 1);
     event.status = updateEventStatus(event);
 
-    const promotedUsers = await autoPromoteFromWaitlist(event);
+    const promotedUsers = event.isActive ? await autoPromoteFromWaitlist(event) : [];
     const updatedEvent = await event.save({ validateModifiedOnly: true });
     await sendWaitlistNotification(promotedUsers, updatedEvent);
 
