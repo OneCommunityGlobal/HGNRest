@@ -175,6 +175,7 @@ module.exports = function (app) {
     };
 
     req.user = requestor;
+    req.requestor = requestor;
 
     // Always attach requestor so GET handlers (e.g. viewing applications) can authorize
     if (!req.body) {
