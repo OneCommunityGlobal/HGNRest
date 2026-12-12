@@ -138,6 +138,11 @@ const bmTimeLoggerController = function (bmTimeLog) {
     try {
       const { projectId, memberId } = req.params;
       const { timeLogId } = req.body;
+      const stoppedAt = new Date();
+      const hasActiveInterval = {
+        $and: [{ $eq: ['$status', 'ongoing'] }, '$currentIntervalStarted'],
+      };
+      const activeDuration = { $subtract: [stoppedAt, '$currentIntervalStarted'] };
 
       const updatedTimeLog = await bmTimeLog.findOneAndUpdate(
         {
@@ -153,31 +158,27 @@ const bmTimeLoggerController = function (bmTimeLog) {
               currentIntervalStarted: null,
               totalElapsedTime: {
                 $add: [
-                  '$totalElapsedTime',
+                  { $ifNull: ['$totalElapsedTime', 0] },
                   {
                     $cond: {
-                      if: { $and: [{ $eq: ['$status', 'ongoing'] }, '$currentIntervalStarted'] },
-                      then: { $subtract: [new Date(), '$currentIntervalStarted'] },
+                      if: hasActiveInterval,
+                      then: activeDuration,
                       else: 0,
                     },
                   },
                 ],
               },
-            },
-          },
-          {
-            $set: {
               intervals: {
                 $cond: {
-                  if: { $and: [{ $eq: ['$status', 'ongoing'] }, '$currentIntervalStarted'] },
+                  if: hasActiveInterval,
                   then: {
                     $concatArrays: [
-                      '$intervals',
+                      { $ifNull: ['$intervals', []] },
                       [
                         {
                           startTime: '$currentIntervalStarted',
-                          endTime: new Date(),
-                          duration: { $subtract: [new Date(), '$currentIntervalStarted'] },
+                          endTime: stoppedAt,
+                          duration: activeDuration,
                         },
                       ],
                     ],
