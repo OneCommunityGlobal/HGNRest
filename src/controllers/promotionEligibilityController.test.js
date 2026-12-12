@@ -22,6 +22,7 @@ const mongoose = require('mongoose');
 const { hasPermission } = require('../utilities/permissions');
 const PromotionDetail = require('../models/promotionDetail');
 require('../models/hgnFormResponse');
+const promotionEligibilityRouter = require('../routes/promotionEligibilityRouter');
 const promotionEligibilityController = require('./promotionEligibilityController');
 
 const OWNER_ID = '665234c757ca141fe891e1ca';
@@ -1972,5 +1973,44 @@ describe('Review for This Week: current-week counts, graded PR reconciliation, a
         ],
       },
     ]);
+  });
+
+  it('supports GET requests with req.user and req.query.groupKey alongside POST body', async () => {
+    const controller = promotionEligibilityController(
+      UserProfile,
+      TimeEntry,
+      Task,
+      PromotionEligibility,
+      null,
+      null,
+      null,
+      PromotionPrEntry,
+    );
+
+    await controller.getPromotionEligibilityData(
+      {
+        user: { requestorId: OWNER_ID, role: 'Administrator' },
+        query: { groupKey: '97xx' },
+      },
+      mockRes,
+    );
+
+    expect(mockRes.status).toHaveBeenCalledWith(200);
+    const rows = mockRes.json.mock.calls[0][0];
+    expect(rows.map((r) => r.reviewerName)).toEqual(['Ola Olsen']);
+  });
+
+  it('registers both GET and POST on read routes and POST on promote routes in promotionEligibilityRouter', () => {
+    const router = promotionEligibilityRouter({}, {}, {}, {}, {});
+    const methodsByPath = Object.fromEntries(
+      router.stack
+        .filter((layer) => layer.route)
+        .map((layer) => [layer.route.path, layer.route.methods]),
+    );
+
+    expect(methodsByPath['/reviewer-groups']).toMatchObject({ get: true, post: true });
+    expect(methodsByPath['/promotion-eligibility']).toMatchObject({ get: true, post: true });
+    expect(methodsByPath['/promotion-pending']).toMatchObject({ get: true, post: true });
+    expect(methodsByPath['/promote-members']).toMatchObject({ post: true });
   });
 });

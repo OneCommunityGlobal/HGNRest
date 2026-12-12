@@ -407,7 +407,8 @@ const promotionEligibilityController = function (
   };
 
   const getPromotionEligibilityData = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view promotion eligibility data.');
     }
 
@@ -416,12 +417,13 @@ const promotionEligibilityController = function (
       // same "now" and two rows cannot land on different sides of a week
       // boundary partway through the loop.
       const now = new Date();
+      const requestedGroupKey = req.body?.groupKey ?? req.query?.groupKey;
 
       // `undefined` means the key was supplied but matches nothing, which is a
       // stale dropdown on the client rather than a request for the whole table.
-      const group = await resolveRequestedGroup(req.body.groupKey);
+      const group = await resolveRequestedGroup(requestedGroupKey);
       if (group === undefined) {
-        return res.status(400).send(`No reviewer group with key: ${req.body.groupKey}`);
+        return res.status(400).send(`No reviewer group with key: ${requestedGroupKey}`);
       }
 
       // Promoted reviewers leave the lettered groups but stay under All
@@ -432,7 +434,7 @@ const promotionEligibilityController = function (
       // keeps the exact behaviour the current page already has, so nothing
       // that exists today changes until the frontend opts in.
       const excludedRoles =
-        req.body.groupKey === 'all'
+        requestedGroupKey === 'all'
           ? ['Owner', 'Administrator']
           : ['Owner', 'Administrator', PROMOTED_ROLE];
 
@@ -675,7 +677,8 @@ const promotionEligibilityController = function (
    * the dropdown and the validation cannot drift apart.
    */
   const getPrRatings = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view promotion eligibility data.');
     }
     return res.status(200).json({ ratings: PR_RATINGS });
@@ -689,7 +692,8 @@ const promotionEligibilityController = function (
    * open to "the person with access", meaning anyone who can see the page.
    */
   const getPrEntries = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view promotion eligibility data.');
     }
     if (!PromotionPrEntry) {
@@ -731,7 +735,8 @@ const promotionEligibilityController = function (
    * an add or a rating change, when only one row needs refreshing.
    */
   const getPrEntriesForReviewers = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view promotion eligibility data.');
     }
     if (!PromotionPrEntry) {
@@ -1036,7 +1041,8 @@ const promotionEligibilityController = function (
    * POST (not GET) for the same requestor-in-body reason as the dashboard read.
    */
   const getPromotionPending = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view pending promotions.');
     }
 
