@@ -454,7 +454,9 @@ const promotionEligibilityController = function (
       ).lean();
 
       // Group membership is derived from the reviewer's name rather than stored,
-      // so the filter happens here in memory before the batched review queries.
+      // so the filter happens here in memory before the batched review queries:
+      // each query runs one aggregate for the whole scoped set rather than one
+      // per reviewer.
       const scopedUsers = group ? users.filter((user) => isReviewerInGroup(user, group)) : users;
       const scopedUserIds = scopedUsers.map((user) => user._id);
       const currentWeek = mongoWeekOf(now);
