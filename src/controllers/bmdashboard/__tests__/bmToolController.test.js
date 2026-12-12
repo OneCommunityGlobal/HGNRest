@@ -349,10 +349,7 @@ describe('Building Tool Controller Tests', () => {
     });
 
     test('rejects approval without a positive quantity', async () => {
-      await controller.bmUpdateToolPurchaseStatus(
-        createRequest({ quantity: 0 }),
-        mockResponse,
-      );
+      await controller.bmUpdateToolPurchaseStatus(createRequest({ quantity: 0 }), mockResponse);
 
       expect(mockResponse.status).toHaveBeenCalledWith(400);
       expect(mockResponse.send).toHaveBeenCalledWith(

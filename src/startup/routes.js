@@ -483,6 +483,9 @@ const resourceRequestRouter = require('../routes/resourceRequestRouter')(
   resourceRequestController,
 );
 
+//education portal
+
+const studentTasksRouter = require('../routes/studentTasksRouter')();
 const gardenCalendarRouter = require('../routes/gardenManagement/gardenCalendarRouter');
 const seedInventoryRouter = require('../routes/gardenManagement/seedInventoryRouter');
 const seedOrderRouter = require('../routes/gardenManagement/seedOrderRouter');
@@ -608,6 +611,8 @@ module.exports = function (app) {
   app.use('/api/popularity-enhanced', popularityEnhancedRoutes);
   app.use('/api', jobHitsAndApplicationsRoutes);
   app.use('/api/analytics', applicationTimeRoutes);
+
+  app.use('/api/studentTasks', studentTasksRouter);
 
   // bm dashboard
   app.use('/api/bm', bmLoginRouter);
