@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const BuildingMaterial = require('../../models/bmdashboard/buildingMaterial');
 
 const VALID_FUEL_TYPES = ['Diesel', 'Biodiesel', 'Gasoline', 'Natural Gas', 'Ethanol'];
 const SUPPORTED_INVENTORY_TYPES = ['materials', 'consumables', 'tools', 'reusables', 'equipments'];
@@ -6,6 +7,8 @@ const UNSUPPORTED_INVENTORY_TYPE_ERROR =
   'Unsupported inventory type. Expected one of: materials, consumables, tools, reusables, equipments.';
 
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim() !== '';
+const MATERIAL_TYPE_IN_USE = 'This inventory type is still used by project material records.';
+const HTTP_CONFLICT = 409;
 
 // eslint-disable-next-line max-lines-per-function
 function bmInventoryTypeController(
@@ -17,6 +20,7 @@ function bmInventoryTypeController(
   EquipType,
   invTypeHistory,
   InvUnit,
+  Material = BuildingMaterial,
 ) {
   async function fetchMaterialTypes(req, res) {
     try {
@@ -84,6 +88,9 @@ function bmInventoryTypeController(
     try {
       const { id } = req.params;
 
+      if (mongoose.Types.ObjectId.isValid(id) && (await Material.exists({ itemType: id }))) {
+        return res.status(HTTP_CONFLICT).json({ message: MATERIAL_TYPE_IN_USE });
+      }
       const deleted = await Model.findByIdAndDelete(id);
 
       if (!deleted) {
@@ -637,6 +644,9 @@ function bmInventoryTypeController(
         }
         updatedList = await EquipType.find();
       } else if (type === 'materials') {
+        if (await Material.exists({ itemType: invtypeId })) {
+          return res.status(HTTP_CONFLICT).json({ error: MATERIAL_TYPE_IN_USE });
+        }
         deletedResult = await MatType.findByIdAndDelete(invtypeId);
         if (!deletedResult) {
           res.status(404).json({ error: 'Material does not exist' });

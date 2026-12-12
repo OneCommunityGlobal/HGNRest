@@ -44,6 +44,7 @@ describe('bmInventoryTypeController', () => {
   let EquipType;
   let history;
   let InvUnit;
+  let Material;
 
   beforeEach(() => {
     InvType = model();
@@ -54,6 +55,7 @@ describe('bmInventoryTypeController', () => {
     EquipType = model();
     history = model();
     InvUnit = model();
+    Material = { exists: jest.fn().mockResolvedValue(false) };
     c = controllerFactory(
       InvType,
       MatType,
@@ -63,6 +65,7 @@ describe('bmInventoryTypeController', () => {
       EquipType,
       history,
       InvUnit,
+      Material,
     );
     req = { body: {}, params: {} };
     res = response();
@@ -632,6 +635,21 @@ describe('bmInventoryTypeController', () => {
   });
 
   describe('deleteSingleInvType', () => {
+    it('protects linked project materials through both deletion routes', async () => {
+      Material.exists.mockResolvedValue(true);
+      req.params = { type: 'materials', invtypeId: ID, id: ID };
+
+      await c.deleteSingleInvType(req, res);
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(MatType.findByIdAndDelete).not.toHaveBeenCalled();
+
+      res = response();
+      await c.deleteInvType(req, res);
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(InvType.findByIdAndDelete).not.toHaveBeenCalled();
+      expect(Material.exists).toHaveBeenCalledWith({ itemType: ID });
+    });
+
     const cases = [
       ['equipments', () => EquipType, 'Equipment does not exist'],
       ['materials', () => MatType, 'Material does not exist'],
