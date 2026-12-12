@@ -162,8 +162,16 @@ exports.getBidsByVillage = async (req, res) => {
       });
     });
 
+    const villageDocs = await Village.find({
+      _id: { $in: [...villages.keys()].filter((id) => mongoose.isValidObjectId(id)) },
+    })
+      .select('name')
+      .lean();
+
+    const villageNameMap = new Map(villageDocs.map((item) => [String(item._id), item.name]));
+
     const data = [...villages.values()].map((group) => ({
-      village: group.village,
+      village: villageNameMap.get(group.village) || 'Unknown Village',
       numberOfBids: group.count,
       averageBid: Number((group.total / group.count).toFixed(2)),
     }));

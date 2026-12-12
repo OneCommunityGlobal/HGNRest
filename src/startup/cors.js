@@ -35,6 +35,7 @@ module.exports = function (app) {
         'availableFrom',
         'availableTo',
         'village',
+        'listingid',
       ],
     }),
   );
