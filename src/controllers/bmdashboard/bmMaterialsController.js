@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const { buildMaterialUpdate, stockError } = require('../../utilities/materialStockValidation');
 const logger = require('../../startup/logger');
+const materialCostCache = require('../../utilities/cache');
+const costBreakdownCache = require('../../utilities/nodeCache')();
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const { invTypeBase } = require('../../models/bmdashboard/buildingInventoryType');
 const { parseMultiSelectQueryParam } = require('../../utilities/queryParamParser');
@@ -481,6 +483,11 @@ const bmMaterialsController = function (BuildingMaterial) {
           .send('Purchase changed. Refresh before trying again.');
       }
 
+      if (status === 'Approved') {
+        // New purchases change both material cost charts, so drop their cached totals
+        materialCostCache.delByPrefix('materialCost');
+        costBreakdownCache.clearByPrefix('cost_breakdown:');
+      }
       res.status(200).send(`Purchase ${status.toLowerCase()} successfully`);
     } catch (error) {
       res.status(500).send(error);
