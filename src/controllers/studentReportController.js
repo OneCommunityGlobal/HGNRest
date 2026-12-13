@@ -13,7 +13,7 @@ const KNOWN_TASK_STATUSES = [
   'completed',
   'graded',
 ];
-const DONE_STATUSES = ['completed', 'graded'];
+const DONE_STATUSES = new Set(['completed', 'graded']);
 
 // "Assigned", " in progress " and "changes-requested" are counted as
 // "assigned", "in_progress" and "changes_requested". A missing status is "unknown".
@@ -25,7 +25,7 @@ function normalizeStatus(status) {
     .replace(/[\s-]+/g, '_');
 }
 
-const isDone = (task) => DONE_STATUSES.includes(normalizeStatus(task.status));
+const isDone = (task) => DONE_STATUSES.has(normalizeStatus(task.status));
 
 const studentReportController = function () {
   // --- Helper Functions (Logic remains the same, just keeping them organized) ---
