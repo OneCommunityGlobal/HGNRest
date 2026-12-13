@@ -1971,7 +1971,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       });
     }
 
-    return UserProfile.findById(userId, 'password')
+    return UserProfile.findById(userId, 'password email')
       .then((user) => {
         bcrypt
           .compare(req.body.currentpassword, user.password)

@@ -743,4 +743,99 @@ describe('userProfileController targeted coverage tests', () => {
     expect(mockCanRequestorUpdateUser).toHaveBeenCalledWith('unauthorized-user-id', validUserId);
     expect(save).not.toHaveBeenCalled();
   });
+  test('sends a notification when a protected account password is updated', async () => {
+    const bcrypt = require('bcryptjs');
+    const userService = require('../../services/userService');
+
+    const compareSpy = jest.spyOn(bcrypt, 'compare').mockResolvedValue(true);
+    const profileSpy = jest.spyOn(userService, 'getUserFullNameAndEmailById').mockResolvedValue({
+      firstName: 'Test',
+      lastName: 'Admin',
+      email: 'test-admin@example.com',
+    });
+
+    try {
+      const user = {
+        _id: validUserId,
+        email: 'devadmin@hgn.net',
+        password: 'old-hashed-password',
+        set: jest.fn(),
+        save: jest.fn().mockResolvedValue(),
+      };
+
+      MockUserProfile.findById.mockResolvedValue(user);
+
+      const req = {
+        params: { userId: validUserId },
+        body: {
+          requestor: { requestorId: validUserId },
+          currentpassword: 'old-password',
+          newpassword: 'new-password',
+          confirmnewpassword: 'new-password',
+        },
+      };
+
+      const res = makeRes();
+
+      await controller.updatepassword(req, res);
+
+      // Allow the asynchronous notification audit to complete.
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+
+      expect(MockUserProfile.findById).toHaveBeenCalledWith(validUserId, 'password email');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(mockEmailSender).toHaveBeenCalledTimes(1);
+
+      const [recipient, subject, emailBody] = mockEmailSender.mock.calls[0];
+
+      expect(recipient).toBe('devadmin@hgn.net');
+      expect(subject).toBe('One Community: Protected Account Has Been Updated');
+      expect(emailBody).toContain('PasswordUpdate');
+    } finally {
+      compareSpy.mockRestore();
+      profileSpy.mockRestore();
+    }
+  });
+  test('does not send a notification when the current password is incorrect', async () => {
+    const bcrypt = require('bcryptjs');
+    const compareSpy = jest.spyOn(bcrypt, 'compare').mockResolvedValue(false);
+
+    try {
+      const user = {
+        _id: validUserId,
+        email: 'devadmin@hgn.net',
+        password: 'old-hashed-password',
+        set: jest.fn(),
+        save: jest.fn(),
+      };
+
+      MockUserProfile.findById.mockResolvedValue(user);
+
+      const req = {
+        params: { userId: validUserId },
+        body: {
+          requestor: { requestorId: validUserId },
+          currentpassword: 'incorrect-password',
+          newpassword: 'new-password',
+          confirmnewpassword: 'new-password',
+        },
+      };
+
+      const res = makeRes();
+
+      await controller.updatepassword(req, res);
+
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(user.save).not.toHaveBeenCalled();
+      expect(mockEmailSender).not.toHaveBeenCalled();
+    } finally {
+      compareSpy.mockRestore();
+    }
+  });
 });
