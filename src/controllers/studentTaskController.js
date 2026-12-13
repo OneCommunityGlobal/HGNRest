@@ -23,6 +23,59 @@ const validateUploadFile = (file) => {
   return null;
 };
 
+const toUploadResponse = (upload) => {
+  const plain = typeof upload?.toObject === 'function' ? upload.toObject() : upload;
+  return {
+    id: plain._id ? String(plain._id) : plain.url,
+    kind: plain.kind,
+    url: plain.url,
+    name: plain.name || plain.url,
+    size: plain.size ?? null,
+    mimeType: plain.mimeType || null,
+    comment: plain.comment || '',
+    uploadedAt: plain.uploadedAt || null,
+  };
+};
+
+// Submissions saved before `uploads` existed only have a URL. Blob names look like
+// tasks/<taskId>/<studentId>/<originalname>-<epochMs>, so recover the name and time from it.
+const legacyUrlToUpload = (url) => {
+  let lastSegment = url;
+  let isBlob = false;
+  try {
+    const parsed = new URL(url);
+    isBlob = parsed.pathname.includes('/tasks/');
+    lastSegment = decodeURIComponent(parsed.pathname.split('/').pop() || url);
+  } catch {
+    // keep the raw value
+  }
+
+  if (!isBlob) {
+    return {
+      id: url,
+      kind: 'link',
+      url,
+      name: url,
+      size: null,
+      mimeType: null,
+      comment: '',
+      uploadedAt: null,
+    };
+  }
+
+  const match = lastSegment.match(/^(.*)-(\d{13})$/);
+  return {
+    id: url,
+    kind: 'file',
+    url,
+    name: match ? match[1] : lastSegment,
+    size: null,
+    mimeType: null,
+    comment: '',
+    uploadedAt: match ? new Date(Number(match[2])) : null,
+  };
+};
+
 const studentTaskController = function () {
   const groupTasks = (tasks) => {
     const grouped = {};
@@ -253,6 +306,50 @@ const studentTaskController = function () {
     }
   };
 
+  /**
+   * GET /student/tasks/:taskId/uploads
+   * Returns the authenticated student's saved submissions for a task, newest first.
+   */
+  const getTaskUploads = async (req, res) => {
+    try {
+      const { taskId } = req.params;
+      const studentId = req.body?.requestor?.requestorId || req.user?.requestorId;
+
+      if (!studentId) {
+        return res.status(401).json({ error: 'Unauthorized' });
+      }
+      if (!mongoose.Types.ObjectId.isValid(taskId)) {
+        return res.status(400).json({ error: 'Invalid task ID' });
+      }
+
+      const task = await EducationTask.findOne({
+        _id: mongoose.Types.ObjectId(taskId),
+        studentId: mongoose.Types.ObjectId(studentId),
+      })
+        .select('uploads uploadUrls')
+        .lean();
+
+      if (!task) {
+        return res.status(404).json({ error: 'Task not found' });
+      }
+
+      const uploads = (task.uploads || []).map(toUploadResponse);
+      const knownUrls = new Set(uploads.map((u) => u.url));
+      const legacy = (task.uploadUrls || [])
+        .filter((url) => url && !knownUrls.has(url))
+        .map(legacyUrlToUpload);
+
+      const all = [...legacy, ...uploads].sort(
+        (a, b) => new Date(b.uploadedAt || 0) - new Date(a.uploadedAt || 0),
+      );
+
+      return res.status(200).json({ taskId, uploads: all });
+    } catch (error) {
+      console.error('Error fetching task uploads:', error);
+      return res.status(500).json({ error: 'Failed to load uploaded documents' });
+    }
+  };
+
   const uploadFile = async (req, res) => {
     try {
       const { taskId } = req.params;
@@ -289,6 +386,7 @@ const studentTaskController = function () {
         return res.status(400).json({ error: 'Task suggested hours are missing or invalid' });
       }
       let uploadedUrl = null;
+      let uploadMeta = null;
       if (req.file) {
         const { file } = req;
         const fileError = validateUploadFile(file);
@@ -296,11 +394,18 @@ const studentTaskController = function () {
 
         const blobName = `tasks/${taskId}/${studentId}/${file.originalname}-${Date.now()}`;
         uploadedUrl = await uploadFileToAzureBlobStorage(file, blobName);
+        uploadMeta = {
+          kind: 'file',
+          name: file.originalname,
+          size: file.size,
+          mimeType: file.mimetype,
+        };
       } else if (req.body.url) {
         if (!isValidURL(req.body.url)) {
           return res.status(400).json({ error: 'Please enter a valid url' });
         }
         uploadedUrl = req.body.url;
+        uploadMeta = { kind: 'link', name: req.body.url };
       } else {
         return res.status(400).json({ error: 'A File or a link is required.' });
       }
@@ -309,12 +414,23 @@ const studentTaskController = function () {
         throw new Error('Upload did not return a file URL');
       }
 
+      const comment = typeof req.body.comment === 'string' ? req.body.comment.trim() : '';
+      const upload = {
+        ...uploadMeta,
+        url: uploadedUrl,
+        ...(comment ? { comment } : {}),
+        uploadedAt: new Date(),
+      };
+
       task.status = 'completed';
       task.completedAt = Date.now();
       task.uploadUrls.push(uploadedUrl);
+      if (!Array.isArray(task.uploads)) task.uploads = [];
+      task.uploads.push(upload);
       await task.save();
 
       return res.json({
+        upload: toUploadResponse(task.uploads[task.uploads.length - 1]),
         message: 'File uploaded successfully!',
         url: uploadedUrl,
         status: task.status,
@@ -425,6 +541,7 @@ const studentTaskController = function () {
   return {
     getStudentTasks,
     uploadFile,
+    getTaskUploads,
     logHours,
   };
 };

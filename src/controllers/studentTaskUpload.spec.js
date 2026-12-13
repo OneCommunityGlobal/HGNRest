@@ -64,6 +64,13 @@ test.each(['assigned', 'in_progress'])(
     );
     expect(task.save).toHaveBeenCalledTimes(1);
     expect(res.json).toHaveBeenCalledWith({
+      upload: expect.objectContaining({
+        kind: 'file',
+        url,
+        name: 'submission.pdf',
+        size: 100,
+        mimeType: 'application/pdf',
+      }),
       message: 'File uploaded successfully!',
       url,
       status: 'completed',
@@ -223,4 +230,154 @@ test('rejects invalid URL submissions without completing or saving', async () =>
   expect(task.save).not.toHaveBeenCalled();
   expect(task.loggedHours).toBe(2);
   expect(task.status).toBe('in_progress');
+});
+
+describe('upload metadata', () => {
+  test('stores file name, size, type and time alongside uploadUrls', async () => {
+    await uploadFile(req, res);
+    expect(task.uploads).toHaveLength(1);
+    expect(task.uploads[0]).toMatchObject({
+      kind: 'file',
+      url,
+      name: 'submission.pdf',
+      size: 100,
+      mimeType: 'application/pdf',
+      uploadedAt: expect.any(Date),
+    });
+    expect(task.uploadUrls).toEqual(['https://example.com/previous.pdf', url]);
+  });
+
+  test('stores link submissions with their comment', async () => {
+    req.file = undefined;
+    req.body = { url, comment: '  my blog post  ' };
+    await uploadFile(req, res);
+    expect(task.uploads[0]).toMatchObject({
+      kind: 'link',
+      url,
+      name: url,
+      comment: 'my blog post',
+    });
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upload: expect.objectContaining({ kind: 'link', comment: 'my blog post' }),
+      }),
+    );
+  });
+
+  test('does not record metadata when the upload is rejected', async () => {
+    req.file = { size: 100, mimetype: 'application/javascript' };
+    await uploadFile(req, res);
+    expect(task.uploads).toBeUndefined();
+    expect(task.save).not.toHaveBeenCalled();
+  });
+});
+
+describe('getTaskUploads', () => {
+  let getTaskUploads;
+  const mockFindOne = (value) => {
+    const lean = jest.fn().mockResolvedValue(value);
+    const select = jest.fn().mockReturnValue({ lean });
+    EducationTask.findOne.mockReturnValue({ select });
+    return { select, lean };
+  };
+
+  beforeEach(() => {
+    getTaskUploads = studentTaskController().getTaskUploads;
+    req = { params: { taskId }, body: { requestor: { requestorId: studentId } } };
+  });
+
+  test('returns saved uploads newest first, scoped to the authenticated student', async () => {
+    const { select } = mockFindOne({
+      uploads: [
+        {
+          _id: 'a1',
+          kind: 'file',
+          url: 'https://blob/tasks/x/old.pdf-1',
+          name: 'old.pdf',
+          size: 10,
+          mimeType: 'application/pdf',
+          uploadedAt: new Date('2026-12-01'),
+        },
+        {
+          _id: 'a2',
+          kind: 'link',
+          url: 'https://example.com/post',
+          name: 'https://example.com/post',
+          comment: 'see this',
+          uploadedAt: new Date('2026-12-05'),
+        },
+      ],
+      uploadUrls: ['https://blob/tasks/x/old.pdf-1', 'https://example.com/post'],
+    });
+
+    await getTaskUploads(req, res);
+
+    expect(EducationTask.findOne).toHaveBeenCalledWith({
+      _id: mongoose.Types.ObjectId(taskId),
+      studentId: mongoose.Types.ObjectId(studentId),
+    });
+    expect(select).toHaveBeenCalledWith('uploads uploadUrls');
+    expect(res.status).toHaveBeenCalledWith(200);
+    const body = res.json.mock.calls[0][0];
+    expect(body.taskId).toBe(taskId);
+    expect(body.uploads.map((u) => u.id)).toEqual(['a2', 'a1']);
+    expect(body.uploads[0]).toMatchObject({ kind: 'link', comment: 'see this' });
+    expect(body.uploads[1]).toMatchObject({ kind: 'file', name: 'old.pdf', size: 10 });
+  });
+
+  test('includes older submissions that only exist in uploadUrls', async () => {
+    const blobUrl =
+      'https://acct.blob.core.windows.net/c/tasks/t1/s1/essay%20final.pdf-1764547200000';
+    mockFindOne({ uploadUrls: [blobUrl, 'https://docs.example.com/x'] });
+
+    await getTaskUploads(req, res);
+
+    const { uploads } = res.json.mock.calls[0][0];
+    expect(uploads).toHaveLength(2);
+    expect(uploads[0]).toMatchObject({
+      kind: 'file',
+      url: blobUrl,
+      name: 'essay final.pdf',
+      uploadedAt: new Date(1764547200000),
+    });
+    expect(uploads[1]).toMatchObject({ kind: 'link', url: 'https://docs.example.com/x' });
+  });
+
+  test('returns an empty list when nothing has been uploaded', async () => {
+    mockFindOne({ uploads: [], uploadUrls: [] });
+    await getTaskUploads(req, res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ taskId, uploads: [] });
+  });
+
+  test('returns 400 for an invalid task id without querying', async () => {
+    req.params.taskId = 'upload';
+    await getTaskUploads(req, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Invalid task ID' });
+    expect(EducationTask.findOne).not.toHaveBeenCalled();
+  });
+
+  test('returns 401 when there is no authenticated user', async () => {
+    req.body = {};
+    await getTaskUploads(req, res);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(EducationTask.findOne).not.toHaveBeenCalled();
+  });
+
+  test('returns 404 when the task does not belong to the student', async () => {
+    mockFindOne(null);
+    await getTaskUploads(req, res);
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Task not found' });
+  });
+
+  test('returns 500 when the database fails', async () => {
+    EducationTask.findOne.mockReturnValue({
+      select: () => ({ lean: jest.fn().mockRejectedValue(new Error('DB down')) }),
+    });
+    await getTaskUploads(req, res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Failed to load uploaded documents' });
+  });
 });

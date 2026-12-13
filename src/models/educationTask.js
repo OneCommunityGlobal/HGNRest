@@ -57,6 +57,19 @@ const educationTaskSchema = new mongoose.Schema(
         trim: true,
       },
     ],
+    // Metadata for each submission, so the student can see previous uploads after a refresh.
+    // uploadUrls is kept in sync for existing consumers.
+    uploads: [
+      {
+        kind: { type: String, enum: ['file', 'link'], required: true },
+        url: { type: String, required: true, trim: true },
+        name: { type: String, trim: true },
+        size: { type: Number, min: 0 },
+        mimeType: { type: String, trim: true },
+        comment: { type: String, trim: true },
+        uploadedAt: { type: Date, default: Date.now },
+      },
+    ],
     grade: {
       type: String,
       default: 'pending',
