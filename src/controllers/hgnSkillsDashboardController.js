@@ -14,6 +14,7 @@ const getResponseEmails = (responses) =>
 
 const getResponseUserIds = (responses) =>
   responses.map((response) => response.user_id).filter(Boolean);
+
 const getResponseIdentifier = (response) => {
   if (response.user_id) {
     return String(response.user_id);
@@ -48,6 +49,7 @@ const getLatestResponses = (responses) => {
 
   return Array.from(latestByUser.values());
 };
+
 const findProfiles = async (responses) => {
   const userIds = getResponseUserIds(responses);
   const emails = getResponseEmails(responses);
@@ -193,6 +195,7 @@ const formatMember = (response, context) => {
     })),
   };
 };
+
 const formatTeam = (team, teamMemberCounts) => ({
   teamId: String(team._id),
   teamName: team.teamName,
@@ -240,6 +243,7 @@ const isAuthorized = async (requestor) => {
 
   return hasPermission(String(requestorId), DASHBOARD_PERMISSION);
 };
+
 const hgnSkillsDashboardController = () => {
   const getSkillsSummary = async (req, res) => {
     try {
@@ -250,6 +254,7 @@ const hgnSkillsDashboardController = () => {
       const dashboard = await buildDashboardResponse();
       return res.status(200).json(dashboard);
     } catch (error) {
+      console.error('Error retrieving HGN skills summary:', error);
       return res.status(500).json({
         error: 'Failed to retrieve HGN skills summary',
       });
@@ -303,6 +308,7 @@ const hgnSkillsDashboardController = () => {
 
       return res.status(200).json(metadata);
     } catch (error) {
+      console.error('Error updating HGN skills summary:', error);
       return res.status(500).json({
         error: 'Failed to update HGN skills summary',
       });
