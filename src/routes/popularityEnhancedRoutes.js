@@ -48,18 +48,41 @@ router.get('/timeline', async (req, res) => {
 
       match.timestamp = { $gte: startDate, $lte: endDate };
     } else if (range) {
-      const months = parseInt(range, 10) || 6;
+      const normalizedRange = String(range).trim().toLowerCase();
 
-      // Dynamic date calculation relative to current date
-      const startDate = new Date();
-      // Subtract (months - 1) to include the current month in the count
-      startDate.setMonth(startDate.getMonth() - (months - 1));
+      // All Time should not apply a timestamp restriction.
+      if (normalizedRange !== 'all') {
+        const rangeMatch = normalizedRange.match(/^(\d+)(?:months)?$/);
 
-      // Reset to first day of month to be inclusive
-      startDate.setDate(1);
-      startDate.setHours(0, 0, 0, 0);
+        const months = rangeMatch ? Number(rangeMatch[1]) : 0;
 
-      match.timestamp = { $gte: startDate };
+        if (!Number.isSafeInteger(months) || months <= 0) {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid time range',
+          });
+        }
+
+        const now = new Date();
+
+        // Include the current month and the preceding months.
+        const startDate = new Date(now.getFullYear(), now.getMonth() - (months - 1), 1);
+
+        // Exclude records belonging to future calendar months.
+        const endDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+
+        if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid time range',
+          });
+        }
+
+        match.timestamp = {
+          $gte: startDate,
+          $lt: endDate,
+        };
+      }
     }
 
     if (includeLowVolume === 'false') {
