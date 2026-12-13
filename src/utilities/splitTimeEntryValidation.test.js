@@ -136,6 +136,70 @@ test.each([
   expect(() => normalizeSplitTimeEntry(input, user)).toThrow();
 });
 
+test('accepts project rows, alone or mixed with task rows, and fingerprints the row kind', () => {
+  const projects = makeInput();
+  projects.allocations = projects.allocations.map(({ taskId, ...row }) => ({
+    ...row,
+    projectId: taskId.toUpperCase(),
+  }));
+  const normalized = normalizeSplitTimeEntry(projects, user);
+  expect(normalized.allocations[0]).toEqual({
+    projectId: 'bbbbbbbbbbbbbbbbbbbbbbbb',
+    minutes: 180,
+    notes,
+  });
+  expect(normalized.allocations[0].taskId).toBeUndefined();
+  expect(normalized.fingerprint).not.toBe(normalizeSplitTimeEntry(makeInput(), user).fingerprint);
+
+  const mixed = makeInput();
+  mixed.allocations[1] = { ...mixed.allocations[1], projectId: 'bbbbbbbbbbbbbbbbbbbbbbbb' };
+  delete mixed.allocations[1].taskId;
+  // The same ID as a task and as a project is not a duplicate.
+  expect(normalizeSplitTimeEntry(mixed, user).allocations).toHaveLength(2);
+});
+
+test.each([
+  [
+    'a row with both a task and a project',
+    (input) => {
+      input.allocations[0].projectId = 'dddddddddddddddddddddddd';
+    },
+    'Each row needs either a task or a project, not both.',
+  ],
+  [
+    'a row with neither a task nor a project',
+    (input) => {
+      delete input.allocations[0].taskId;
+    },
+    'Choose an assigned task for every row.',
+  ],
+  [
+    'a malformed project ID',
+    (input) => {
+      delete input.allocations[0].taskId;
+      input.allocations[0].projectId = 'bad';
+    },
+    'Choose one of your projects for every row.',
+  ],
+  [
+    'a duplicate case-insensitive project',
+    (input) => {
+      input.allocations = input.allocations.map(({ taskId, ...row }) => ({
+        ...row,
+        projectId: 'dddddddddddddddddddddddd',
+      }));
+      input.allocations[1].projectId = 'DDDDDDDDDDDDDDDDDDDDDDDD';
+    },
+    'Each project may appear only once.',
+  ],
+])('rejects %s with a 400', (_name, change, message) => {
+  const input = makeInput();
+  change(input);
+  expect(() => normalizeSplitTimeEntry(input, user)).toThrow(
+    expect.objectContaining({ status: 400, message }),
+  );
+});
+
 test('receipt IDs cannot be used to read another account’s split', () => {
   expect(splitReceiptId(user, makeInput().batchId)).not.toBe(
     splitReceiptId('dddddddddddddddddddddddd', makeInput().batchId),
