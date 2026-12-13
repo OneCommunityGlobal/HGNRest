@@ -101,6 +101,7 @@ describe('getQuestionnaireAccess', () => {
   it('lets Owners through without a Dropbox invite', async () => {
     const result = await getQuestionnaireAccess({ requestorId: 'owner', role: 'Owner' });
     expect(result.eligible).toBe(true);
+    expect(result.bypassed).toBe(true);
     expect(ApplicationAccess.findOne).not.toHaveBeenCalled();
   });
 
