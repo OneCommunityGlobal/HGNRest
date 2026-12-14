@@ -162,6 +162,7 @@ describe('studentTaskController - logHours', () => {
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
         message: 'Hours logged successfully',
+        timeLogEntries: [],
         loggedHours: 1,
         suggestedTotalHours: 5,
         status: 'in_progress',
@@ -170,6 +171,28 @@ describe('studentTaskController - logHours', () => {
     });
 
     test.each(['read', 'write'])('Caps %s hours without completing the task', async (type) => {
+      const acceptedHours = {
+        $cond: [
+          { $gt: [{ $ifNull: ['$suggestedTotalHours', 0] }, 0] },
+          {
+            $min: [
+              3,
+              {
+                $max: [
+                  0,
+                  {
+                    $subtract: [
+                      { $ifNull: ['$suggestedTotalHours', 0] },
+                      { $ifNull: ['$loggedHours', 0] },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          3,
+        ],
+      };
       mockReq.body.hours = 3;
       spyFindOne(makeTask({ type, status: 'in_progress', loggedHours: 4 }));
       spyFindOneAndUpdate(makeUpdated({ type, loggedHours: 5 }));
@@ -177,6 +200,7 @@ describe('studentTaskController - logHours', () => {
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith({
         message: 'Hours logged successfully',
+        timeLogEntries: [],
         loggedHours: 5,
         suggestedTotalHours: 5,
         status: 'in_progress',
@@ -192,16 +216,17 @@ describe('studentTaskController - logHours', () => {
         [
           {
             $set: {
-              loggedHours: {
-                $cond: [
-                  { $gt: [{ $ifNull: ['$suggestedTotalHours', 0] }, 0] },
+              loggedHours: { $add: [{ $ifNull: ['$loggedHours', 0] }, acceptedHours] },
+              timeLogEntries: {
+                $concatArrays: [
+                  { $ifNull: ['$timeLogEntries', []] },
                   {
-                    $min: [
-                      { $add: [{ $ifNull: ['$loggedHours', 0] }, 3] },
-                      { $ifNull: ['$suggestedTotalHours', 0] },
+                    $cond: [
+                      { $gt: [acceptedHours, 0] },
+                      [{ hours: acceptedHours, loggedAt: '$$NOW' }],
+                      [],
                     ],
                   },
-                  { $add: [{ $ifNull: ['$loggedHours', 0] }, 3] },
                 ],
               },
               status: 'in_progress',
@@ -279,6 +304,7 @@ describe('student task retrieval and removed progress endpoint', () => {
     expect(projection.name).toBe(1);
     expect(projection.suggestedTotalHours).toEqual({ $ifNull: ['$suggestedTotalHours', 0] });
     expect(projection.loggedHours).toEqual({ $ifNull: ['$loggedHours', 0] });
+    expect(projection.timeLogEntries).toEqual({ $ifNull: ['$timeLogEntries', []] });
     expect(mockRes.status).toHaveBeenCalledWith(200);
     expect(mockRes.json).toHaveBeenCalledWith(
       expect.objectContaining({ tasks: {}, totalTasks: 0 }),
