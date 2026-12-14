@@ -340,7 +340,7 @@ const permissionsRoles = [
   // Community Portal (Phase 3) roles. Community Members are ordinary HGN accounts signed in to
   // the portal; see src/constants/communityPortalRoles.js for the account mapping.
   {
-    // Register, self on-site check-in and submit issues need no extra permission keys.
+    // Register and submit issues need no extra permission keys.
     roleName: PHASE3_ROLES.VISITOR,
     permissions: [],
   },

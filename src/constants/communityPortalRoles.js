@@ -11,7 +11,7 @@
  *
  *   HGN role            Community Portal capability
  *   ------------------  ---------------------------------------------------------------
- *   Visitor             Browse events, register, self on-site check-in, submit issues
+ *   Visitor             Browse events, register, submit issues
  *   Activity Organizer  Visitor + create events, manage own events/FAQs/reschedules
  *   Resource Manager    Visitor + manage event resources assigned to them
  *   Administrator/Owner Everything above for every event + manual attendance correction

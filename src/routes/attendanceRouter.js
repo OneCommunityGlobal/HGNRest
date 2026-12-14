@@ -4,7 +4,6 @@ const attendanceController = require('../controllers/attendanceController');
 const router = express.Router();
 const controller = attendanceController();
 const authenticateHelpRequest = require('../middleware/authenticateHelpRequest');
-const { requireCommunityEventAccess } = require('../middleware/communityEventAccess');
 const { canCorrectAttendance } = require('../constants/communityPortalRoles');
 
 // Manual attendance correction: Owners and Administrators only (Visitors, Activity Organizers,
@@ -22,13 +21,8 @@ const requireAttendanceManager = (req, res, next) => {
 router.get('/attendance/event/:eventId', controller.getAttendanceByEvent);
 router.get('/attendance/event/:eventId/summary', controller.getAttendanceSummary);
 router.get('/attendance/event/:eventId/mock', controller.getMockAttendanceForEvent);
-// On-site check-in: any signed-in portal user (e.g. a Visitor) checks *themselves* in. The
-// participant is always the token's user, so this cannot be used to mark someone else.
-router.post(
-  '/attendance/event/:eventId/check-in',
-  requireCommunityEventAccess,
-  controller.selfCheckIn,
-);
+// Self on-site check-in is deferred to P3-ATT-01, which adds verified on-site check-in. Until
+// then attendance is recorded only through the manager-only routes below.
 router.post(
   '/attendance',
   authenticateHelpRequest,

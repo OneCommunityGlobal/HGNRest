@@ -212,29 +212,6 @@ describe('Visitor permissions', () => {
       .send({ projectName: 'Garden', equipmentIssues: 1 });
     expect(res.status).toBe(201);
   });
-
-  it('can check themselves in on site, once, and never someone else', async () => {
-    const event = await createEventAs('OrganizerA');
-    const first = await request(app)
-      .post(`/api/attendance/event/${event._id}/check-in`)
-      .set(as('Visitor'))
-      .send({ participantId: users.Volunteer, status: 'no_show' });
-    expect(first.status).toBe(201);
-    expect(first.body.participantId).toBe(users.Visitor);
-    expect(first.body.status).toBe('checked_in');
-
-    const again = await request(app)
-      .post(`/api/attendance/event/${event._id}/check-in`)
-      .set(as('Visitor'));
-    expect(again.status).toBe(200);
-    expect(await AttendanceLog.countDocuments({ eventId: event._id })).toBe(1);
-
-    const second = await request(app)
-      .post(`/api/attendance/event/${event._id}/check-in`)
-      .set(as('Volunteer'));
-    expect(second.status).toBe(201);
-    expect(await AttendanceLog.countDocuments({ eventId: event._id })).toBe(2);
-  });
 });
 
 describe('Attendance correction', () => {
@@ -282,20 +259,6 @@ describe('Attendance correction', () => {
       .send({ status });
     expect(res.status).toBe(200);
     expect((await AttendanceLog.findById(attendanceId)).status).toBe(status);
-  });
-
-  it('a Visitor cannot undo a finalized no-show by checking in', async () => {
-    await AttendanceLog.create({
-      eventId,
-      participantId: users.Visitor,
-      participantExternalId: users.Visitor,
-      participantName: 'Visitor Tester',
-      status: 'no_show',
-    });
-    const res = await request(app)
-      .post(`/api/attendance/event/${eventId}/check-in`)
-      .set(as('Visitor'));
-    expect(res.status).toBe(409);
   });
 });
 
@@ -809,54 +772,6 @@ describe('Event FAQ input validation', () => {
     expect(del.status).toBe(200);
     const eventDel = await request(app).delete(`/api/faqs/${faq._id}`).set(as('Owner'));
     expect(eventDel.status).toBe(404);
-  });
-});
-
-describe('Self check-in edge cases', () => {
-  let eventId;
-
-  beforeAll(async () => {
-    const event = await Event.create({ ...baseEvent(), createdBy: users.OrganizerA });
-    eventId = event._id.toString();
-  });
-
-  afterEach(() => jest.restoreAllMocks());
-
-  const checkIn = (key, id = eventId) =>
-    request(app).post(`/api/attendance/event/${id}/check-in`).set(as(key));
-
-  it('returns 404 for an unknown event', async () => {
-    expect((await checkIn('Visitor', new mongoose.Types.ObjectId().toString())).status).toBe(404);
-  });
-
-  it('checks in a participant who already has a pending record', async () => {
-    await AttendanceLog.create({
-      eventId,
-      participantId: users.ResourceB,
-      participantExternalId: users.ResourceB,
-      participantName: 'ResourceB Tester',
-      status: 'pending',
-    });
-    const res = await checkIn('ResourceB');
-    expect(res.status).toBe(200);
-    expect(res.body.status).toBe('checked_in');
-    expect(res.body.checkInTime).toBeTruthy();
-  });
-
-  it('returns 404 when the signed-in account has no profile', async () => {
-    jest.spyOn(UserProfile, 'findById').mockReturnValueOnce({
-      select: () => ({ lean: async () => null }),
-    });
-    expect((await checkIn('Owner')).status).toBe(404);
-  });
-
-  it('returns 409 on a duplicate record and 500 on other database errors', async () => {
-    jest
-      .spyOn(AttendanceLog, 'create')
-      .mockRejectedValueOnce(Object.assign(new Error('dup'), { code: 11000 }));
-    expect((await checkIn('Admin')).status).toBe(409);
-    jest.spyOn(AttendanceLog, 'create').mockRejectedValueOnce(new Error('db down'));
-    expect((await checkIn('Admin')).status).toBe(500);
   });
 });
 
