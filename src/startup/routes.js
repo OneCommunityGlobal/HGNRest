@@ -47,6 +47,7 @@ const popularityTimelineRoutes = require('../routes/popularityTimeline');
 const pledgeAnalyticsRoutes = require('../routes/pledgeAnalytics');
 const injuryAnalyticsRoutes = require('../routes/injuryAnalytics');
 const popularityEnhancedRoutes = require('../routes/popularityEnhancedRoutes');
+const interactWithGPTRouter = require('../routes/interactWithGPTRouter');
 
 const PRReviewInsights = require('../models/prAnalytics/prReviewsInsights');
 const WeeklyGrading = require('../models/prAnalytics/weeklyGrading');
@@ -448,6 +449,11 @@ const epBadge = require('../models/educationPortal/badgeModel');
 const studentBadges = require('../models/educationPortal/studentBadgesModel');
 const badgeSystemRouter = require('../routes/educationPortal/badgeSystemRouter');
 
+// kitchen inventory
+
+const kitchenSupplierRouter = require('../routes/kitchenInventory/kitchenSupplierRouter')();
+const kitchenOrderRouter = require('../routes/kitchenInventory/kitchenOrderRouter')();
+
 const promotionDetailsRouter = require('../routes/promotionDetailsRouter');
 
 const gardenRouter = require('../routes/kitchenInventory/gardenRouter')();
@@ -492,6 +498,7 @@ const seedOrderRouter = require('../routes/gardenManagement/seedOrderRouter');
 
 module.exports = function (app) {
   app.use('/api/project-status', projectStatusRouter);
+  app.use('/api', interactWithGPTRouter);
 
   app.use('/api/bm/summary-dashboard', summaryDashboardRouter);
   app.use('/api', forgotPwdRouter);
@@ -763,6 +770,8 @@ module.exports = function (app) {
 
   // Kitchen and Inventory portal routes
   app.use('/api/kitchenandinventory/inventory', kitchenInventoryRouter);
+  app.use('/api/kitchenandinventory', kitchenSupplierRouter);
+  app.use('/api/kitchenandinventory', kitchenOrderRouter);
   app.use('/api/kitchenandinventory/garden', gardenRouter);
 
   // Education Portal

@@ -181,11 +181,9 @@ describe('authenticated lesson isLiked readback', () => {
     },
   );
   test('Like lookup failure returns a safe 500 instead of incorrect false flags', async () => {
-    jest
-      .spyOn(Like, 'find')
-      .mockReturnValue({
-        select: () => ({ lean: () => Promise.reject(new Error('private database details')) }),
-      });
+    jest.spyOn(Like, 'find').mockReturnValue({
+      select: () => ({ lean: () => Promise.reject(new Error('private database details')) }),
+    });
     const res = await get();
     expect(res.status).toBe(500);
     expect(res.body).toEqual({ error: 'Failed to fetch lessons.' });
