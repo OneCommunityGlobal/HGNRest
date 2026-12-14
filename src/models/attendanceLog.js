@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const uuid = require('uuid');
 
 const AttendanceStatuses = ['pending', 'checked_in', 'no_show', 'cancelled'];
+const CheckInMethods = ['qr', 'bracelet'];
 
 const AttendanceLogSchema = new mongoose.Schema(
   {
@@ -40,6 +41,15 @@ const AttendanceLogSchema = new mongoose.Schema(
     notes: {
       type: String,
     },
+    // Set only by the on-site scanner flow; manual corrections leave these empty.
+    checkInMethod: {
+      type: String,
+      enum: CheckInMethods,
+    },
+    checkedInBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'userProfile',
+    },
   },
   { timestamps: true },
 );
@@ -50,5 +60,6 @@ AttendanceLogSchema.index({ eventId: 1, participantExternalId: 1 }, { unique: tr
 
 const AttendanceLog = mongoose.model('AttendanceLog', AttendanceLogSchema);
 AttendanceLog.AttendanceStatuses = AttendanceStatuses;
+AttendanceLog.CheckInMethods = CheckInMethods;
 
 module.exports = AttendanceLog;

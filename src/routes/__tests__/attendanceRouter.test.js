@@ -8,9 +8,21 @@ jest.mock('../../middleware/authenticateHelpRequest', () => (req, res, next) => 
     return res.status(401).json({ message: 'No token provided' });
   }
 
-  req.user = { role };
+  req.user = { role, requestorId: '507f1f77bcf86cd799439012' };
   next();
 });
+
+jest.mock('../../utilities/permissions', () => ({
+  hasPermission: jest.fn(async (user, action) =>
+    user.role === 'Activity Organizer' ? action === 'checkInEventAttendees' : false,
+  ),
+}));
+
+jest.mock('../../controllers/attendanceCheckInController', () => () => ({
+  checkInByCode: (req, res) => res.status(200).json({ result: 'checked_in' }),
+  getCheckInCodes: (req, res) => res.status(200).json([]),
+  getMyCheckInCode: (req, res) => res.status(200).json({ code: 'x' }),
+}));
 
 jest.mock('../../controllers/attendanceController', () => () => ({
   createAttendanceLog: (req, res) => res.status(200).json({ ok: true }),
@@ -51,5 +63,57 @@ describe('attendanceRouter permissions', () => {
 
   it('leaves attendance reads accessible', async () => {
     await request(app).get('/api/attendance/event/123').expect(200);
+  });
+
+  it('allows Owner and Administrator to scan check-ins', async () => {
+    await request(app)
+      .post('/api/attendance/event/123/check-in')
+      .set('x-test-role', 'Owner')
+      .send({})
+      .expect(200);
+    await request(app)
+      .post('/api/attendance/event/123/check-in')
+      .set('x-test-role', 'Administrator')
+      .send({})
+      .expect(200);
+  });
+
+  it('allows a role granted checkInEventAttendees to scan', async () => {
+    await request(app)
+      .post('/api/attendance/event/123/check-in')
+      .set('x-test-role', 'Activity Organizer')
+      .send({})
+      .expect(200);
+  });
+
+  it('does not let the scan permission open manual corrections', async () => {
+    await request(app)
+      .put('/api/attendance/123')
+      .set('x-test-role', 'Activity Organizer')
+      .send({})
+      .expect(403);
+  });
+
+  it('blocks a Visitor from scanning or listing check-in codes', async () => {
+    await request(app)
+      .post('/api/attendance/event/123/check-in')
+      .set('x-test-role', 'Visitor')
+      .send({})
+      .expect(403);
+    await request(app)
+      .get('/api/attendance/event/123/check-in-codes')
+      .set('x-test-role', 'Visitor')
+      .expect(403);
+  });
+
+  it('lets a signed-in Visitor fetch their own check-in code', async () => {
+    await request(app)
+      .get('/api/attendance/event/123/my-check-in-code')
+      .set('x-test-role', 'Visitor')
+      .expect(200);
+  });
+
+  it('blocks unauthenticated scans', async () => {
+    await request(app).post('/api/attendance/event/123/check-in').send({}).expect(401);
   });
 });
