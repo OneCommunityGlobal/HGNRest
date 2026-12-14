@@ -20,6 +20,16 @@ const TOP_ISSUES_LIMIT = 5;
 
 const buildOpenOrClosedAfter = (start) => [{ status: 'open' }, { closedDate: { $gte: start } }];
 
+// End of the selected day. A plain 'YYYY-MM-DD' is treated as that calendar day in UTC,
+// so the whole day is included regardless of the server's local time zone.
+const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const endOfSelectedDay = (value) => {
+  if (typeof value === 'string' && ISO_DATE_ONLY_REGEX.test(value)) {
+    return new Date(`${value}T23:59:59.999Z`);
+  }
+  return endOfDay(new Date(value));
+};
+
 const omitUndefined = (obj) =>
   Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined));
 
@@ -182,7 +192,7 @@ function validatePostBody(body) {
 }
 
 function buildIssueFilterQuery(reqQuery, dateField, baseQuery) {
-  const { projectIds, projects, startDate, endDate, dates } = reqQuery;
+  const { projectIds, projects, endDate, dates } = reqQuery;
   const query = { ...baseQuery };
   const rawProjects = projectIds || projects;
 
@@ -194,14 +204,16 @@ function buildIssueFilterQuery(reqQuery, dateField, baseQuery) {
     if (ids.length > 0) query.projectId = { $in: ids };
   }
 
-  const [parsedStart, parsedEnd] = dates
-    ? dates.split(',').map((d) => d.trim())
-    : [startDate, endDate];
+  const parsedEnd = dates ? dates.split(',').map((d) => d.trim())[1] : endDate;
 
-  if (parsedStart || parsedEnd) {
-    query[dateField] = {};
-    if (parsedStart) query[dateField].$gte = new Date(parsedStart);
-    if (parsedEnd) query[dateField].$lte = new Date(parsedEnd);
+  if (parsedEnd) {
+    const end = endOfSelectedDay(parsedEnd);
+    if (Number.isNaN(end.getTime())) {
+      const err = new Error('Invalid date format.');
+      err.statusCode = 400;
+      throw err;
+    }
+    query[dateField] = { $lte: end };
   }
 
   return query;
@@ -486,6 +498,9 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
 
       return res.json({ data: result });
     } catch (error) {
+      if (error.statusCode === 400) {
+        return res.status(400).json({ error: error.message });
+      }
       logger.logException(error, { context: 'getLongestOpenIssues' });
       return res.status(500).json({ message: 'Error fetching longest open issues' });
     }
@@ -519,6 +534,9 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
 
       return res.json({ data: result });
     } catch (error) {
+      if (error.statusCode === 400) {
+        return res.status(400).json({ error: error.message });
+      }
       logger.logException(error, { context: 'getMostExpensiveIssues' });
       return res.status(500).json({ message: 'Error fetching most expensive issues' });
     }

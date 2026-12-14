@@ -44,7 +44,7 @@ async function getQuestionnaireAccess(requestor) {
   }
 
   if (BYPASS_ROLES.includes(requestor.role)) {
-    return { eligible: true, reason: null };
+    return { eligible: true, reason: null, bypassed: true };
   }
 
   const user = await UserProfile.findById(requestor.requestorId, 'isActive').lean();

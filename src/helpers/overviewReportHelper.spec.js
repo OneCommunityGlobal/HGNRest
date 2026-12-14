@@ -305,6 +305,31 @@ describe('overviewReportHelper tests', () => {
         expect(result).toEqual({ current: 11 });
       },
     );
+
+    it("never excludes 'person' entryType time entries from worked hours (regression: previously excluded via $not/$nin, undercounting Total Hours Worked)", async () => {
+      let conditions;
+      jest.spyOn(UserProfile, 'aggregate').mockImplementation(async (pipeline) => {
+        const stage = pipeline.find((s) => s.$project?.timeEntryData?.$filter);
+        if (stage) conditions = stage.$project.timeEntryData.$filter.cond.$and;
+        return [{ totaltime_hrs: 0 }];
+      });
+
+      const { getTotalHoursWorked } = overviewReportHelper();
+      await getTotalHoursWorked('2026-07-19', '2026-07-25');
+
+      expect(conditions).toBeDefined();
+      const entryTypeConditions = conditions.filter((cond) =>
+        JSON.stringify(cond).includes('$$timeentry.entryType'),
+      );
+      entryTypeConditions.forEach((cond) => {
+        // No exclusion ($not / $nin) on entryType...
+        expect(JSON.stringify(cond)).not.toMatch(/"\$not"|"\$nin"/);
+        // ...and any inclusion list must contain 'person'.
+        if (cond.$in) expect(cond.$in[1]).toEqual(expect.arrayContaining(['person']));
+      });
+      // Inactive (deleted) time entries are still skipped.
+      expect(conditions).toContainEqual({ $ne: ['$$timeentry.isActive', false] });
+    });
   });
 
   // Runs the real aggregation against seeded data, so the inclusion/exclusion rules are
