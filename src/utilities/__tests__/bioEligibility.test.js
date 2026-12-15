@@ -19,6 +19,10 @@ describe('isQualifiedForBio', () => {
   it.each([
     ['meets both minimums and the bio is not posted', {}],
     ['has a requested bio', { bioPosted: 'requested' }],
+    [
+      'has a requested bio under both minimums',
+      { bioPosted: 'requested', totalTangibleHrs: 0, weeklySummariesCount: 0 },
+    ],
     ['has no saved bio status', { bioPosted: undefined }],
     ['has exactly the minimum hours', { totalTangibleHrs: BIO_MIN_TANGIBLE_HOURS }],
     ['has exactly the minimum summaries', { weeklySummariesCount: BIO_MIN_VALID_SUMMARIES }],
