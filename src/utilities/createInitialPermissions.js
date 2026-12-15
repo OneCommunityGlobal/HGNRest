@@ -120,6 +120,7 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      'postYoutubeContent',
     ],
   },
   {
@@ -319,6 +320,7 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      'postYoutubeContent',
     ],
   },
 ];

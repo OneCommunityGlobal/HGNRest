@@ -75,20 +75,38 @@ describe('youtubeAutoPosterRouter Comprehensive Tests', () => {
     expect(res.status).toBe(401);
   });
 
+  it('GET /api/youtube/auth-url should return 403 when user lacks postYoutubeContent permission', async () => {
+    const res = await request(app)
+      .get('/api/youtube/auth-url')
+      .set('Authorization', 'token')
+      .set('x-mock-unauthorized', 'true');
+    expect(res.status).toBe(403);
+    expect(res.body.success).toBe(false);
+  });
+
   it('GET /api/youtube/status should return 200 with a token', async () => {
-    const res = await request(app).get('/api/youtube/status').set('Authorization', 'token');
+    const res = await request(app)
+      .get('/api/youtube/status')
+      .set('Authorization', 'token')
+      .set('x-mock-unauthorized', 'true');
     expect(res.status).toBe(200);
   });
 
   it('GET /api/youtube/categories should require a token', async () => {
     expect((await request(app).get('/api/youtube/categories')).status).toBe(401);
-    const res = await request(app).get('/api/youtube/categories').set('Authorization', 'token');
+    const res = await request(app)
+      .get('/api/youtube/categories')
+      .set('Authorization', 'token')
+      .set('x-mock-unauthorized', 'true');
     expect(res.status).toBe(200);
   });
 
   it('POST /api/youtube/disconnect should require a token', async () => {
     expect((await request(app).post('/api/youtube/disconnect')).status).toBe(401);
-    const res = await request(app).post('/api/youtube/disconnect').set('Authorization', 'token');
+    const res = await request(app)
+      .post('/api/youtube/disconnect')
+      .set('Authorization', 'token')
+      .set('x-mock-unauthorized', 'true');
     expect(res.status).toBe(200);
   });
 

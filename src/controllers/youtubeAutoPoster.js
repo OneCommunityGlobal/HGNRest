@@ -408,6 +408,9 @@ const connectYoutubeAccount = async (req, res) => {
 
     if (!tokens?.refresh_token) return redirectWithError();
 
+    // Intentional trade-off: store OAuth credentials in req.session to avoid persisting
+    // refresh tokens in MongoDB in this iteration. Multi-instance deployments or
+    // restart durability require configuring a persistent express-session store.
     req.session.youtubeCredentials = tokens;
     req.session.youtubeConnectedUserId = requestorId;
 
@@ -418,7 +421,19 @@ const connectYoutubeAccount = async (req, res) => {
   }
 };
 
-const disconnectYoutubeAccount = (req, res) => {
+const disconnectYoutubeAccount = async (req, res) => {
+  const credentials = req.session?.youtubeCredentials;
+  const tokenToRevoke = credentials?.refresh_token || credentials?.access_token;
+
+  if (tokenToRevoke && !hasMismatchedConnectedUser(req)) {
+    try {
+      const oauthClient = createOAuthClient();
+      await oauthClient.revokeToken(tokenToRevoke);
+    } catch (error) {
+      logger.logException(error, 'disconnectYoutubeAccount: failed to revoke Google token');
+    }
+  }
+
   clearYoutubeSession(req);
   return res.status(200).json({ success: true, connected: false });
 };

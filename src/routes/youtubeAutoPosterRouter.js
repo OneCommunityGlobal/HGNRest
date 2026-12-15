@@ -75,7 +75,12 @@ const router = express.Router();
 router.get('/callback', connectYoutubeAccount);
 
 // Authenticated endpoints: the JWT sets req.requestor (these routes sit before global auth)
-router.get('/auth-url', attachYoutubeRequestor, getYoutubeAuthorizationUrl);
+router.get(
+  '/auth-url',
+  attachYoutubeRequestor,
+  requireYoutubePermission,
+  getYoutubeAuthorizationUrl,
+);
 router.get('/status', attachYoutubeRequestor, getYoutubeConnectionStatus);
 router.get('/categories', attachYoutubeRequestor, getYoutubeCategories);
 router.post('/disconnect', attachYoutubeRequestor, disconnectYoutubeAccount);

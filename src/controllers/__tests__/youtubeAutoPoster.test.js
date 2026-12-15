@@ -1,3 +1,5 @@
+const mockRevokeToken = jest.fn();
+
 // Mock googleapis completely inside the factory to avoid hoisting/undefined issues
 jest.mock('googleapis', () => ({
   google: {
@@ -13,6 +15,7 @@ jest.mock('googleapis', () => ({
           return { tokens: { refresh_token: 'mock-refresh-token', expiry_date: 123456789 } };
         }),
         setCredentials: jest.fn(),
+        revokeToken: mockRevokeToken,
       })),
     },
     youtube: jest.fn().mockImplementation(() => ({
@@ -84,6 +87,7 @@ describe('youtubeAutoPoster Controller Comprehensive Tests', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRevokeToken.mockResolvedValue({ status: 200 });
     global.mockChannelError = false;
     global.mockNoVideoId = false;
     global.mockVideoError = false;
@@ -185,9 +189,53 @@ describe('youtubeAutoPoster Controller Comprehensive Tests', () => {
   });
 
   describe('disconnectYoutubeAccount', () => {
-    it('should clear YouTube credentials from the session', () => {
-      disconnectYoutubeAccount(req, res);
+    it('should revoke the refresh token with Google and clear YouTube credentials from the session', async () => {
+      let credentialsAtRevokeTime;
+      mockRevokeToken.mockImplementationOnce(async () => {
+        credentialsAtRevokeTime = req.session.youtubeCredentials;
+        return { status: 200 };
+      });
+
+      await disconnectYoutubeAccount(req, res);
+
+      expect(mockRevokeToken).toHaveBeenCalledWith('mock-refresh-token');
+      expect(credentialsAtRevokeTime).toEqual({ refresh_token: 'mock-refresh-token' });
       expect(req.session.youtubeCredentials).toBeUndefined();
+      expect(req.session.youtubeConnectedUserId).toBeUndefined();
+      expect(req.session.youtubeOAuth).toBeUndefined();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ success: true, connected: false });
+    });
+
+    it('should fall back to revoking access_token when refresh_token is absent', async () => {
+      req.session.youtubeCredentials = { access_token: 'mock-access-token' };
+
+      await disconnectYoutubeAccount(req, res);
+
+      expect(mockRevokeToken).toHaveBeenCalledWith('mock-access-token');
+      expect(req.session.youtubeCredentials).toBeUndefined();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ success: true, connected: false });
+    });
+
+    it('should still clear session and return 200 if Google token revocation fails', async () => {
+      mockRevokeToken.mockRejectedValueOnce(new Error('invalid_token'));
+
+      await disconnectYoutubeAccount(req, res);
+
+      expect(mockRevokeToken).toHaveBeenCalledWith('mock-refresh-token');
+      expect(req.session.youtubeCredentials).toBeUndefined();
+      expect(req.session.youtubeConnectedUserId).toBeUndefined();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ success: true, connected: false });
+    });
+
+    it('should clear session and return 200 without calling Google when no token is stored', async () => {
+      req.session.youtubeCredentials = undefined;
+
+      await disconnectYoutubeAccount(req, res);
+
+      expect(mockRevokeToken).not.toHaveBeenCalled();
       expect(req.session.youtubeConnectedUserId).toBeUndefined();
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ success: true, connected: false });
