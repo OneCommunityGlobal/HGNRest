@@ -90,6 +90,7 @@ async function listClassesForRequestor(requestor, db = mongoose.connection.db) {
 }
 
 module.exports = {
+  getStudentsInGroup,
   computeStudentScore,
   performanceCategory,
   computeGroupPerformance,

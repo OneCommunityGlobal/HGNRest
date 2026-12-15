@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 
 const router = express.Router();
 const {
+  getStudentsInGroup,
   computeStudentScore,
   performanceCategory,
   computeGroupPerformance,
@@ -11,15 +12,6 @@ const {
 } = require('../controllers/ClassAggregation/classAggregationController');
 
 // ---------------------- Helpers ----------------------
-async function getStudentsInClass(classId) {
-  const { db } = mongoose.connection;
-  const members = await db
-    .collection('studentgroupmembers')
-    .find({ groupId: new mongoose.Types.ObjectId(classId) })
-    .toArray();
-  return members.map(({ studentId }) => studentId);
-}
-
 async function getStudentData(studentId) {
   const { db } = mongoose.connection;
   const profile = await db
@@ -54,7 +46,7 @@ router.get('/class/:classId', async (req, res) => {
       .findOne({ _id: new mongoose.Types.ObjectId(classId) });
     if (!group) return res.status(404).json({ error: 'Class not found' });
 
-    const studentIds = await getStudentsInClass(classId);
+    const studentIds = await getStudentsInGroup(classId);
 
     const students = await Promise.all(
       studentIds.map(async (studentId) => {
