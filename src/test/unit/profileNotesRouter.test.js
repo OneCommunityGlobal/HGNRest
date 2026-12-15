@@ -5,9 +5,9 @@ const actorId = new Types.ObjectId().toHexString();
 const subjectId = new Types.ObjectId();
 const noteId = new Types.ObjectId().toHexString();
 
-function setup({ canEdit = true, notes = {} } = {}) {
+function setup({ canEdit = true, active = true, notes = {} } = {}) {
   const users = {
-    findById: () => ({ select: () => ({ lean: async () => ({ isActive: true }) }) }),
+    findById: () => ({ select: () => ({ lean: async () => ({ isActive: active }) }) }),
   };
   const router = createRouter({ users, canEditNotes: async () => canEdit, notes });
   return async (method, path, { viewer = actorId, body, query } = {}) => {
@@ -171,4 +171,40 @@ test('edits only the submitted revision and records the editor', async () => {
     },
     { new: true, runValidators: true },
   );
+});
+
+test('rejects an inactive subject before fetching notes', async () => {
+  const find = jest.fn();
+  const request = setup({ active: false, notes: { find } });
+  const response = await request('get', '/', { viewer: subjectId.toHexString() });
+  expect(response.sendStatus).toHaveBeenCalledWith(403);
+  expect(find).not.toHaveBeenCalled();
+});
+
+test('rejects a subject trying to create a note on their own profile', async () => {
+  const create = jest.fn();
+  const request = setup({ notes: { create } });
+  const response = await request('post', '/', {
+    viewer: subjectId.toHexString(),
+    body: { body: 'Fixture', classification: 'neutral', confirmed: true },
+  });
+  expect(response.sendStatus).toHaveBeenCalledWith(403);
+  expect(create).not.toHaveBeenCalled();
+});
+
+test('returns 404 for an edit targeting a note outside the profile', async () => {
+  const findOneAndUpdate = jest.fn().mockReturnValue(queryResult(null));
+  const exists = jest.fn().mockResolvedValue(false);
+  const request = setup({ notes: { findOneAndUpdate, exists } });
+  const response = await request('patch', '/:noteId', {
+    body: { body: 'Fixture', classification: 'neutral', revision: 1, confirmed: true },
+  });
+  const filter = { _id: noteId, subjectId, deletedAt: null };
+  expect(findOneAndUpdate).toHaveBeenCalledWith(
+    { ...filter, revision: 1 },
+    expect.any(Object),
+    expect.any(Object),
+  );
+  expect(exists).toHaveBeenCalledWith(filter);
+  expect(response.sendStatus).toHaveBeenCalledWith(404);
 });
