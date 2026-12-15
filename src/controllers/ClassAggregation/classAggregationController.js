@@ -9,11 +9,13 @@ const We = 0.1;
 // ---------------------- Helpers ----------------------
 async function getStudentsInGroup(groupId) {
   const { db } = mongoose.connection;
+  const id = new mongoose.Types.ObjectId(groupId);
+  // Groups page saves group_id/student_id; older seed data used groupId/studentId.
   const members = await db
     .collection('studentgroupmembers')
-    .find({ groupId: new mongoose.Types.ObjectId(groupId) })
+    .find({ $or: [{ group_id: id }, { groupId: id }] })
     .toArray();
-  return members.map((m) => m.studentId);
+  return members.map((m) => m.student_id ?? m.studentId).filter(Boolean);
 }
 
 async function getProfile(studentId) {
@@ -71,11 +73,12 @@ async function listClassesForRequestor(requestor, db = mongoose.connection.db) {
   const isAdmin = ADMIN_ROLES.has(requestor?.role);
   const filter = isAdmin ? {} : { educator_id: new mongoose.Types.ObjectId(requestor.requestorId) };
   const groups = await db.collection('studentgroups').find(filter).sort({ name: 1 }).toArray();
+  const groupIds = groups.map((g) => g._id);
   const counts = await db
     .collection('studentgroupmembers')
     .aggregate([
-      { $match: { groupId: { $in: groups.map((g) => g._id) } } },
-      { $group: { _id: '$groupId', n: { $sum: 1 } } },
+      { $match: { $or: [{ group_id: { $in: groupIds } }, { groupId: { $in: groupIds } }] } },
+      { $group: { _id: { $ifNull: ['$group_id', '$groupId'] }, n: { $sum: 1 } } },
     ])
     .toArray();
   const countById = new Map(counts.map((row) => [String(row._id), row.n]));

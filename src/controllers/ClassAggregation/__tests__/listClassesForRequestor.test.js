@@ -5,7 +5,7 @@ const GROUP_B = { _id: '696343b08a85aa9b576bf87d', name: 'Science' };
 const EDUCATOR_ID = '688530bf2ce9cd0065ed008d';
 
 const fakeDb = (groups, counts) => {
-  const calls = { filter: null };
+  const calls = { filter: null, pipeline: null };
   return {
     calls,
     collection: (name) =>
@@ -16,7 +16,12 @@ const fakeDb = (groups, counts) => {
               return { sort: () => ({ toArray: async () => groups }) };
             },
           }
-        : { aggregate: () => ({ toArray: async () => counts }) },
+        : {
+            aggregate: (pipeline) => {
+              calls.pipeline = pipeline;
+              return { toArray: async () => counts };
+            },
+          },
   };
 };
 
@@ -38,5 +43,17 @@ describe('listClassesForRequestor', () => {
     const db = fakeDb([GROUP_A], []);
     await listClassesForRequestor({ requestorId: EDUCATOR_ID, role: 'Educator' }, db);
     expect(String(db.calls.filter.educator_id)).toBe(EDUCATOR_ID);
+  });
+
+  it('counts members saved by the Groups page (group_id) and older ones (groupId)', async () => {
+    const db = fakeDb([GROUP_A], [{ _id: GROUP_A._id, n: 3 }]);
+    const result = await listClassesForRequestor({ requestorId: EDUCATOR_ID, role: 'Owner' }, db);
+    const [match, group] = db.calls.pipeline;
+    expect(match.$match.$or).toEqual([
+      { group_id: { $in: [GROUP_A._id] } },
+      { groupId: { $in: [GROUP_A._id] } },
+    ]);
+    expect(group.$group._id).toEqual({ $ifNull: ['$group_id', '$groupId'] });
+    expect(result[0].totalStudents).toBe(3);
   });
 });
