@@ -4,9 +4,11 @@ const routes = function () {
   const activityLogRouter = express.Router();
   const controller = require('../controllers/activityLogController')();
 
+  activityLogRouter.get('/support/students', controller.fetchAssignedSupportStudents);
+
   activityLogRouter.get(
     ['/educator/daily-log/:studentId', '/support/daily-log/:studentId'],
-    controller.fetchStudentDailyLogsByStaff
+    controller.fetchStudentDailyLogsByStaff,
   );
 
   activityLogRouter
@@ -14,9 +16,7 @@ const routes = function () {
     .get(controller.fetchStudentDailyLog)
     .post(controller.createStudentDailyLog);
 
-  activityLogRouter
-    .route('/student/daily-log/:logId')
-    .put(controller.updateStudentDailyLog);
+  activityLogRouter.route('/student/daily-log/:logId').put(controller.updateStudentDailyLog);
 
   return activityLogRouter;
 };
