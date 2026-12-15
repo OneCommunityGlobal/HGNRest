@@ -491,8 +491,8 @@ describe('userProfileController targeted coverage tests', () => {
     );
 
     expect(MockUserProfile.findOne).toHaveBeenLastCalledWith({
-      firstName: { $eq: 'Existing' },
-      lastName: { $eq: 'Person' },
+      firstName: { $regex: '^Existing$' },
+      lastName: { $regex: '^Person$' },
     });
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'name' }));

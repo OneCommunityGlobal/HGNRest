@@ -1263,8 +1263,8 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       !verifiedIdentity &&
       !allowsDuplicateName &&
       (await UserProfile.findOne({
-        firstName: { $eq: firstName },
-        lastName: { $eq: lastName },
+        firstName: { $regex: escapeRegex(firstName) },
+        lastName: { $regex: escapeRegex(lastName) },
       }))
     ) {
       res.status(400).send({
