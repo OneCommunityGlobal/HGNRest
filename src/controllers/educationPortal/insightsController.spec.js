@@ -82,6 +82,23 @@ describe('insightsController.getInsights', () => {
     expect(EducationTask.aggregate).not.toHaveBeenCalled();
   });
 
+  it.each(['Volunteer', 'Mentor', 'Core Team', undefined])(
+    'returns 403 for a non-educator role (%s)',
+    async (role) => {
+      const res = mockRes();
+      await getInsights(reqAs({ requestorId: 'u1', role }), res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(EducationTask.aggregate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not serve a cached result to a non-educator role', async () => {
+    cache.analytics.set('educationPortal:insights:v1', { summary: {} });
+    const res = mockRes();
+    await getInsights(reqAs({ requestorId: 'u1', role: 'Volunteer' }), res);
+    expect(res.status).toHaveBeenCalledWith(403);
+  });
+
   it('builds insights with database aggregations and query time limits', async () => {
     mockHappyPath();
     const res = mockRes();

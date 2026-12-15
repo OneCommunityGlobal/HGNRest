@@ -22,6 +22,9 @@ const isProduction = () => process.env.NODE_ENV === 'production';
 // (10 minutes by default). Pass ?refresh=true to rebuild it.
 const CACHE_KEY = 'educationPortal:insights:v1';
 const OBJECT_ID_PATTERN = /^[a-f0-9]{24}$/i;
+// The response includes student names and scores, so only these roles may
+// read it. Same allow-list as group management in routes/educatorGroupRoutes.js.
+const INSIGHTS_ROLES = new Set(['Educator', 'Manager', 'Administrator', 'Owner']);
 
 const insightsController = function () {
   /**
@@ -33,8 +36,8 @@ const insightsController = function () {
     if (!requestor?.requestorId) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-    if (String(requestor.role || '').toLowerCase() === 'student') {
-      return res.status(403).json({ error: 'Students cannot view class insights' });
+    if (!INSIGHTS_ROLES.has(requestor.role)) {
+      return res.status(403).json({ error: 'Forbidden: insufficient role privileges' });
     }
 
     if (req.query?.refresh !== 'true') {

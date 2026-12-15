@@ -7,7 +7,7 @@ const routes = function () {
   /**
    * @route   GET /api/educator/insights
    * @desc    Key Insights widget data (summary cards, top students, life strategy impact)
-   * @access  Authenticated, non-student users
+   * @access  Educator, Manager, Administrator, Owner
    */
   insightsRouter.route('/').get(controller.getInsights);
 
