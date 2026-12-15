@@ -196,15 +196,17 @@ const applyRequestChanges = (submission, { collaborativeFeedback, reviewerId, no
 };
 
 const maybeStartReview = (target) => {
-  if (target.reviewStatus === 'pending_review' || target.reviewStatus === 'not_submitted') {
-    // Align legacy "completed" tasks that never set reviewStatus.
-    if (target.status === 'completed' || target.status === 'submitted') {
-      target.reviewStatus = 'in_review';
-      target.reviewStartedAt = new Date();
-    } else if (target.reviewStatus === 'pending_review') {
-      target.reviewStatus = 'in_review';
-      target.reviewStartedAt = new Date();
-    }
+  // Align legacy completed/submitted tasks and pending_review drafts.
+  if (target.reviewStatus !== 'pending_review' && target.reviewStatus !== 'not_submitted') {
+    return;
+  }
+  const shouldStart =
+    target.reviewStatus === 'pending_review' ||
+    target.status === 'completed' ||
+    target.status === 'submitted';
+  if (shouldStart) {
+    target.reviewStatus = 'in_review';
+    target.reviewStartedAt = new Date();
   }
 };
 

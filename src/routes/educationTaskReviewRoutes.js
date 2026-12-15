@@ -4,7 +4,7 @@ const educationTaskReviewController = require('../controllers/educationTaskRevie
 const router = express.Router();
 const controller = educationTaskReviewController();
 
-const EDUCATOR_ROLES = [
+const EDUCATOR_ROLES = new Set([
   'admin',
   'educator',
   'Educator',
@@ -14,14 +14,14 @@ const EDUCATOR_ROLES = [
   'Owner',
   'Administrator',
   'Manager',
-];
+]);
 
 const requireEducatorRole = (req, res, next) => {
   const requestor = req.body?.requestor;
   if (!requestor?.requestorId) {
     return res.status(401).json({ message: 'Authentication required' });
   }
-  if (!EDUCATOR_ROLES.includes(requestor.role)) {
+  if (!EDUCATOR_ROLES.has(requestor.role)) {
     return res.status(403).json({
       message: 'Insufficient permissions. Educator, admin, teacher, or owner role required.',
       receivedRole: requestor.role,
