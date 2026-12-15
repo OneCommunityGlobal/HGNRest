@@ -6,6 +6,8 @@ const {
   highestUnreadClassification,
 } = require('../utilities/profileNoteUnread');
 
+const HTTP_NO_CONTENT = 204;
+const HTTP_CONFLICT = 409;
 const PAGE_SIZE = 25;
 const MAX_ACKNOWLEDGEMENTS = 25;
 const NOTE_FIELDS =
@@ -30,6 +32,103 @@ function handle(handler) {
 
 function noteDetails(query) {
   return query.select(NOTE_FIELDS).populate('createdBy editedBy', 'firstName lastName').lean();
+}
+
+function registerNoteMutations(router, notes) {
+  router.post(
+    '/',
+    handle(async (req, res) => {
+      const { actorId, subjectId, canEdit } = res.locals.profileNotes;
+      if (!canEdit) return res.sendStatus(403);
+      const content = noteContent(req.body);
+      if (!content || req.body.confirmed !== true) return res.sendStatus(400);
+      const note = await notes.create({
+        ...content,
+        subjectId,
+        createdBy: actorId,
+        confirmedAt: new Date(),
+      });
+      return res.status(201).json(await noteDetails(notes.findById(note._id)));
+    }),
+  );
+
+  router.patch(
+    '/:noteId',
+    handle(async (req, res) => {
+      const { actorId, subjectId, canEdit } = res.locals.profileNotes;
+      if (!canEdit) return res.sendStatus(403);
+      const { noteId } = req.params;
+      const content = noteContent(req.body);
+      if (
+        !isId(noteId) ||
+        !content ||
+        !isRevision(req.body.revision) ||
+        req.body.confirmed !== true
+      ) {
+        return res.sendStatus(400);
+      }
+      const note = await noteDetails(
+        notes.findOneAndUpdate(
+          { _id: noteId, subjectId, deletedAt: null, revision: req.body.revision },
+          {
+            $set: { ...content, editedBy: actorId, confirmedAt: new Date() },
+            $inc: { revision: 1 },
+          },
+          { new: true, runValidators: true },
+        ),
+      );
+      if (note) return res.json(note);
+      return res.sendStatus(
+        (await notes.exists({ _id: noteId, subjectId, deletedAt: null })) ? HTTP_CONFLICT : 404,
+      );
+    }),
+  );
+
+  router.delete(
+    '/:noteId',
+    handle(async (req, res) => {
+      const { actorId, subjectId, canEdit } = res.locals.profileNotes;
+      if (!canEdit) return res.sendStatus(403);
+      const { noteId } = req.params;
+      const revision = req.body?.revision;
+      if (!isId(noteId) || !isRevision(revision)) return res.sendStatus(400);
+
+      const target = { _id: noteId, subjectId, deletedAt: null };
+      const deleted = await notes.findOneAndUpdate(
+        { ...target, revision },
+        { $set: { deletedAt: new Date(), deletedBy: actorId }, $inc: { revision: 1 } },
+      );
+      if (deleted) return res.sendStatus(HTTP_NO_CONTENT);
+      return res.sendStatus((await notes.exists(target)) ? HTTP_CONFLICT : 404);
+    }),
+  );
+
+  router.post(
+    '/read',
+    handle(async (req, res) => {
+      const { subjectId, isSubject } = res.locals.profileNotes;
+      if (!isSubject) return res.sendStatus(403);
+      const entries = req.body?.notes;
+      if (
+        !Array.isArray(entries) ||
+        !entries.length ||
+        entries.length > MAX_ACKNOWLEDGEMENTS ||
+        entries.some((entry) => !isId(entry?.id) || !isRevision(entry.revision))
+      ) {
+        return res.sendStatus(400);
+      }
+      await notes.bulkWrite(
+        entries.map(({ id, revision }) => ({
+          updateOne: {
+            filter: acknowledgementFilter(subjectId, id, revision),
+            update: { $set: { acknowledgedRevision: revision } },
+            timestamps: false,
+          },
+        })),
+      );
+      return res.sendStatus(HTTP_NO_CONTENT);
+    }),
+  );
 }
 
 // Mount beneath the authenticated /userProfile/:subjectId/notes route.
@@ -102,100 +201,7 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
     }),
   );
 
-  router.post(
-    '/',
-    handle(async (req, res) => {
-      const { actorId, subjectId, canEdit } = res.locals.profileNotes;
-      if (!canEdit) return res.sendStatus(403);
-      const content = noteContent(req.body);
-      if (!content || req.body.confirmed !== true) return res.sendStatus(400);
-      const note = await notes.create({
-        ...content,
-        subjectId,
-        createdBy: actorId,
-        confirmedAt: new Date(),
-      });
-      return res.status(201).json(await noteDetails(notes.findById(note._id)));
-    }),
-  );
-
-  router.patch(
-    '/:noteId',
-    handle(async (req, res) => {
-      const { actorId, subjectId, canEdit } = res.locals.profileNotes;
-      if (!canEdit) return res.sendStatus(403);
-      const { noteId } = req.params;
-      const content = noteContent(req.body);
-      if (
-        !isId(noteId) ||
-        !content ||
-        !isRevision(req.body.revision) ||
-        req.body.confirmed !== true
-      ) {
-        return res.sendStatus(400);
-      }
-      const note = await noteDetails(
-        notes.findOneAndUpdate(
-          { _id: noteId, subjectId, deletedAt: null, revision: req.body.revision },
-          {
-            $set: { ...content, editedBy: actorId, confirmedAt: new Date() },
-            $inc: { revision: 1 },
-          },
-          { new: true, runValidators: true },
-        ),
-      );
-      if (note) return res.json(note);
-      return res.sendStatus(
-        (await notes.exists({ _id: noteId, subjectId, deletedAt: null })) ? 409 : 404,
-      );
-    }),
-  );
-
-  router.delete(
-    '/:noteId',
-    handle(async (req, res) => {
-      const { actorId, subjectId, canEdit } = res.locals.profileNotes;
-      if (!canEdit) return res.sendStatus(403);
-      const { noteId } = req.params;
-      const revision = req.body?.revision;
-      if (!isId(noteId) || !isRevision(revision)) return res.sendStatus(400);
-
-      const target = { _id: noteId, subjectId, deletedAt: null };
-      const deleted = await notes.findOneAndUpdate(
-        { ...target, revision },
-        { $set: { deletedAt: new Date(), deletedBy: actorId }, $inc: { revision: 1 } },
-      );
-      if (deleted) return res.sendStatus(204);
-      return res.sendStatus((await notes.exists(target)) ? 409 : 404);
-    }),
-  );
-
-  router.post(
-    '/read',
-    handle(async (req, res) => {
-      const { subjectId, isSubject } = res.locals.profileNotes;
-      if (!isSubject) return res.sendStatus(403);
-      const entries = req.body?.notes;
-      if (
-        !Array.isArray(entries) ||
-        !entries.length ||
-        entries.length > MAX_ACKNOWLEDGEMENTS ||
-        entries.some((entry) => !isId(entry?.id) || !isRevision(entry.revision))
-      ) {
-        return res.sendStatus(400);
-      }
-      await notes.bulkWrite(
-        entries.map(({ id, revision }) => ({
-          updateOne: {
-            filter: acknowledgementFilter(subjectId, id, revision),
-            update: { $set: { acknowledgedRevision: revision } },
-            timestamps: false,
-          },
-        })),
-      );
-      return res.sendStatus(204);
-    }),
-  );
+  registerNoteMutations(router, notes);
 
   return router;
 };
