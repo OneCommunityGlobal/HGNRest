@@ -1226,7 +1226,13 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       req.body.email = req.body.email.trim().toLowerCase();
     }
 
-    const userByEmail = await validateUserEmail(req.body.email);
+    const { firstName, lastName, email, allowsDuplicateName } = req.body;
+    if (!verifiedIdentity && (typeof firstName !== 'string' || typeof lastName !== 'string')) {
+      res.status(400).send({ error: 'First and last names must be text.', type: 'name' });
+      return;
+    }
+
+    const userByEmail = await validateUserEmail(email);
     const sendDuplicateEmail = () => {
       res.status(400).send({
         error: 'That email address is already in use. Please choose another email address.',
@@ -1255,8 +1261,11 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     // Multiple Dev accounts linked to the same identity intentionally share its verified name.
     if (
       !verifiedIdentity &&
-      !req.body.allowsDuplicateName &&
-      (await UserProfile.findOne({ firstName: req.body.firstName, lastName: req.body.lastName }))
+      !allowsDuplicateName &&
+      (await UserProfile.findOne({
+        firstName: { $eq: firstName },
+        lastName: { $eq: lastName },
+      }))
     ) {
       res.status(400).send({
         error: 'That name is already in use. Please confirm if you want to use this name.',

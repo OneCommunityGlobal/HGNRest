@@ -471,6 +471,47 @@ describe('userProfileController targeted coverage tests', () => {
     expect(mockVerifyToken).not.toHaveBeenCalled();
   });
 
+  test('postUserProfile rejects non-text names before querying for duplicates', async () => {
+    const res = makeRes();
+    await controller.postUserProfile(
+      { body: { firstName: { name: 'Dev' }, lastName: 'Person', email: 'dev@example.com' } },
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(MockUserProfile.findOne).not.toHaveBeenCalled();
+  });
+
+  test('postUserProfile still checks for duplicate names in the standard flow', async () => {
+    MockUserProfile.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: validUserId });
+    const res = makeRes();
+    await controller.postUserProfile(
+      { body: { firstName: 'Existing', lastName: 'Person', email: 'new@example.com' } },
+      res,
+    );
+
+    expect(MockUserProfile.findOne).toHaveBeenLastCalledWith({
+      firstName: { $eq: 'Existing' },
+      lastName: { $eq: 'Person' },
+    });
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'name' }));
+  });
+
+  test('postUserProfile requires a separate sign-in email after verification', async () => {
+    mockIsProdIdentityEnforced.mockReturnValue(true);
+    mockVerifyToken.mockReturnValue({ ok: true, identity: { email: 'verified@example.com' } });
+    const res = makeRes();
+    await controller.postUserProfile(
+      { body: { productionVerificationToken: 'token', email: ' ' } },
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'email' }));
+    expect(MockUserProfile.findOne).not.toHaveBeenCalled();
+  });
+
   test('changeUserStatus blocks activation when user was deactivated by production sync', async () => {
     mockIsProdIdentityEnforced.mockReturnValue(true);
 
