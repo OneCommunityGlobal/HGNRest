@@ -1353,13 +1353,13 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         req.body.requestor.requestorId,
         userId,
       );
-      const canEditBio = await hasPermission(req.body.requestor, 'putUserProfileImportantInfo');
+      const canToggleRequestBio = await hasPermission(req.body.requestor, 'requestBio');
 
       if (!canEditProtectedAccount) {
         return res.status(403).json({ error: 'Permission denied to toggle bio.' });
       }
 
-      if (!canEditBio) {
+      if (!canToggleRequestBio) {
         return res.status(403).json({ error: 'Permission denied to toggle bio.' });
       }
 
