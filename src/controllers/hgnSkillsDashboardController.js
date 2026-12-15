@@ -7,8 +7,8 @@ const { CALL_DAYS, normalizeSlot, normalizeCallTime } = require('../utilities/hg
 
 const DASHBOARD_PERMISSION = 'accessHgnSkillsDashboard';
 // Core Team can view the dashboard; only Administrators and Owners may edit it.
-const EDITOR_ROLES = ['Administrator', 'Owner'];
-const TEAM_ROLES = ['Manager', 'Assistant Manager', 'Volunteer'];
+const EDITOR_ROLES = new Set(['Administrator', 'Owner']);
+const TEAM_ROLES = new Set(['Manager', 'Assistant Manager', 'Volunteer']);
 
 const getEmail = (email) => email?.toLowerCase();
 
@@ -218,52 +218,60 @@ const isAuthorized = async (requestor) => {
   return hasPermission(String(requestorId), DASHBOARD_PERMISSION);
 };
 
-const canEdit = (requestor) => EDITOR_ROLES.includes(requestor?.role);
+const canEdit = (requestor) => EDITOR_ROLES.has(requestor?.role);
+
+const CALL_TIME_ERROR =
+  'Call time must be { day, slot } with a Monday-Wednesday day and a 5AM-8PM slot';
+
+// Each field parser adds to $set / $unset and returns an error message or null.
+const applyTeamRole = (teamRole, { $set, $unset }) => {
+  if (teamRole === '' || teamRole === null) {
+    $unset.teamRole = '';
+    return null;
+  }
+  if (!TEAM_ROLES.has(teamRole)) return 'Invalid team role';
+  $set.teamRole = teamRole;
+  return null;
+};
+
+const applyTeamNotes = (teamNotes, { $set }) => {
+  if (typeof teamNotes !== 'string') return 'Team notes must be text';
+  $set.teamNotes = teamNotes.trim();
+  return null;
+};
+
+// null clears the assigned call time.
+const applyCallTime = (callTime, { $set, $unset }) => {
+  if (callTime === null) {
+    $unset.callTime = '';
+    return null;
+  }
+  const { day, slot } = callTime || {};
+  const normalizedSlot = normalizeSlot(slot);
+  if (!CALL_DAYS.includes(day) || !normalizedSlot) return CALL_TIME_ERROR;
+  $set.callTime = { day, slot: normalizedSlot };
+  return null;
+};
+
+const FIELD_PARSERS = {
+  teamRole: applyTeamRole,
+  teamNotes: applyTeamNotes,
+  callTime: applyCallTime,
+};
 
 // Builds the $set / $unset update from the request body.
-// Returns { error } when a field is invalid.
+// Returns { update } or { error } when a field is invalid.
 const buildMetadataUpdate = (body) => {
-  const $set = {};
-  const $unset = {};
-  const has = (field) => Object.prototype.hasOwnProperty.call(body, field);
+  const changes = { $set: {}, $unset: {} };
+  const fields = Object.keys(FIELD_PARSERS).filter((field) => Object.hasOwn(body, field));
 
-  if (has('teamRole')) {
-    const { teamRole } = body;
-    if (teamRole === '' || teamRole === null) {
-      $unset.teamRole = '';
-    } else if (TEAM_ROLES.includes(teamRole)) {
-      $set.teamRole = teamRole;
-    } else {
-      return { error: 'Invalid team role' };
-    }
-  }
+  const error = fields.map((field) => FIELD_PARSERS[field](body[field], changes)).find(Boolean);
 
-  if (has('teamNotes')) {
-    if (typeof body.teamNotes !== 'string') {
-      return { error: 'Team notes must be text' };
-    }
-    $set.teamNotes = body.teamNotes.trim();
-  }
+  if (error) return { error };
 
-  if (has('callTime')) {
-    // null clears the assigned call time.
-    if (body.callTime === null) {
-      $unset.callTime = '';
-    } else {
-      const { day, slot } = body.callTime || {};
-      const normalizedSlot = normalizeSlot(slot);
-      if (!CALL_DAYS.includes(day) || !normalizedSlot) {
-        return {
-          error: 'Call time must be { day, slot } with a Monday-Wednesday day and a 5AM-8PM slot',
-        };
-      }
-      $set.callTime = { day, slot: normalizedSlot };
-    }
-  }
-
-  const update = {};
-  if (Object.keys($set).length) update.$set = $set;
-  if (Object.keys($unset).length) update.$unset = $unset;
+  const update = Object.fromEntries(
+    Object.entries(changes).filter(([, values]) => Object.keys(values).length > 0),
+  );
 
   return Object.keys(update).length ? { update } : { error: 'No valid fields provided' };
 };

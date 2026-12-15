@@ -31,7 +31,7 @@ const SLOT_PATTERN = /^(\d{1,2})(AM|PM)-(\d{1,2})(AM|PM)$/i;
 // ' 5AM- 6AM' / '5am - 6am' / '5AM-6AM' -> '5AM-6AM'; anything else -> null.
 const normalizeSlot = (value) => {
   if (typeof value !== 'string') return null;
-  const match = value.replace(/\s+/g, '').match(SLOT_PATTERN);
+  const match = SLOT_PATTERN.exec(value.replace(/\s+/g, ''));
   if (!match) return null;
   const [, startHour, startPeriod] = match;
   const slot = slotFromStartHour(toHour24(startHour, startPeriod));
@@ -43,7 +43,7 @@ const normalizeSlot = (value) => {
 // Convert them when they line up with exactly one slot; otherwise treat them as unassigned.
 const legacyToSlot = ({ startTime, endTime } = {}) => {
   const parse = (time) => {
-    const match = typeof time === 'string' && time.match(/^(\d{2}):(\d{2})$/);
+    const match = typeof time === 'string' && /^(\d{2}):(\d{2})$/.exec(time);
     return match ? { hour: Number(match[1]), minute: Number(match[2]) } : null;
   };
   const start = parse(startTime);
