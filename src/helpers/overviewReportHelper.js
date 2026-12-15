@@ -7,6 +7,11 @@
 const moment = require('moment');
 const Team = require('../models/team');
 const UserProfile = require('../models/userProfile');
+const {
+  getReportUserMatch,
+  getCompanyDayRange,
+  getSubmittedSummaryCondition,
+} = require('../utilities/weeklySummaryReportScope');
 const TimeEntries = require('../models/timeentry');
 const Task = require('../models/task');
 const Project = require('../models/project');
@@ -2681,76 +2686,67 @@ const overviewReportHelper = function () {
     return { count: currentCount };
   }
 
+  /**
+   * Counts weekly summaries submitted for the weeks in a date range, using the
+   * same rules as the Weekly Summaries Report so the two pages match:
+   * - a summary belongs to the week it was written for (its dueDate), not the
+   *   day it was uploaded, so late or edited summaries stay in their week;
+   * - only users the report lists are counted (active users, plus users who
+   *   left during the range; paused users are excluded);
+   * - dates are full Pacific-time days, correct across daylight saving time.
+   *
+   * @param {string} startDate YYYY-MM-DD
+   * @param {string} endDate YYYY-MM-DD
+   * @param {string} [comparisonStartDate] YYYY-MM-DD
+   * @param {string} [comparisonEndDate] YYYY-MM-DD
+   */
   const getTotalSummariesSubmitted = async (
     startDate,
     endDate,
     comparisonStartDate,
     comparisonEndDate,
   ) => {
-    // Helper function to count summaries submitted within a date range
-    const getSummariesCount = async (start, end) =>
-      UserProfile.aggregate([
+    const getSummariesCount = async (rangeStart, rangeEnd) => {
+      const { start, end } = getCompanyDayRange(rangeStart, rangeEnd);
+
+      const result = await UserProfile.aggregate([
+        { $match: getReportUserMatch(start, end) },
         {
-          // Stage 1: Match users who have weeklySummaries array
-          $match: {
-            weeklySummaries: { $exists: true, $ne: [] },
-          },
-        },
-        {
-          // Stage 2: Project only the summaries that meet ALL criteria
           $project: {
-            validSummaries: {
-              $filter: {
-                input: '$weeklySummaries',
-                as: 'summary',
-                cond: {
-                  $and: [
-                    // Condition 1: Summary content is not empty
-                    { $ne: ['$$summary.summary', ''] },
-                    { $ne: ['$$summary.summary', null] },
-                    // Condition 2: uploadDate field exists
-                    { $ne: ['$$summary.uploadDate', null] },
-                    // Condition 3: uploadDate is within the date range
-                    { $gte: ['$$summary.uploadDate', new Date(start)] },
-                    { $lte: ['$$summary.uploadDate', new Date(end)] },
-                  ],
+            summaryCount: {
+              $size: {
+                $filter: {
+                  input: { $ifNull: ['$weeklySummaries', []] },
+                  as: 'summary',
+                  cond: getSubmittedSummaryCondition('$$summary', start, end),
                 },
               },
             },
           },
         },
-        {
-          // Stage 3: Count the valid summaries for each user
-          $project: {
-            summaryCount: { $size: '$validSummaries' },
-          },
-        },
-        {
-          // Stage 4: Sum across all users
-          $group: {
-            _id: null,
-            totalSummaries: { $sum: '$summaryCount' },
-          },
-        },
+        { $group: { _id: null, totalSummaries: { $sum: '$summaryCount' } } },
       ]);
 
-    // Get summaries count for the current date range
-    const currentSummaries = await getSummariesCount(startDate, endDate);
-    const totalCurrentSummaries = currentSummaries[0]?.totalSummaries || 0;
+      return result[0]?.totalSummaries || 0;
+    };
 
-    // If comparison dates are provided, calculate the comparison percentage
+    const totalCurrentSummaries = await getSummariesCount(startDate, endDate);
+
     if (comparisonStartDate && comparisonEndDate) {
-      const comparisonSummaries = await getSummariesCount(comparisonStartDate, comparisonEndDate);
-      const totalComparisonSummaries = comparisonSummaries[0]?.totalSummaries || 0;
-      const comparisonPercentage = calculateGrowthPercentage(
-        totalCurrentSummaries,
-        totalComparisonSummaries,
+      const totalComparisonSummaries = await getSummariesCount(
+        comparisonStartDate,
+        comparisonEndDate,
       );
 
-      return { count: totalCurrentSummaries, comparisonPercentage };
+      return {
+        count: totalCurrentSummaries,
+        comparisonPercentage: calculateGrowthPercentage(
+          totalCurrentSummaries,
+          totalComparisonSummaries,
+        ),
+      };
     }
 
-    // If no comparison dates, return only the count
     return { count: totalCurrentSummaries };
   };
 

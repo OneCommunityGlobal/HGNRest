@@ -259,11 +259,12 @@ const reportsController = function () {
           isoComparisonStartDate,
           isoComparisonEndDate,
         ),
+        // Takes the YYYY-MM-DD strings so it can build Pacific-time day bounds itself.
         overviewReportHelper.getTotalSummariesSubmitted(
-          isoStartDate,
-          isoEndDate,
-          isoComparisonStartDate,
-          isoComparisonEndDate,
+          startDate,
+          endDate,
+          comparisonStartDate,
+          comparisonEndDate,
         ),
       ]);
 
