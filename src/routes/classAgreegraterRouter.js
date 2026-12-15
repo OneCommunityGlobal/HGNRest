@@ -72,7 +72,8 @@ router.get('/class/:classId', async (req, res) => {
       className: group.name,
       totalStudents: students.length,
       classPerformance,
-      performanceCategory: performanceCategory(classPerformance),
+      performanceCategory:
+        classPerformance === null ? 'No data' : performanceCategory(classPerformance),
       students,
     });
   } catch (err) {

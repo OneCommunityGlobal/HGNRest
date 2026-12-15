@@ -61,7 +61,8 @@ async function computeGroupPerformance(groupId) {
   const scores = await Promise.all(studentIds.map((id) => computeStudentScore(id)));
   const validScores = scores.filter((s) => s !== null);
 
-  if (validScores.length === 0) return 0;
+  // No student in the class has progress data yet: report no score instead of 0.
+  if (validScores.length === 0) return null;
   return validScores.reduce((a, b) => a + b, 0) / validScores.length;
 }
 
