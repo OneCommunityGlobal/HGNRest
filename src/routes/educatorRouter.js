@@ -12,6 +12,9 @@ const LessonPlan = require('../models/lessonPlan');
 const EducationTask = require('../models/educationTask');
 const UserProfile = require('../models/userProfile');
 const LessonPlanLog = require('../models/lessonPlanLog');
+const AtomTaskTemplate = require('../models/atomTaskTemplate');
+const Atom = require('../models/atom');
+const Progress = require('../models/progress');
 
 const lessonPlanController = require('../controllers/lessonPlanController');
 
@@ -50,6 +53,40 @@ const upsertAssignments = async (operations) => {
     if (existing.some((found) => !found)) throw error;
     return error.result;
   }
+};
+
+// Resolve raw references before population can hide dangling prerequisite IDs.
+const uniqueReferenceIds = (references) => {
+  if (!Array.isArray(references) || references.some((id) => !/^[a-f\d]{24}$/i.test(String(id)))) {
+    throw new Error('Lesson plan contains an invalid prerequisite reference.');
+  }
+  return [...new Set(references.map((id) => String(id).toLowerCase()))];
+};
+
+const findReferencedDocuments = async (Model, ids) => {
+  const documents = await Model.find({ _id: { $in: ids } });
+  const foundIds = new Set(documents.map((document) => String(document._id).toLowerCase()));
+  if (ids.some((id) => !foundIds.has(id))) {
+    throw new Error('Lesson plan contains a missing prerequisite reference.');
+  }
+  return documents;
+};
+
+const getPlanPrerequisites = async (lessonPlan) => {
+  const templateIds = uniqueReferenceIds(
+    lessonPlan.atomTasks === undefined ? [] : lessonPlan.atomTasks,
+  );
+  if (!templateIds.length) return [];
+  const templates = await findReferencedDocuments(AtomTaskTemplate, templateIds);
+  const atomIds = uniqueReferenceIds(templates.map((template) => template.atomId));
+  const atoms = await findReferencedDocuments(Atom, atomIds);
+  const prerequisiteIds = uniqueReferenceIds(
+    atoms.flatMap((atom) =>
+      uniqueReferenceIds(atom.prerequisites === undefined ? [] : atom.prerequisites),
+    ),
+  );
+  if (prerequisiteIds.length) await findReferencedDocuments(Atom, prerequisiteIds);
+  return prerequisiteIds;
 };
 
 /**
@@ -102,6 +139,7 @@ router.post('/assign-tasks', async (req, res) => {
     }
 
     const eligibleStudents = await UserProfile.find({
+      'educationProfiles.student.cohortId': { $exists: true, $type: 'objectId' },
       isActive: true,
       role: { $nin: ['Administrator', 'Owner', 'Manager'] },
     });
@@ -110,6 +148,23 @@ router.post('/assign-tasks', async (req, res) => {
       return res.status(404).json({ message: 'No eligible students found to assign tasks to.' });
     }
 
+    // Plan-level prerequisites apply to all subtasks; no subtask-to-atom relationship is assumed.
+    const prerequisiteIds = await getPlanPrerequisites(lessonPlan);
+    const prerequisiteResults = await Promise.all(
+      eligibleStudents.map(async (student) => {
+        if (!prerequisiteIds.length) return true;
+        const completedProgress = await Progress.find({
+          studentId: student._id,
+          atomId: { $in: prerequisiteIds },
+          status: 'completed',
+        });
+        const completedIds = new Set(
+          completedProgress.map((progress) => String(progress.atomId).toLowerCase()),
+        );
+        return prerequisiteIds.every((id) => completedIds.has(id));
+      }),
+    );
+
     let assignedStudentCount = 0;
     let assignedCount = 0;
     let skippedCount = 0;
@@ -117,8 +172,8 @@ router.post('/assign-tasks', async (req, res) => {
 
     const assignerId = requestor.requestorId;
 
-    eligibleStudents.forEach((student) => {
-      const meetsPrerequisites = true;
+    eligibleStudents.forEach((student, index) => {
+      const meetsPrerequisites = prerequisiteResults[index];
 
       if (meetsPrerequisites) {
         if (lessonPlan.subTasks && lessonPlan.subTasks.length > 0) {

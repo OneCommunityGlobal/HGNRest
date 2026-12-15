@@ -10,6 +10,12 @@ jest.mock('../models/lessonPlan', () => ({ findById: jest.fn() }));
 jest.mock('../models/educationTask', () => ({ bulkWrite: jest.fn(), exists: jest.fn() }));
 jest.mock('../models/userProfile', () => ({ find: jest.fn() }));
 jest.mock('../models/lessonPlanLog', () => ({ create: jest.fn(), find: jest.fn() }));
+jest.mock('../models/atomTaskTemplate', () => ({ find: jest.fn() }));
+jest.mock('../models/atom', () => ({ find: jest.fn() }));
+jest.mock('../models/progress', () => ({ find: jest.fn() }));
+const AtomTaskTemplate = require('../models/atomTaskTemplate');
+const Atom = require('../models/atom');
+const Progress = require('../models/progress');
 const LessonPlan = require('../models/lessonPlan');
 const EducationTask = require('../models/educationTask');
 const ActualEducationTask = jest.requireActual('../models/educationTask');
@@ -73,6 +79,16 @@ beforeEach(() => {
 });
 
 describe('POST /api/educator/assign-tasks', () => {
+  it('queries only active enrolled students while excluding administrative roles', async () => {
+    expect((await assign()).status).toBe(200);
+    expect(UserProfile.find).toHaveBeenCalledTimes(1);
+    expect(UserProfile.find).toHaveBeenCalledWith({
+      'educationProfiles.student.cohortId': { $exists: true, $type: 'objectId' },
+      isActive: true,
+      role: { $nin: ['Administrator', 'Owner', 'Manager'] },
+    });
+  });
+
   it('counts inserted tasks and logs distinct students on initial assignment', async () => {
     const response = await assign();
     expect(response.status).toBe(200);
@@ -442,5 +458,107 @@ describe('assignment authorization', () => {
     LessonPlan.findById.mockResolvedValue(null);
     expect((await assign()).status).toBe(404);
     expectNoWrites();
+  });
+});
+
+describe('plan-level assignment prerequisites', () => {
+  const templateId = '507f1f77bcf86cd799439031';
+  const atomId = '507f1f77bcf86cd799439032';
+  const prerequisiteId = '507f1f77bcf86cd799439033';
+  const otherPrerequisiteId = '507f1f77bcf86cd799439034';
+
+  const configurePrerequisites = async (prerequisites = [prerequisiteId]) => {
+    const plan = await LessonPlan.findById();
+    plan.atomTasks = [templateId];
+    AtomTaskTemplate.find.mockResolvedValue([{ _id: templateId, atomId }]);
+    Atom.find.mockImplementation(async ({ _id: { $in: ids } }) =>
+      ids.map((id) => ({ _id: id, prerequisites: id === atomId ? prerequisites : [] })),
+    );
+    Progress.find.mockResolvedValue([]);
+    return plan;
+  };
+
+  it('assigns normally without configured atom tasks', async () => {
+    expect((await assign()).body).toEqual({ assignedCount: 4, skippedCount: 0 });
+    expect(AtomTaskTemplate.find).not.toHaveBeenCalled();
+    expect(Progress.find).not.toHaveBeenCalled();
+  });
+
+  it('assigns normally when referenced atoms have no prerequisites', async () => {
+    await configurePrerequisites([]);
+    expect((await assign()).body).toEqual({ assignedCount: 4, skippedCount: 0 });
+    expect(AtomTaskTemplate.find).toHaveBeenCalledWith({ _id: { $in: [templateId] } });
+    expect(Atom.find).toHaveBeenCalledWith({ _id: { $in: [atomId] } });
+    expect(Progress.find).not.toHaveBeenCalled();
+  });
+
+  it('assigns when all distinct prerequisites are completed', async () => {
+    await configurePrerequisites([prerequisiteId, otherPrerequisiteId, prerequisiteId]);
+    Progress.find.mockResolvedValue([{ atomId: prerequisiteId }, { atomId: otherPrerequisiteId }]);
+    expect((await assign()).body).toEqual({ assignedCount: 4, skippedCount: 0 });
+    expect(Progress.find).toHaveBeenCalledWith({
+      studentId: '507f1f77bcf86cd799439021',
+      atomId: { $in: [prerequisiteId, otherPrerequisiteId] },
+      status: 'completed',
+    });
+  });
+
+  it('skips incomplete students once each and preserves repeat assignment counts', async () => {
+    await configurePrerequisites([prerequisiteId, otherPrerequisiteId]);
+    Progress.find.mockImplementation(async ({ studentId }) =>
+      studentId === '507f1f77bcf86cd799439021'
+        ? [{ atomId: prerequisiteId }, { atomId: otherPrerequisiteId }]
+        : [{ atomId: prerequisiteId }, { atomId: prerequisiteId }],
+    );
+    expect((await assign()).body).toEqual({ assignedCount: 2, skippedCount: 1 });
+    expect((await assign()).body).toEqual({ assignedCount: 0, skippedCount: 1 });
+    expect(stored.size).toBe(2);
+    expect(LessonPlanLog.create).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ details: 'Assigned to 1 students. Skipped 1.' }),
+    );
+  });
+
+  it('skips all students with incomplete prerequisites without writing tasks', async () => {
+    await configurePrerequisites();
+    expect((await assign()).body).toEqual({ assignedCount: 0, skippedCount: 2 });
+    expect(EducationTask.bulkWrite).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'template',
+    'atom',
+    'prerequisite',
+    'progress',
+    'invalid reference',
+    'template lookup',
+    'atom lookup',
+    'invalid atom',
+    'invalid prerequisite',
+  ])('fails closed for %s lookup or reference failures before any writes', async (failure) => {
+    const plan = await configurePrerequisites();
+    if (failure === 'template') AtomTaskTemplate.find.mockResolvedValue([]);
+    if (failure === 'atom') Atom.find.mockResolvedValue([]);
+    if (failure === 'prerequisite') {
+      Atom.find
+        .mockResolvedValueOnce([{ _id: atomId, prerequisites: [prerequisiteId] }])
+        .mockResolvedValueOnce([]);
+    }
+    if (failure === 'progress') {
+      Progress.find
+        .mockResolvedValueOnce([{ atomId: prerequisiteId }])
+        .mockRejectedValueOnce(new Error('Lookup failed'));
+    }
+    if (failure === 'template lookup')
+      AtomTaskTemplate.find.mockRejectedValue(new Error('Lookup failed'));
+    if (failure === 'atom lookup') Atom.find.mockRejectedValue(new Error('Lookup failed'));
+    if (failure === 'invalid atom')
+      AtomTaskTemplate.find.mockResolvedValue([{ _id: templateId, atomId: null }]);
+    if (failure === 'invalid prerequisite')
+      Atom.find.mockResolvedValue([{ _id: atomId, prerequisites: [null] }]);
+    if (failure === 'invalid reference') plan.atomTasks = ['invalid'];
+    expect((await assign()).status).toBe(500);
+    expect(EducationTask.bulkWrite).not.toHaveBeenCalled();
+    expect(LessonPlanLog.create).not.toHaveBeenCalled();
   });
 });
