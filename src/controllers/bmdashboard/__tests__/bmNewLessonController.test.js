@@ -548,14 +548,18 @@ describe('bmNewLessonController', () => {
     });
 
     // --- Filter construction: valid projectId ---
-    it('should apply relatedProject filter when a valid projectId is given', async () => {
+    it('should apply the selected projectId to all lesson queries', async () => {
       mockReq.query = { projectId: VALID_PROJECT_ID };
 
       await controller.getLessonsLearnt(mockReq, mockRes);
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
-      const firstMatchStage = mockBuildingNewLesson.aggregate.mock.calls[0][0][0].$match;
-      expect(firstMatchStage.relatedProject).toBeDefined();
+      expect(mockBuildingNewLesson.aggregate).toHaveBeenCalledTimes(3);
+
+      mockBuildingNewLesson.aggregate.mock.calls.forEach(([pipeline]) => {
+        const matchStage = pipeline[0].$match;
+        expect(String(matchStage.relatedProject)).toBe(VALID_PROJECT_ID);
+      });
     });
 
     // --- Filter construction: date range ---

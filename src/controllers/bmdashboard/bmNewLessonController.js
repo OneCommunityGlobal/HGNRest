@@ -253,10 +253,12 @@ const bmNewLessonController = function (BuildingNewLesson) {
         return res.status(400).json({ error: 'Invalid endDate' });
       }
 
-      const filter = {
-        ...buildProjectIdFilter(projectId),
-        relatedProject: { $ne: TAG_STORAGE_PROJECT_ID },
-      };
+      const projectFilter =
+        projectId && projectId !== 'ALL'
+          ? buildProjectIdFilter(projectId)
+          : { relatedProject: { $ne: TAG_STORAGE_PROJECT_ID } };
+
+      const filter = { ...projectFilter };
       if (startDate || endDate) {
         filter.date = {};
         if (startDate) filter.date.$gte = new Date(startDate);
@@ -287,13 +289,11 @@ const bmNewLessonController = function (BuildingNewLesson) {
       const now = endDate ? new Date(endDate) : new Date();
       const year = now.getFullYear();
       const month = now.getMonth();
-      const projectFilter = buildProjectIdFilter(projectId);
 
       const thisMonthLessons = await BuildingNewLesson.aggregate([
         {
           $match: {
             ...projectFilter,
-            relatedProject: { $ne: TAG_STORAGE_PROJECT_ID },
             date: {
               $gte: new Date(year, month, 1),
               $lte: new Date(year, month + 1, 0, END_HOUR, END_MINUTE, END_SECOND),
@@ -307,7 +307,6 @@ const bmNewLessonController = function (BuildingNewLesson) {
         {
           $match: {
             ...projectFilter,
-            relatedProject: { $ne: TAG_STORAGE_PROJECT_ID },
             date: {
               $gte: new Date(year, month - 1, 1),
               $lte: new Date(year, month, 0, END_HOUR, END_MINUTE, END_SECOND),
