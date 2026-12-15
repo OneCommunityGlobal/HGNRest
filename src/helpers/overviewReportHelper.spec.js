@@ -305,6 +305,31 @@ describe('overviewReportHelper tests', () => {
         expect(result).toEqual({ current: 11 });
       },
     );
+
+    it("never excludes 'person' entryType time entries from worked hours (regression: previously excluded via $not/$nin, undercounting Total Hours Worked)", async () => {
+      let conditions;
+      jest.spyOn(UserProfile, 'aggregate').mockImplementation(async (pipeline) => {
+        const stage = pipeline.find((s) => s.$project?.timeEntryData?.$filter);
+        if (stage) conditions = stage.$project.timeEntryData.$filter.cond.$and;
+        return [{ totaltime_hrs: 0 }];
+      });
+
+      const { getTotalHoursWorked } = overviewReportHelper();
+      await getTotalHoursWorked('2026-07-19', '2026-07-25');
+
+      expect(conditions).toBeDefined();
+      const entryTypeConditions = conditions.filter((cond) =>
+        JSON.stringify(cond).includes('$$timeentry.entryType'),
+      );
+      entryTypeConditions.forEach((cond) => {
+        // No exclusion ($not / $nin) on entryType...
+        expect(JSON.stringify(cond)).not.toMatch(/"\$not"|"\$nin"/);
+        // ...and any inclusion list must contain 'person'.
+        if (cond.$in) expect(cond.$in[1]).toEqual(expect.arrayContaining(['person']));
+      });
+      // Inactive (deleted) time entries are still skipped.
+      expect(conditions).toContainEqual({ $ne: ['$$timeentry.isActive', false] });
+    });
   });
 
   // Runs the real aggregation against seeded data, so the inclusion/exclusion rules are
@@ -538,5 +563,94 @@ describe('getCommittedHoursStats', () => {
       { _id: '40', count: 0 },
       { _id: '40+', count: 0 },
     ]);
+  });
+});
+
+describe('getTotalSummariesSubmitted', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('returns the current count with no comparison percentage when comparison dates are omitted', async () => {
+    jest.spyOn(UserProfile, 'aggregate').mockResolvedValue([{ totalSummaries: 12 }]);
+
+    const { getTotalSummariesSubmitted } = overviewReportHelper();
+    const result = await getTotalSummariesSubmitted('2026-01-01', '2026-01-31');
+
+    expect(result).toEqual({ count: 12 });
+  });
+
+  it('returns 0 when the aggregation returns no matching documents', async () => {
+    jest.spyOn(UserProfile, 'aggregate').mockResolvedValue([]);
+
+    const { getTotalSummariesSubmitted } = overviewReportHelper();
+    const result = await getTotalSummariesSubmitted('2026-01-01', '2026-01-31');
+
+    expect(result).toEqual({ count: 0 });
+  });
+
+  it('returns a comparisonPercentage when comparison dates are provided', async () => {
+    const aggregateSpy = jest
+      .spyOn(UserProfile, 'aggregate')
+      .mockResolvedValueOnce([{ totalSummaries: 20 }])
+      .mockResolvedValueOnce([{ totalSummaries: 10 }]);
+
+    const { getTotalSummariesSubmitted } = overviewReportHelper();
+    const result = await getTotalSummariesSubmitted(
+      '2026-02-01',
+      '2026-02-28',
+      '2026-01-01',
+      '2026-01-31',
+    );
+
+    expect(aggregateSpy).toHaveBeenCalledTimes(2);
+    expect(result.count).toBe(20);
+    expect(result.comparisonPercentage).toBeDefined();
+  });
+});
+
+describe('getTeamMembersCount', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  // Same filters as the Active Volunteers card (getVolunteerNumberStats).
+  const ACTIVE_VOLUNTEER_FILTERS = {
+    isActive: true,
+    weeklycommittedHours: { $gte: 1 },
+    role: { $ne: 'Mentor' },
+  };
+  const facetResult = (total, inTeam) => [
+    { totalMembers: [{ count: total }], inTeam: [{ count: inTeam }] },
+  ];
+  const endDate = new Date('2026-11-21T23:59:59Z');
+  const comparisonEndDate = new Date('2026-11-14T23:59:59Z');
+
+  it('counts the current period with the Active Volunteers filters (no createdDate filter)', async () => {
+    const aggregateSpy = jest
+      .spyOn(UserProfile, 'aggregate')
+      .mockResolvedValueOnce(facetResult(2596, 1000))
+      .mockResolvedValueOnce(facetResult(2548, 961));
+
+    const { getTeamMembersCount } = overviewReportHelper();
+    const result = await getTeamMembersCount(endDate, comparisonEndDate);
+
+    expect(aggregateSpy.mock.calls[0][0][0].$match).toEqual(ACTIVE_VOLUNTEER_FILTERS);
+    expect(result.inTeam.count).toBe(1000);
+    expect(result.notInTeam.count).toBe(1596);
+    expect(result.inTeam.count + result.notInTeam.count).toBe(2596);
+  });
+
+  it('still limits the comparison period to members created by its end date', async () => {
+    const aggregateSpy = jest
+      .spyOn(UserProfile, 'aggregate')
+      .mockResolvedValueOnce(facetResult(2596, 1000))
+      .mockResolvedValueOnce(facetResult(2548, 961));
+
+    const { getTeamMembersCount } = overviewReportHelper();
+    await getTeamMembersCount(endDate, comparisonEndDate);
+
+    expect(aggregateSpy.mock.calls[1][0][0].$match).toEqual({
+      ...ACTIVE_VOLUNTEER_FILTERS,
+      $or: [{ createdDate: { $exists: false } }, { createdDate: { $lte: comparisonEndDate } }],
+    });
   });
 });

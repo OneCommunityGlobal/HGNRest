@@ -807,17 +807,53 @@ describe('Building Issue Controller', () => {
       expect(callArgs.projectId.$in).toContain(TEST_ISSUE_ID);
     });
 
-    it('should filter by startDate and endDate when provided', async () => {
-      req.query.startDate = '2022-01-01';
-      req.query.endDate = '2024-12-31';
-
+    it('shows issues open during the range: caps issueDate at the end date, no start filter', async () => {
+      req.query.startDate = '2026-11-11';
+      req.query.endDate = '2026-11-21';
       mockBuildingIssue.find.mockReturnValue(mockFindChain([]));
 
       await controller.getLongestOpenIssues(req, res);
 
       const callArgs = mockBuildingIssue.find.mock.calls[0][0];
-      expect(callArgs.issueDate.$gte).toEqual(new Date('2022-01-01'));
-      expect(callArgs.issueDate.$lte).toEqual(new Date('2024-12-31'));
+      expect(callArgs.issueDate.$gte).toBeUndefined();
+      expect(callArgs.issueDate.$lte).toBeInstanceOf(Date);
+      expect(callArgs.issueDate.$lte.getTime()).toBeGreaterThanOrEqual(
+        new Date('2026-11-21T00:00:00').getTime(),
+      );
+    });
+
+    it('keeps issues opened before the start date that are still open', async () => {
+      req.query.startDate = '2026-11-11';
+      req.query.endDate = '2026-11-21';
+      const openedLongAgo = {
+        _id: TEST_ISSUE_ID,
+        issueTitle: ['Elevator door not closing'],
+        issueDate: new Date('2024-11-19'),
+      };
+      mockBuildingIssue.find.mockReturnValue(mockFindChain([openedLongAgo]));
+
+      await controller.getLongestOpenIssues(req, res);
+
+      const callArgs = mockBuildingIssue.find.mock.calls[0][0];
+      expect(openedLongAgo.issueDate <= callArgs.issueDate.$lte).toBe(true);
+      expect(res.json.mock.calls[0][0].data[0].title).toBe('Elevator door not closing');
+    });
+
+    it('does not filter by a start date alone', async () => {
+      req.query.startDate = '2026-11-11';
+      mockBuildingIssue.find.mockReturnValue(mockFindChain([]));
+
+      await controller.getLongestOpenIssues(req, res);
+
+      expect(mockBuildingIssue.find).toHaveBeenCalledWith({ status: 'open' });
+    });
+
+    it('returns 400 for an invalid end date', async () => {
+      req.query.endDate = 'not-a-date';
+
+      await controller.getLongestOpenIssues(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
     });
 
     it('should return top 5 issues sorted by daysOpen', async () => {
@@ -898,17 +934,54 @@ describe('Building Issue Controller', () => {
       expect(callArgs.projectId.$in).toContain(TEST_ISSUE_ID);
     });
 
-    it('should filter by startDate and endDate when provided', async () => {
-      req.query.startDate = '2022-01-01';
-      req.query.endDate = '2024-12-31';
-
+    it('shows issues open during the range: caps openDate at the end date, no start filter', async () => {
+      req.query.startDate = '2026-11-11';
+      req.query.endDate = '2026-11-21';
       mockInjuryIssue.find.mockReturnValue(mockFindChain([]));
 
       await controller.getMostExpensiveIssues(req, res);
 
       const callArgs = mockInjuryIssue.find.mock.calls[0][0];
-      expect(callArgs.openDate.$gte).toEqual(new Date('2022-01-01'));
-      expect(callArgs.openDate.$lte).toEqual(new Date('2024-12-31'));
+      expect(callArgs.openDate.$gte).toBeUndefined();
+      expect(callArgs.openDate.$lte).toBeInstanceOf(Date);
+      expect(callArgs.openDate.$lte.getTime()).toBeGreaterThanOrEqual(
+        new Date('2026-11-21T00:00:00').getTime(),
+      );
+    });
+
+    it('keeps issues opened before the start date', async () => {
+      req.query.startDate = '2026-11-11';
+      req.query.endDate = '2026-11-21';
+      const openedLongAgo = {
+        _id: TEST_ISSUE_ID,
+        name: 'Elevator door not closing',
+        openDate: new Date('2024-11-19'),
+        totalCost: 2200,
+      };
+      mockInjuryIssue.find.mockReturnValue(mockFindChain([openedLongAgo]));
+
+      await controller.getMostExpensiveIssues(req, res);
+
+      const callArgs = mockInjuryIssue.find.mock.calls[0][0];
+      expect(openedLongAgo.openDate <= callArgs.openDate.$lte).toBe(true);
+      expect(res.json.mock.calls[0][0].data[0].title).toBe('Elevator door not closing');
+    });
+
+    it('does not filter by a start date alone', async () => {
+      req.query.startDate = '2026-11-11';
+      mockInjuryIssue.find.mockReturnValue(mockFindChain([]));
+
+      await controller.getMostExpensiveIssues(req, res);
+
+      expect(mockInjuryIssue.find).toHaveBeenCalledWith({});
+    });
+
+    it('returns 400 for an invalid end date', async () => {
+      req.query.endDate = 'not-a-date';
+
+      await controller.getMostExpensiveIssues(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
     });
 
     it('should exclude issues with null or undefined totalCost', async () => {

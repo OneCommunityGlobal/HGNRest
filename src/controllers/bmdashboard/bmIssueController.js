@@ -21,6 +21,13 @@ const toSanitizedStringArray = (value, maxLen) => {
 
 const buildOpenOrClosedAfter = (start) => [{ status: 'open' }, { closedDate: { $gte: start } }];
 
+// End of the selected day. A plain 'YYYY-MM-DD' is treated as that calendar day, so the
+// whole day is included whatever the server's time zone is.
+const endOfSelectedDay = (value) => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return new Date(`${value}T23:59:59.999Z`);
+  return endOfDay(new Date(value));
+};
+
 const getProjectFilterIds = (projectsParam) =>
   projectsParam ? projectsParam.split(',').map((id) => id.trim()) : [];
 
@@ -445,7 +452,7 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
   /* -------------------- LONGEST OPEN ISSUES -------------------- */
   const getLongestOpenIssues = async (req, res) => {
     try {
-      const { projectIds, startDate, endDate } = req.query;
+      const { projectIds, endDate } = req.query;
       const query = { status: 'open' };
 
       if (projectIds) {
@@ -456,10 +463,15 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
         if (ids.length > 0) query.projectId = { $in: ids };
       }
 
-      if (startDate || endDate) {
-        query.issueDate = {};
-        if (startDate) query.issueDate.$gte = new Date(startDate);
-        if (endDate) query.issueDate.$lte = new Date(endDate);
+      // Show issues that were open at any time in the selected range: opened on or
+      // before the end date. Issues opened before the start date and still open are
+      // included (they were open during the range), so a start date alone filters nothing.
+      if (endDate) {
+        const end = endOfSelectedDay(endDate);
+        if (Number.isNaN(end.getTime())) {
+          return res.status(400).json({ error: 'Invalid date format.' });
+        }
+        query.issueDate = { $lte: end };
       }
 
       const today = new Date();
@@ -484,7 +496,7 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
   /* -------------------- MOST EXPENSIVE ISSUES -------------------- */
   const getMostExpensiveIssues = async (req, res) => {
     try {
-      const { projectIds, startDate, endDate } = req.query;
+      const { projectIds, endDate } = req.query;
       const query = {};
 
       if (projectIds) {
@@ -495,10 +507,15 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
         if (ids.length > 0) query.projectId = { $in: ids };
       }
 
-      if (startDate || endDate) {
-        query.openDate = {};
-        if (startDate) query.openDate.$gte = new Date(startDate);
-        if (endDate) query.openDate.$lte = new Date(endDate);
+      // Show issues that were open at any time in the selected range: opened on or
+      // before the end date. Issues opened before the start date and still open are
+      // included (they were open during the range), so a start date alone filters nothing.
+      if (endDate) {
+        const end = endOfSelectedDay(endDate);
+        if (Number.isNaN(end.getTime())) {
+          return res.status(400).json({ error: 'Invalid date format.' });
+        }
+        query.openDate = { $lte: end };
       }
 
       const today = new Date();

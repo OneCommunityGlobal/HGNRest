@@ -120,6 +120,8 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
+      'listingAndBiddingAdvancedAccess',
       'postYoutubeContent',
     ],
   },
@@ -236,6 +238,7 @@ const permissionsRoles = [
       'postProject',
       'putProject',
       'assignProjectToUsers',
+      'deleteArchivedProject',
       'importTask',
       'postTask',
       'viewTaskExtensionCount', // to view task extension count
@@ -320,6 +323,8 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
+      'listingAndBiddingAdvancedAccess',
       'postYoutubeContent',
     ],
   },
