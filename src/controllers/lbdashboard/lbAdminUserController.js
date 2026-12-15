@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcrypt');
 const LBUser = require('../../models/lbdashboard/LBuser');
-const { registerUser, validateInput } = require('./lbdashboardController');
+const { validateInput } = require('./lbdashboardController');
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
@@ -41,9 +41,6 @@ const serverError = (res, label, err) => {
   console.error(`${label}:`, err);
   return res.status(500).json({ error: 'Internal server error' });
 };
-
-exports.registerUser = registerUser;
-exports.validateInput = validateInput;
 
 exports.listUsers = async (req, res) => {
   try {
@@ -109,38 +106,56 @@ exports.getUser = exports.getUserById;
 
 const extractUpdates = (body) => {
   const updates = {};
+  const typeErrors = {};
   UPDATABLE_FIELDS.forEach((field) => {
-    if (typeof body[field] === 'string') updates[field] = body[field].trim();
+    if (body[field] === undefined) return;
+    if (typeof body[field] !== 'string') {
+      typeErrors[field] = `${field} must be a string`;
+    } else {
+      updates[field] = body[field].trim();
+    }
   });
-  return updates;
+  if (body.password !== undefined && typeof body.password !== 'string') {
+    typeErrors.password = 'Password must be a string';
+  }
+  return { updates, typeErrors };
 };
 
 const validateUpdates = (updates, password) => {
-  const hasPassword = password !== undefined;
+  const hasStringPassword = typeof password === 'string';
   const validationErrors = validateInput({
     firstName: 'Placeholder',
     lastName: 'Placeholder',
     email: 'placeholder@example.com',
     phone: '1234567',
     ...updates,
-    password: hasPassword ? password : 'placeholder1',
+    password: hasStringPassword ? password : 'placeholder1',
   });
   const errors = {};
-  const changedFields = hasPassword ? [...Object.keys(updates), 'password'] : Object.keys(updates);
+  const changedFields = hasStringPassword
+    ? [...Object.keys(updates), 'password']
+    : Object.keys(updates);
   changedFields.forEach((field) => {
     if (validationErrors[field]) errors[field] = validationErrors[field];
   });
   return errors;
 };
 
+const normalizeBody = (rawBody) =>
+  rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) ? rawBody : {};
+
 exports.updateUser = async (req, res) => {
   try {
     const { id } = req.params;
     if (!isValidId(id)) return res.status(400).json({ error: 'Invalid user id' });
 
-    const body = req.body || {};
-    const updates = extractUpdates(body);
+    const body = normalizeBody(req.body);
+    const { updates, typeErrors } = extractUpdates(body);
     const hasPassword = body.password !== undefined;
+
+    if (Object.keys(typeErrors).length > 0) {
+      return res.status(400).json({ errors: typeErrors });
+    }
 
     if (Object.keys(updates).length === 0 && !hasPassword) {
       return res.status(400).json({ error: 'No updatable fields provided' });

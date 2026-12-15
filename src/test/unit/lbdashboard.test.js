@@ -1,15 +1,23 @@
+jest.mock('../../models/lbdashboard/LBuser');
+jest.mock('../../utilities/permissions', () => ({
+  hasPermission: jest.fn(),
+}));
+
 const jwt = require('jsonwebtoken');
 const moment = require('moment');
 const mongoose = require('mongoose');
 const config = require('../../config');
 const LBUser = require('../../models/lbdashboard/LBuser');
+const { hasPermission } = require('../../utilities/permissions');
 const { validateInput } = require('../../controllers/lbdashboard/lbdashboardController');
 const lbAdminUserController = require('../../controllers/lbdashboard/lbAdminUserController');
-const { requireLBAdmin } = require('../../middleware/lbdashboard/requireLBAdmin');
+const {
+  requireLBAdmin,
+  ADMIN_ROLES,
+  LISTING_AND_BIDDING_ADVANCED_ACCESS,
+} = require('../../middleware/lbdashboard/requireLBAdmin');
 const lbdashboardRoutes = require('../../routes/lbdashboard/lbdashboardRoutes');
 const registerMiddleware = require('../../startup/middleware');
-
-jest.mock('../../models/lbdashboard/LBuser');
 
 const makeRes = () => {
   const res = {};
@@ -80,7 +88,11 @@ describe('routers', () => {
     [
       { originalUrl: '/lbdashboard/register', path: '/lbdashboard/register', method: 'POST' },
       { originalUrl: '/lbdashboard/admin/users', path: '/lbdashboard/admin/users', method: 'GET' },
-      { originalUrl: '/api/lbdashboard/register', path: '/api/lbdashboard/register', method: 'GET' },
+      {
+        originalUrl: '/api/lbdashboard/register',
+        path: '/api/lbdashboard/register',
+        method: 'GET',
+      },
     ].forEach((req) => {
       const res = makeRes();
       Object.defineProperty(res, 'headersSent', { get: () => true });
@@ -105,7 +117,7 @@ describe('/api/lbdashboard/admin guard', () => {
         })),
       );
 
-  const dispatch = (router, { method, url, authorization }) => {
+  const dispatch = async (router, { method, url, authorization }) => {
     const res = makeRes();
     const next = jest.fn();
     const req = {
@@ -119,6 +131,9 @@ describe('/api/lbdashboard/admin guard', () => {
       body: {},
     };
     router(req, res, next);
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
     return { res, next };
   };
 
@@ -128,6 +143,10 @@ describe('/api/lbdashboard/admin guard', () => {
       config.JWT_SECRET,
     );
 
+  beforeEach(() => {
+    hasPermission.mockResolvedValue(false);
+  });
+
   it('registers at least the documented /admin/users routes', () => {
     const routes = getAdminRoutes(lbdashboardRoutes());
     expect(routes.map((r) => `${r.method} ${r.url.split('/').slice(0, 3).join('/')}`)).toEqual(
@@ -135,7 +154,7 @@ describe('/api/lbdashboard/admin guard', () => {
     );
   });
 
-  it('rejects every /admin route without a valid LB admin token (401) or with a non-admin token (403)', () => {
+  it('rejects every /admin route without a valid LB admin token (401) or with a non-admin token (403)', async () => {
     const handlerNames = ['listUsers', 'getUserById', 'updateUser', 'deleteUser'];
     const spies = handlerNames.map((name) =>
       jest.spyOn(lbAdminUserController, name).mockImplementation(() => {}),
@@ -144,22 +163,24 @@ describe('/api/lbdashboard/admin guard', () => {
     const routes = getAdminRoutes(router);
     expect(routes.length).toBeGreaterThan(0);
 
-    routes.forEach((route) => {
-      const noToken = dispatch(router, route);
-      expect(noToken.res.status).toHaveBeenCalledWith(401);
-      expect(noToken.res.json).toHaveBeenCalledWith({ error: 'Authentication required' });
-      expect(noToken.next).not.toHaveBeenCalled();
+    await Promise.all(
+      routes.map(async (route) => {
+        const noToken = await dispatch(router, route);
+        expect(noToken.res.status).toHaveBeenCalledWith(401);
+        expect(noToken.res.json).toHaveBeenCalledWith({ error: 'Authentication required' });
+        expect(noToken.next).not.toHaveBeenCalled();
 
-      const badToken = dispatch(router, { ...route, authorization: 'Bearer not-a-jwt' });
-      expect(badToken.res.status).toHaveBeenCalledWith(401);
+        const badToken = await dispatch(router, { ...route, authorization: 'Bearer not-a-jwt' });
+        expect(badToken.res.status).toHaveBeenCalledWith(401);
 
-      const nonAdmin = dispatch(router, {
-        ...route,
-        authorization: `Bearer ${signToken('Volunteer')}`,
-      });
-      expect(nonAdmin.res.status).toHaveBeenCalledWith(403);
-      expect(nonAdmin.res.json).toHaveBeenCalledWith({ error: 'Admin access required' });
-    });
+        const nonAdmin = await dispatch(router, {
+          ...route,
+          authorization: `Bearer ${signToken('Volunteer')}`,
+        });
+        expect(nonAdmin.res.status).toHaveBeenCalledWith(403);
+        expect(nonAdmin.res.json).toHaveBeenCalledWith({ error: 'Admin access required' });
+      }),
+    );
     spies.forEach((spy) => {
       expect(spy).not.toHaveBeenCalled();
       spy.mockRestore();
@@ -168,39 +189,53 @@ describe('/api/lbdashboard/admin guard', () => {
 });
 
 describe('requireLBAdmin middleware', () => {
-  it('returns 401 when Authorization header and session are missing', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    hasPermission.mockResolvedValue(false);
+  });
+
+  it('only includes real HGN admin roles in ADMIN_ROLES', () => {
+    expect(ADMIN_ROLES).toEqual(['Administrator', 'Owner']);
+  });
+
+  it('returns 401 when Authorization header is missing', async () => {
     const req = { header: () => undefined, headers: {} };
     const res = makeRes();
     const next = jest.fn();
 
-    requireLBAdmin(req, res, next);
+    await requireLBAdmin(req, res, next);
 
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.json).toHaveBeenCalledWith({ error: 'Authentication required' });
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('returns 401 when Authorization header is whitespace, non-string, or empty Bearer', () => {
-    ['   ', 12345, 'Bearer   '].forEach((val) => {
-      const req = { headers: { authorization: val } };
-      const res = makeRes();
-      const next = jest.fn();
-      requireLBAdmin(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(401);
-    });
+  it('returns 401 when Authorization header is whitespace, non-string, or empty Bearer', async () => {
+    await Promise.all(
+      ['   ', 12345, 'Bearer   '].map(async (val) => {
+        const req = { headers: { authorization: val } };
+        const res = makeRes();
+        const next = jest.fn();
+        await requireLBAdmin(req, res, next);
+        expect(res.status).toHaveBeenCalledWith(401);
+      }),
+    );
   });
 
-  it('returns 401 when token is invalid, missing userId/role, or expired', () => {
+  it('returns 401 when token is invalid, missing userid/role/expiryTimestamp, or expired', async () => {
+    const futureExpiry = moment().add(1, 'hour').toISOString();
     const badPayloads = [
-      { userid: '123' },
-      { role: 'Administrator' },
+      { userid: '123', expiryTimestamp: futureExpiry },
+      { role: 'Administrator', expiryTimestamp: futureExpiry },
+      { userid: '123', role: 'Administrator' },
+      { userId: '123', role: 'Administrator', expiryTimestamp: futureExpiry },
       {
-        userId: '123',
+        userid: '123',
         role: 'Administrator',
         expiryTimestamp: moment().subtract(1, 'hour').toISOString(),
       },
       {
-        id: '123',
+        userid: '123',
         role: 'Administrator',
         expiryTimestamp: 'not-a-valid-date',
       },
@@ -208,69 +243,82 @@ describe('requireLBAdmin middleware', () => {
 
     const invalidReq = { header: () => 'Bearer invalid-token' };
     const invalidRes = makeRes();
-    requireLBAdmin(invalidReq, invalidRes, jest.fn());
+    await requireLBAdmin(invalidReq, invalidRes, jest.fn());
     expect(invalidRes.status).toHaveBeenCalledWith(401);
 
-    badPayloads.forEach((payload) => {
-      const token = jwt.sign(payload, config.JWT_SECRET);
-      const req = { header: () => token };
-      const res = makeRes();
-      requireLBAdmin(req, res, jest.fn());
-      expect(res.status).toHaveBeenCalledWith(401);
-    });
+    await Promise.all(
+      badPayloads.map(async (payload) => {
+        const token = jwt.sign(payload, config.JWT_SECRET);
+        const req = { header: () => token };
+        const res = makeRes();
+        await requireLBAdmin(req, res, jest.fn());
+        expect(res.status).toHaveBeenCalledWith(401);
+      }),
+    );
   });
 
-  it('returns 403 when authenticated user is not an Admin', () => {
-    const token = jwt.sign(
-      {
-        userid: '507f1f77bcf86cd799439011',
-        role: 'Volunteer',
-        expiryTimestamp: moment().add(1, 'hour').toISOString(),
-      },
-      config.JWT_SECRET,
+  it('returns 403 when user lacks Administrator/Owner role and listingAndBiddingAdvancedAccess', async () => {
+    await Promise.all(
+      ['Volunteer', 'Admin', 'admin'].map(async (role) => {
+        const token = jwt.sign(
+          {
+            userid: '507f1f77bcf86cd799439011',
+            role,
+            expiryTimestamp: moment().add(1, 'hour').toISOString(),
+          },
+          config.JWT_SECRET,
+        );
+        const req = { header: () => `Bearer ${token}` };
+        const res = makeRes();
+        const next = jest.fn();
+
+        await requireLBAdmin(req, res, next);
+
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(res.json).toHaveBeenCalledWith({ error: 'Admin access required' });
+        expect(next).not.toHaveBeenCalled();
+      }),
     );
-    const req = { header: () => `Bearer ${token}` };
-    const res = makeRes();
-    const next = jest.fn();
-
-    requireLBAdmin(req, res, next);
-
-    expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.json).toHaveBeenCalledWith({ error: 'Admin access required' });
-    expect(next).not.toHaveBeenCalled();
   });
 
-  it('calls next() when user has Administrator role via token or req.user or req.session.user', () => {
-    const token = jwt.sign(
-      {
-        userid: '507f1f77bcf86cd799439011',
-        role: 'Administrator',
-        expiryTimestamp: moment().add(1, 'hour').toISOString(),
-      },
+  it('calls next() for Administrator/Owner roles or users granted listingAndBiddingAdvancedAccess', async () => {
+    const expiryTimestamp = moment().add(1, 'hour').toISOString();
+
+    const adminToken = jwt.sign(
+      { userid: '507f1f77bcf86cd799439011', role: 'Administrator', expiryTimestamp },
       config.JWT_SECRET,
     );
-    const req = { header: () => `Bearer ${token}` };
-    const res = makeRes();
-    const next = jest.fn();
+    const reqAdmin = { header: () => `Bearer ${adminToken}` };
+    const nextAdmin = jest.fn();
+    await requireLBAdmin(reqAdmin, makeRes(), nextAdmin);
+    expect(nextAdmin).toHaveBeenCalled();
+    expect(reqAdmin.user.role).toBe('Administrator');
+    expect(hasPermission).not.toHaveBeenCalled();
 
-    requireLBAdmin(req, res, next);
-    expect(next).toHaveBeenCalled();
-    expect(req.user.role).toBe('Administrator');
+    const ownerToken = jwt.sign(
+      { userid: '507f1f77bcf86cd799439012', role: 'Owner', expiryTimestamp },
+      config.JWT_SECRET,
+    );
+    const nextOwner = jest.fn();
+    await requireLBAdmin({ headers: { authorization: ownerToken } }, makeRes(), nextOwner);
+    expect(nextOwner).toHaveBeenCalled();
 
-    const reqWithUser = { headers: {}, user: { isAdmin: true } };
-    const next2 = jest.fn();
-    requireLBAdmin(reqWithUser, makeRes(), next2);
-    expect(next2).toHaveBeenCalled();
-
-    const reqWithSession = { headers: {}, session: { user: { role: 'Admin' } } };
-    const next3 = jest.fn();
-    requireLBAdmin(reqWithSession, makeRes(), next3);
-    expect(next3).toHaveBeenCalled();
-
-    const tokenNoExpiry = jwt.sign({ userid: '123', role: 'Admin' }, config.JWT_SECRET);
-    const next4 = jest.fn();
-    requireLBAdmin({ header: () => tokenNoExpiry }, makeRes(), next4);
-    expect(next4).toHaveBeenCalled();
+    hasPermission.mockResolvedValueOnce(true);
+    const managerToken = jwt.sign(
+      { userid: '507f1f77bcf86cd799439013', role: 'Manager', expiryTimestamp },
+      config.JWT_SECRET,
+    );
+    const reqManager = { header: () => `Bearer ${managerToken}` };
+    const nextManager = jest.fn();
+    await requireLBAdmin(reqManager, makeRes(), nextManager);
+    expect(hasPermission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestorId: '507f1f77bcf86cd799439013',
+        role: 'Manager',
+      }),
+      LISTING_AND_BIDDING_ADVANCED_ACCESS,
+    );
+    expect(nextManager).toHaveBeenCalled();
   });
 });
 
@@ -405,10 +453,7 @@ describe('lbAdminUserController', () => {
       expect(res400.status).toHaveBeenCalledWith(400);
 
       const res400TwelveChar = makeRes();
-      await lbAdminUserController.getUserById(
-        { params: { id: '123456789012' } },
-        res400TwelveChar,
-      );
+      await lbAdminUserController.getUserById({ params: { id: '123456789012' } }, res400TwelveChar);
       expect(res400TwelveChar.status).toHaveBeenCalledWith(400);
 
       const res400Undefined = makeRes();
@@ -467,9 +512,36 @@ describe('lbAdminUserController', () => {
       await lbAdminUserController.updateUser({ params: { id: validId } }, resEmpty);
       expect(resEmpty.status).toHaveBeenCalledWith(400);
 
+      const resArrayBody = makeRes();
+      await lbAdminUserController.updateUser(
+        { params: { id: validId }, body: ['not-an-object'] },
+        resArrayBody,
+      );
+      expect(resArrayBody.status).toHaveBeenCalledWith(400);
+
+      const resNonStringPassword = makeRes();
+      await lbAdminUserController.updateUser(
+        { params: { id: validId }, body: { password: ['abcdefg1'] } },
+        resNonStringPassword,
+      );
+      expect(resNonStringPassword.status).toHaveBeenCalledWith(400);
+      expect(resNonStringPassword.json).toHaveBeenCalledWith({
+        errors: { password: 'Password must be a string' },
+      });
+
+      const resNonStringField = makeRes();
+      await lbAdminUserController.updateUser(
+        { params: { id: validId }, body: { firstName: 12345 } },
+        resNonStringField,
+      );
+      expect(resNonStringField.status).toHaveBeenCalledWith(400);
+      expect(resNonStringField.json).toHaveBeenCalledWith({
+        errors: { firstName: 'firstName must be a string' },
+      });
+
       const resInvalidField = makeRes();
       await lbAdminUserController.updateUser(
-        { params: { id: validId }, body: { firstName: 'A' } },
+        { params: { id: validId }, body: { firstName: 'A', password: 'short' } },
         resInvalidField,
       );
       expect(resInvalidField.status).toHaveBeenCalledWith(400);
