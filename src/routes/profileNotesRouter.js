@@ -203,5 +203,8 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
 
   registerNoteMutations(router, notes);
 
+  // Keep database errors and sensitive request context out of the app-wide error handler.
+  router.use((_error, _req, res, _next) => res.sendStatus(500));
+
   return router;
 };

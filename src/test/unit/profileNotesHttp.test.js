@@ -69,3 +69,36 @@ test('an authenticated subject clears only the displayed revision for all viewer
     });
   }
 });
+
+test('a failed note write returns a private generic error without forwarding sensitive details', async () => {
+  const subjectId = new Types.ObjectId().toHexString();
+  const actorId = new Types.ObjectId().toHexString();
+  const users = {
+    findById: () => ({ select: () => ({ lean: async () => ({ isActive: true }) }) }),
+  };
+  const notes = {
+    create: jest.fn().mockRejectedValue(new Error('sensitive note body from a database error')),
+  };
+  const unexpectedError = jest.fn();
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.user = { requestorId: actorId };
+    next();
+  });
+  app.use(
+    '/api/userProfile/:subjectId/notes',
+    createRouter({ users, notes, canEditNotes: async () => true }),
+  );
+  app.use((error, _req, res, _next) => {
+    unexpectedError(error);
+    res.sendStatus(500);
+  });
+  await request(app)
+    .post(`/api/userProfile/${subjectId}/notes`)
+    .send({ body: 'sensitive note body', classification: 'negative', confirmed: true })
+    .expect('Cache-Control', 'private, no-store')
+    .expect(500, 'Internal Server Error');
+  expect(notes.create).toHaveBeenCalledTimes(1);
+  expect(unexpectedError).not.toHaveBeenCalled();
+});
