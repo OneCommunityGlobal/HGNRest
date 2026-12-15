@@ -3,7 +3,12 @@ const FormResponse = require('../models/hgnFormResponse');
 const UserProfile = require('../models/userProfile');
 const DashboardMetadata = require('../models/HgnSkillsDashboardMetadata');
 const { hasPermission } = require('../utilities/permissions');
-const { CALL_DAYS, normalizeSlot, normalizeCallTime } = require('../utilities/hgnAvailability');
+const {
+  CALL_DAYS,
+  TEAM_NOTES_MAX_LENGTH,
+  normalizeSlot,
+  normalizeCallTime,
+} = require('../utilities/hgnAvailability');
 
 const DASHBOARD_PERMISSION = 'accessHgnSkillsDashboard';
 // Core Team can view the dashboard; only Administrators and Owners may edit it.
@@ -11,6 +16,19 @@ const EDITOR_ROLES = new Set(['Administrator', 'Owner']);
 const TEAM_ROLES = new Set(['Manager', 'Assistant Manager', 'Volunteer']);
 
 const getEmail = (email) => email?.toLowerCase();
+
+// Only the questionnaire fields the dashboard reads.
+const FORM_RESPONSE_FIELDS = {
+  user_id: 1,
+  'userInfo.name': 1,
+  'userInfo.email': 1,
+  'general.manager': 1,
+  'general.hours': 1,
+  'general.standup': 1,
+  'general.availability': 1,
+};
+
+const CLIENT_ERROR_NAMES = new Set(['ValidationError', 'CastError']);
 
 const getResponseEmails = (responses) =>
   responses.map((response) => response.userInfo?.email).filter(Boolean);
@@ -181,12 +199,15 @@ const formatMember = (response, context) => {
 };
 
 const buildDashboardResponse = async () => {
-  const allResponses = await FormResponse.find().lean();
-  const profiles = await findProfiles(allResponses);
-  const lookups = createProfileLookups(profiles);
+  const allResponses = await FormResponse.find({}, FORM_RESPONSE_FIELDS).lean();
+  // De-duplicate to the latest response per volunteer before any other lookups.
   const responses = getLatestResponses(allResponses);
 
-  const teamCodeCounts = await getTeamCodeCounts();
+  const [profiles, teamCodeCounts] = await Promise.all([
+    findProfiles(responses),
+    getTeamCodeCounts(),
+  ]);
+  const lookups = createProfileLookups(profiles);
   const metadataByUserId = await getMetadataByUserId(responses, lookups);
 
   const context = {
@@ -236,6 +257,9 @@ const applyTeamRole = (teamRole, { $set, $unset }) => {
 
 const applyTeamNotes = (teamNotes, { $set }) => {
   if (typeof teamNotes !== 'string') return 'Team notes must be text';
+  if (teamNotes.trim().length > TEAM_NOTES_MAX_LENGTH) {
+    return `Team notes must be ${TEAM_NOTES_MAX_LENGTH} characters or fewer`;
+  }
   $set.teamNotes = teamNotes.trim();
   return null;
 };
@@ -333,6 +357,11 @@ const hgnSkillsDashboardController = () => {
         callTime: normalizeCallTime(metadata?.callTime),
       });
     } catch (error) {
+      // Schema validation and casting failures are bad input, not server errors.
+      if (CLIENT_ERROR_NAMES.has(error?.name)) {
+        return res.status(400).json({ error: error.message });
+      }
+
       console.error('Error updating HGN skills summary:', error);
       return res.status(500).json({
         error: 'Failed to update HGN skills summary',

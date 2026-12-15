@@ -4,6 +4,9 @@
 
 const CALL_DAYS = ['Monday', 'Tuesday', 'Wednesday'];
 
+// Upper bound for the free-text team notes on the HGN Skills Summary dashboard.
+const TEAM_NOTES_MAX_LENGTH = 2000;
+
 const FIRST_SLOT_HOUR = 5; // 5AM
 const LAST_SLOT_HOUR = 19; // 7PM (the 7PM-8PM slot)
 const HOURS_PER_PERIOD = 12;
@@ -65,6 +68,7 @@ const normalizeCallTime = (callTime) => {
 
 module.exports = {
   CALL_DAYS,
+  TEAM_NOTES_MAX_LENGTH,
   CALL_SLOTS,
   normalizeSlot,
   normalizeCallTime,

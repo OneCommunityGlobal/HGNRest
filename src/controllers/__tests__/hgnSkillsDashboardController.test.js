@@ -104,7 +104,17 @@ describe('HgnSkillsDashboardController', () => {
           weeklyHours: '10',
         }),
       );
+
+      // Only the needed questionnaire fields are loaded, and profiles are
+      // looked up for the de-duplicated responses only.
+      expect(FormResponse.find).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({ user_id: 1, 'general.availability': 1 }),
+      );
+      const profileQuery = UserProfile.find.mock.calls[0][0];
+      expect(profileQuery.$or[0]._id.$in).toEqual([userId]);
     });
+
     it('should return 403 when the requestor is not authorized', async () => {
       hasPermission.mockResolvedValue(false);
 
@@ -397,6 +407,30 @@ describe('HgnSkillsDashboardController', () => {
         error: 'No valid fields provided',
       });
     });
+
+    it('should reject team notes that are too long', async () => {
+      req.body.teamNotes = 'a'.repeat(2001);
+
+      await controller.updateSkillsSummary(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(DashboardMetadata.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it.each(['ValidationError', 'CastError'])(
+      'should return 400 when Mongoose throws a %s',
+      async (name) => {
+        const error = new Error('Bad value');
+        error.name = name;
+        DashboardMetadata.findOneAndUpdate.mockRejectedValue(error);
+        req.body.teamNotes = 'Updated notes';
+
+        await controller.updateSkillsSummary(req, res);
+
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json).toHaveBeenCalledWith({ error: 'Bad value' });
+      },
+    );
 
     it('should return 500 when the update fails', async () => {
       DashboardMetadata.findOneAndUpdate.mockRejectedValue(new Error('Database error'));

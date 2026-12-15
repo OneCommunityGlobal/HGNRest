@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { CALL_DAYS, CALL_SLOTS } = require('../utilities/hgnAvailability');
+const { CALL_DAYS, CALL_SLOTS, TEAM_NOTES_MAX_LENGTH } = require('../utilities/hgnAvailability');
 
 const { Schema } = mongoose;
 
@@ -19,6 +19,7 @@ const hgnSkillsDashboardMetadataSchema = new Schema(
       type: String,
       default: '',
       trim: true,
+      maxlength: TEAM_NOTES_MAX_LENGTH,
     },
     // Assigned standup call: one fixed one-hour slot, always Pacific Time.
     callTime: {
