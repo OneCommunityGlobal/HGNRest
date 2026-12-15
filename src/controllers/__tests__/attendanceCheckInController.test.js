@@ -13,8 +13,12 @@ jest.mock('../../models/userProfile', () => ({
   findById: jest.fn(),
 }));
 
+jest.mock('../../startup/logger', () => ({ logException: jest.fn() }));
+
 const AttendanceLog = require('../../models/attendanceLog');
 const Event = require('../../models/event');
+const UserProfile = require('../../models/userProfile');
+const logger = require('../../startup/logger');
 const { createCheckInCode } = require('../../utilities/attendanceCheckIn');
 const attendanceCheckInController = require('../attendanceCheckInController');
 
@@ -244,5 +248,237 @@ describe('attendanceCheckInController.getMyCheckInCode', () => {
     );
 
     expect(res.status).toHaveBeenCalledWith(404);
+  });
+});
+
+describe('attendanceCheckInController.checkInByCode edge cases', () => {
+  let controller;
+  let res;
+
+  const scan = (code, eventIdParam = eventId) =>
+    controller.checkInByCode(
+      { params: { eventId: eventIdParam }, body: { code }, user: { requestorId: scannerId } },
+      res,
+    );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    controller = attendanceCheckInController();
+    res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  });
+
+  it('rejects an invalid eventId', async () => {
+    await scan(userCode(), 'not-an-id');
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  it('rejects when the event no longer exists', async () => {
+    Event.findById.mockResolvedValue(null);
+    await scan(userCode());
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
+  it('rejects an inactive event', async () => {
+    Event.findById.mockResolvedValue(buildEvent({ isActive: false }));
+    await scan(userCode());
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ result: 'event_inactive' }));
+  });
+
+  it('rejects an event without usable times', async () => {
+    Event.findById.mockResolvedValue(
+      buildEvent({ startTime: 'bad', endTime: 'bad', date: undefined }),
+    );
+    await scan(userCode());
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ result: 'not_open' }));
+  });
+
+  it('defaults an unknown method to qr', async () => {
+    Event.findById.mockResolvedValue(buildEvent());
+    AttendanceLog.findOne.mockResolvedValue({ _id: logId, status: 'pending' });
+    AttendanceLog.findOneAndUpdate.mockResolvedValue({ _id: logId, status: 'checked_in' });
+
+    await controller.checkInByCode(
+      { params: { eventId }, body: { code: userCode(), method: 'manual' }, user: {} },
+      res,
+    );
+
+    expect(AttendanceLog.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.any(Object),
+      { $set: expect.objectContaining({ checkInMethod: 'qr' }) },
+      { new: true },
+    );
+  });
+
+  it('uses the profile name when the registration has none', async () => {
+    Event.findById.mockResolvedValue(
+      buildEvent({ resources: [{ userID: { toString: () => userId } }] }),
+    );
+    AttendanceLog.findOne.mockResolvedValue(null);
+    UserProfile.findById.mockReturnValue({
+      select: () => ({ lean: async () => ({ firstName: 'Ada', lastName: 'Lovelace' }) }),
+    });
+    AttendanceLog.create.mockImplementation(async (doc) => doc);
+
+    await scan(userCode());
+
+    expect(AttendanceLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({ participantName: 'Ada Lovelace' }),
+    );
+  });
+
+  it('falls back to a generic name when no profile is found', async () => {
+    Event.findById.mockResolvedValue(
+      buildEvent({ resources: [{ userID: { toString: () => userId } }] }),
+    );
+    AttendanceLog.findOne.mockResolvedValue(null);
+    UserProfile.findById.mockReturnValue({ select: () => ({ lean: async () => null }) });
+    AttendanceLog.create.mockImplementation(async (doc) => doc);
+
+    await scan(userCode());
+
+    expect(AttendanceLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({ participantName: 'Registered participant' }),
+    );
+  });
+
+  it('asks for a rescan when the record changed between reads', async () => {
+    Event.findById.mockResolvedValue(buildEvent());
+    AttendanceLog.findOne
+      .mockResolvedValueOnce({ _id: logId, status: 'pending' })
+      .mockResolvedValueOnce(null);
+    AttendanceLog.findOneAndUpdate.mockResolvedValue(null);
+
+    await scan(userCode());
+
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ result: 'retry' }));
+  });
+
+  it('logs unexpected errors and returns 500', async () => {
+    Event.findById.mockRejectedValue(new Error('db down'));
+    await scan(userCode());
+    expect(logger.logException).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(500);
+  });
+});
+
+describe('attendanceCheckInController.getCheckInCodes', () => {
+  let controller;
+  let res;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    controller = attendanceCheckInController();
+    res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  });
+
+  const call = (params = { eventId }) => controller.getCheckInCodes({ params }, res);
+
+  it('lists registrants, logged users and external attendees with valid codes', async () => {
+    const loggedUserId = '507f1f77bcf86cd799439066';
+    Event.findById.mockResolvedValue(buildEvent());
+    AttendanceLog.find.mockReturnValue({
+      lean: async () => [
+        {
+          participantId: { toString: () => userId },
+          participantName: 'Test Attendee',
+          status: 'checked_in',
+        },
+        {
+          participantId: { toString: () => loggedUserId },
+          participantName: 'Walk-in User',
+          status: 'pending',
+        },
+        {
+          _id: { toString: () => logId },
+          participantExternalId: 'EXT-1',
+          participantName: 'Guest',
+          status: 'pending',
+        },
+      ],
+    });
+
+    await call();
+
+    const list = res.json.mock.calls[0][0];
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(list).toHaveLength(3);
+    expect(list[0]).toEqual(
+      expect.objectContaining({ participantId: userId, status: 'checked_in', code: userCode() }),
+    );
+    expect(list[1]).toEqual(
+      expect.objectContaining({
+        participantId: loggedUserId,
+        code: userCode(eventId, loggedUserId),
+      }),
+    );
+    expect(list[2]).toEqual(
+      expect.objectContaining({
+        participantExternalId: 'EXT-1',
+        code: createCheckInCode({ eventId, subjectType: 'a', subjectId: logId }),
+      }),
+    );
+  });
+
+  it('defaults a registrant without a log to pending', async () => {
+    Event.findById.mockResolvedValue(buildEvent());
+    AttendanceLog.find.mockReturnValue({ lean: async () => [] });
+
+    await call();
+
+    expect(res.json.mock.calls[0][0][0]).toEqual(expect.objectContaining({ status: 'pending' }));
+  });
+
+  it('rejects an invalid eventId', async () => {
+    await call({ eventId: 'bad' });
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  it('returns 404 for a missing event', async () => {
+    Event.findById.mockResolvedValue(null);
+    await call();
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
+  it('logs unexpected errors and returns 500', async () => {
+    Event.findById.mockRejectedValue(new Error('db down'));
+    await call();
+    expect(logger.logException).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(500);
+  });
+});
+
+describe('attendanceCheckInController.getMyCheckInCode edge cases', () => {
+  let controller;
+  let res;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    controller = attendanceCheckInController();
+    res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+  });
+
+  it('rejects a request without a signed-in user', async () => {
+    await controller.getMyCheckInCode({ params: { eventId }, user: {} }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  it('returns 404 for a missing event', async () => {
+    Event.findById.mockResolvedValue(null);
+    await controller.getMyCheckInCode({ params: { eventId }, user: { requestorId: userId } }, res);
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
+  it('returns a code to a user with a log but no registration', async () => {
+    Event.findById.mockResolvedValue(buildEvent({ resources: [] }));
+    AttendanceLog.findOne.mockResolvedValue({ _id: logId });
+    await controller.getMyCheckInCode({ params: { eventId }, user: { requestorId: userId } }, res);
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it('logs unexpected errors and returns 500', async () => {
+    Event.findById.mockRejectedValue(new Error('db down'));
+    await controller.getMyCheckInCode({ params: { eventId }, user: { requestorId: userId } }, res);
+    expect(logger.logException).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(500);
   });
 });

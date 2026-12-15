@@ -4,6 +4,10 @@ const request = require('supertest');
 jest.mock('../../middleware/authenticateHelpRequest', () => (req, res, next) => {
   const role = req.header('x-test-role');
 
+  if (req.header('x-test-no-user')) {
+    return next();
+  }
+
   if (!role) {
     return res.status(401).json({ message: 'No token provided' });
   }
@@ -13,10 +17,13 @@ jest.mock('../../middleware/authenticateHelpRequest', () => (req, res, next) => 
 });
 
 jest.mock('../../utilities/permissions', () => ({
-  hasPermission: jest.fn(async (user, action) =>
-    user.role === 'Activity Organizer' ? action === 'checkInEventAttendees' : false,
-  ),
+  hasPermission: jest.fn(async (user, action) => {
+    if (user.role === 'Broken') throw new Error('role lookup failed');
+    return user.role === 'Activity Organizer' ? action === 'checkInEventAttendees' : false;
+  }),
 }));
+
+jest.mock('../../startup/logger', () => ({ logException: jest.fn() }));
 
 jest.mock('../../controllers/attendanceCheckInController', () => () => ({
   checkInByCode: (req, res) => res.status(200).json({ result: 'checked_in' }),
@@ -115,5 +122,21 @@ describe('attendanceRouter permissions', () => {
 
   it('blocks unauthenticated scans', async () => {
     await request(app).post('/api/attendance/event/123/check-in').send({}).expect(401);
+  });
+
+  it('returns 401 when no user reaches the scanner check', async () => {
+    await request(app)
+      .post('/api/attendance/event/123/check-in')
+      .set('x-test-no-user', '1')
+      .send({})
+      .expect(401);
+  });
+
+  it('returns 500 when the permission lookup fails', async () => {
+    await request(app)
+      .post('/api/attendance/event/123/check-in')
+      .set('x-test-role', 'Broken')
+      .send({})
+      .expect(500);
   });
 });

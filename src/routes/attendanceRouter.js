@@ -2,6 +2,7 @@ const express = require('express');
 const attendanceController = require('../controllers/attendanceController');
 const attendanceCheckInController = require('../controllers/attendanceCheckInController');
 const { hasPermission } = require('../utilities/permissions');
+const logger = require('../startup/logger');
 
 const router = express.Router();
 const controller = attendanceController();
@@ -39,6 +40,7 @@ const requireCheckInScanner = async (req, res, next) => {
       message: 'Access denied. You are not allowed to scan event check-ins.',
     });
   } catch (error) {
+    logger.logException(error);
     return res.status(500).json({ message: 'Unable to verify check-in permission.' });
   }
 };

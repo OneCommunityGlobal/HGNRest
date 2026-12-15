@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const AttendanceLog = require('../models/attendanceLog');
 const Event = require('../models/event');
 const UserProfile = require('../models/userProfile');
+const logger = require('../startup/logger');
 const {
   SUBJECT_TYPES,
   CHECK_IN_METHODS,
@@ -191,6 +192,7 @@ const attendanceCheckInController = () => {
       });
       return res.status(outcome.status).json(outcome.body);
     } catch (error) {
+      logger.logException(error);
       return res.status(500).json({ result: 'error', error: 'Check-in could not be saved.' });
     }
   };
@@ -256,6 +258,7 @@ const attendanceCheckInController = () => {
 
       return res.status(200).json([...registrants, ...loggedUsers, ...externalAttendees]);
     } catch (error) {
+      logger.logException(error);
       return res.status(500).json({ error: 'Failed to load check-in codes' });
     }
   };
@@ -284,6 +287,7 @@ const attendanceCheckInController = () => {
         window: getCheckInWindow(event),
       });
     } catch (error) {
+      logger.logException(error);
       return res.status(500).json({ error: 'Failed to load check-in code' });
     }
   };

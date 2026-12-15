@@ -1,4 +1,4 @@
-const crypto = require('crypto');
+const crypto = require('node:crypto');
 const config = require('../config');
 
 // On-site check-in codes are signed, event-bound tokens printed as a QR code
@@ -15,7 +15,7 @@ const CHECK_IN_CLOSES_MINUTES_AFTER_END = 30;
 const MS_PER_MINUTE = 60 * 1000;
 
 const CODE_PATTERN = new RegExp(
-  `^${CODE_VERSION}\\.([a-f0-9]{24})\\.([ua])([a-f0-9]{24})\\.([A-Za-z0-9_-]{${SIGNATURE_LENGTH}})$`,
+  String.raw`^${CODE_VERSION}\.([a-f0-9]{24})\.([ua])([a-f0-9]{24})\.([\w-]{${SIGNATURE_LENGTH}})$`,
 );
 
 const getSigningKey = () =>
@@ -28,10 +28,7 @@ const sign = (payload) =>
   crypto
     .createHmac('sha256', getSigningKey())
     .update(payload)
-    .digest('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '')
+    .digest('base64url')
     .slice(0, SIGNATURE_LENGTH);
 
 const buildPayload = (eventId, subjectType, subjectId) =>
