@@ -10,9 +10,14 @@ jest.mock('../../controllers/educationTaskReviewController', () =>
 );
 
 describe('educationTaskReviewRoutes', () => {
-  test('registers all review endpoints', () => {
+  test('registers all review endpoints with educator role middleware', () => {
     jest.isolateModules(() => {
       const router = require('../educationTaskReviewRoutes');
+      const hasRoleMiddleware = router.stack.some(
+        (layer) => typeof layer.handle === 'function' && !layer.route,
+      );
+      expect(hasRoleMiddleware).toBe(true);
+
       const paths = router.stack
         .filter((layer) => layer.route)
         .map((layer) => ({

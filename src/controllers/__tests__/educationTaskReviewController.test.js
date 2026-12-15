@@ -4,6 +4,7 @@ jest.mock('../../models/userProfile', () => ({}));
 const mockEducationTask = {
   findById: jest.fn(),
   findByIdAndUpdate: jest.fn(),
+  findOneAndUpdate: jest.fn(),
 };
 jest.mock('../../models/educationTask', () => mockEducationTask);
 
@@ -171,6 +172,55 @@ describe('educationTaskReviewController', () => {
       );
     });
 
+    test('allows completed status (legacy Pending Review queue)', async () => {
+      const submission = {
+        _id: SUBMISSION_ID,
+        status: 'completed',
+        reviewStatus: 'not_submitted',
+        name: 'Essay',
+        type: 'write',
+        weightage: 10,
+        totalMarks: 100,
+        marksGiven: null,
+        grade: 'pending',
+        uploadUrls: [],
+        completedAt: new Date('2025-10-10T12:00:00.000Z'),
+        dueAt: new Date('2025-11-15T00:00:00.000Z'),
+        collaborativeFeedback: '',
+        privateNotes: 'secret',
+        pageComments: [],
+        changeRequests: [],
+        draftSaved: false,
+        studentId: {
+          _id: STUDENT_ID,
+          firstName: 'Jane',
+          lastName: 'Doe',
+          email: 'jane@example.com',
+        },
+        lessonPlanId: { title: 'Writing 101', description: 'Desc' },
+        reviewedBy: null,
+      };
+      mockEducationTask.findById.mockReturnValue(makePopulateChain(submission));
+      mockEducationTask.findByIdAndUpdate.mockResolvedValue({});
+
+      await controller.getSubmissionForReview(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'completed',
+          reviewStatus: 'in_review',
+        }),
+      );
+    });
+
+    test('returns 403 for non-educator role', async () => {
+      req.body.requestor.role = 'Volunteer';
+      await controller.getSubmissionForReview(req, res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(mockEducationTask.findById).not.toHaveBeenCalled();
+    });
+
     test('returns 500 when query throws', async () => {
       mockEducationTask.findById.mockImplementation(() => {
         throw new Error('boom');
@@ -207,30 +257,88 @@ describe('educationTaskReviewController', () => {
       expect(res.status).toHaveBeenCalledWith(400);
     });
 
+    test('rejects pageComments on progress endpoint', async () => {
+      mockEducationTask.findById.mockResolvedValue(baseSubmissionDoc());
+      req.body.pageComments = [{ pageNumber: 1, comment: 'hijacked' }];
+      await controller.saveReviewProgress(req, res);
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('pageComments cannot be updated via progress'),
+        }),
+      );
+      expect(mockEducationTask.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
     test('saves progress and starts review when pending', async () => {
       mockEducationTask.findById.mockResolvedValue(baseSubmissionDoc());
-      mockEducationTask.findByIdAndUpdate.mockResolvedValue({});
+      mockEducationTask.findOneAndUpdate.mockResolvedValue({ _id: SUBMISSION_ID });
       req.body.collaborativeFeedback = 'Good analysis';
       req.body.privateNotes = 'Strong student';
       req.body.marksGiven = 85;
-      req.body.pageComments = [{ pageNumber: 1, comment: 'Nice intro' }];
 
       await controller.saveReviewProgress(req, res);
 
-      expect(mockEducationTask.findByIdAndUpdate).toHaveBeenCalledWith(
-        SUBMISSION_ID,
+      expect(mockEducationTask.findOneAndUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
-          collaborativeFeedback: 'Good analysis',
-          privateNotes: 'Strong student',
-          marksGiven: 85,
-          reviewStatus: 'in_review',
-          draftSaved: true,
+          _id: SUBMISSION_ID,
+          status: { $in: expect.arrayContaining(['submitted', 'completed']) },
+          reviewStatus: { $nin: ['graded'] },
         }),
+        {
+          $set: expect.objectContaining({
+            collaborativeFeedback: 'Good analysis',
+            privateNotes: 'Strong student',
+            marksGiven: 85,
+            reviewStatus: 'in_review',
+            draftSaved: true,
+          }),
+        },
+        { new: true },
       );
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({ message: 'Progress saved successfully' }),
       );
+    });
+
+    test('returns 409 when autosave races a finalized review', async () => {
+      mockEducationTask.findById.mockResolvedValue(
+        baseSubmissionDoc({ status: 'submitted', reviewStatus: 'in_review' }),
+      );
+      mockEducationTask.findOneAndUpdate.mockResolvedValue(null);
+      req.body.marksGiven = 10;
+      req.body.collaborativeFeedback = 'stale draft';
+
+      await controller.saveReviewProgress(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining('already been finalized'),
+        }),
+      );
+    });
+
+    test('returns 400 when saving progress on graded submission', async () => {
+      mockEducationTask.findById.mockResolvedValue(
+        baseSubmissionDoc({ status: 'graded', reviewStatus: 'graded', grade: 'A', marksGiven: 92 }),
+      );
+      req.body.marksGiven = 10;
+
+      await controller.saveReviewProgress(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(mockEducationTask.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    test('returns 403 for non-educator role', async () => {
+      req.body.requestor.role = 'Volunteer';
+      mockEducationTask.findById.mockResolvedValue(baseSubmissionDoc());
+      req.body.marksGiven = 80;
+      await controller.saveReviewProgress(req, res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(mockEducationTask.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
     test('returns 500 on error', async () => {
@@ -287,6 +395,20 @@ describe('educationTaskReviewController', () => {
       );
       expect(submission.save).toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(201);
+    });
+
+    test('returns 400 for non-integer or negative pageNumber', async () => {
+      mockEducationTask.findById.mockResolvedValue(baseSubmissionDoc());
+      req.body.comment = 'Nice';
+
+      req.body.pageNumber = 'abc';
+      await controller.addPageComment(req, res);
+      expect(res.status).toHaveBeenCalledWith(400);
+
+      res = makeRes();
+      req.body.pageNumber = -3;
+      await controller.addPageComment(req, res);
+      expect(res.status).toHaveBeenCalledWith(400);
     });
 
     test('returns 500 on error', async () => {
@@ -587,6 +709,58 @@ describe('educationTaskReviewController', () => {
           submission: expect.objectContaining({ studentName: 'Unknown Student' }),
         }),
       );
+    });
+
+    test('rejects arbitrary grade strings and recomputes grade from marks', async () => {
+      const submission = baseSubmissionDoc();
+      mockEducationTask.findById.mockResolvedValueOnce(submission).mockReturnValueOnce(
+        makePopulateChain({
+          studentId: { firstName: 'Jane', lastName: 'Doe' },
+          lessonPlanId: { title: 'Writing 101' },
+        }),
+      );
+      req.body.action = 'mark_as_graded';
+      req.body.marksGiven = 10;
+      req.body.grade = 'A+';
+
+      await controller.submitFinalReview(req, res);
+
+      expect(submission.grade).toBe('F');
+      expect(submission.marksGiven).toBe(10);
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    test('rejects invalid grade-only submit', async () => {
+      mockEducationTask.findById.mockResolvedValue(baseSubmissionDoc());
+      req.body.action = 'mark_as_graded';
+      req.body.grade = '<b>zzz</b>';
+
+      await controller.submitFinalReview(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('Grade must be one of') }),
+      );
+    });
+
+    test('returns 400 when grading never-submitted task', async () => {
+      mockEducationTask.findById.mockResolvedValue(baseSubmissionDoc({ status: 'assigned' }));
+      req.body.action = 'mark_as_graded';
+      req.body.marksGiven = 50;
+
+      await controller.submitFinalReview(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ currentStatus: 'assigned' }));
+    });
+
+    test('returns 403 for non-educator role on submit', async () => {
+      req.body.requestor.role = 'Volunteer';
+      req.body.action = 'mark_as_graded';
+      req.body.marksGiven = 100;
+      await controller.submitFinalReview(req, res);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(mockEducationTask.findById).not.toHaveBeenCalled();
     });
 
     test('returns 500 on error', async () => {

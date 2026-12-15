@@ -4,6 +4,34 @@ const educationTaskReviewController = require('../controllers/educationTaskRevie
 const router = express.Router();
 const controller = educationTaskReviewController();
 
+const EDUCATOR_ROLES = [
+  'admin',
+  'educator',
+  'Educator',
+  'teacher',
+  'Teacher',
+  'owner',
+  'Owner',
+  'Administrator',
+  'Manager',
+];
+
+const requireEducatorRole = (req, res, next) => {
+  const requestor = req.body?.requestor;
+  if (!requestor?.requestorId) {
+    return res.status(401).json({ message: 'Authentication required' });
+  }
+  if (!EDUCATOR_ROLES.includes(requestor.role)) {
+    return res.status(403).json({
+      message: 'Insufficient permissions. Educator, admin, teacher, or owner role required.',
+      receivedRole: requestor.role,
+    });
+  }
+  return next();
+};
+
+router.use(requireEducatorRole);
+
 router.get('/review/:submissionId', controller.getSubmissionForReview);
 router.post('/review/:submissionId/progress', controller.saveReviewProgress);
 router.post('/review/:submissionId/comments', controller.addPageComment);

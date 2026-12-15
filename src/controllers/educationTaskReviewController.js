@@ -3,8 +3,37 @@ const EducationTask = require('../models/educationTask');
 const LessonPlan = require('../models/lessonPlan'); // eslint-disable-line no-unused-vars
 const UserProfile = require('../models/userProfile'); // eslint-disable-line no-unused-vars
 
-const REVIEWABLE_STATUSES = new Set(['submitted', 'in_review', 'changes_requested', 'graded']);
+/** Statuses that may be opened / progressed / commented / finalized in the review workflow. */
+const REVIEWABLE_STATUSES = new Set([
+  'submitted',
+  'in_review',
+  'changes_requested',
+  'completed',
+  'graded',
+]);
+
+/** Statuses that still accept draft autosave / comments (not yet finalized). */
+const MUTABLE_REVIEW_STATUSES = new Set([
+  'submitted',
+  'in_review',
+  'changes_requested',
+  'completed',
+]);
+
 const SUBMIT_ACTIONS = new Set(['mark_as_graded', 'request_changes']);
+const ALLOWED_GRADES = new Set(['A', 'B', 'C', 'D', 'F']);
+
+const EDUCATOR_ROLES = new Set([
+  'admin',
+  'educator',
+  'Educator',
+  'teacher',
+  'Teacher',
+  'owner',
+  'Owner',
+  'Administrator',
+  'Manager',
+]);
 
 const buildStudentName = (student) => {
   if (!student || !(student.firstName || student.lastName)) {
@@ -18,7 +47,16 @@ const resolveReviewerId = (requestorId) =>
     ? requestorId
     : new mongoose.Types.ObjectId(requestorId);
 
-const getTotalMarks = (submission) => (submission.totalMarks > 0 ? submission.totalMarks : 100);
+const getTotalMarks = (submission) => {
+  if (submission.totalMarks > 0) return submission.totalMarks;
+  if (submission.maxMarks > 0) return submission.maxMarks;
+  return 100;
+};
+
+const getMarksGiven = (submission) =>
+  submission.marksGiven !== undefined && submission.marksGiven !== null
+    ? submission.marksGiven
+    : submission.marks;
 
 const validateMarksGiven = (marksGiven, totalMarks) => {
   if (typeof marksGiven !== 'number' || Number.isNaN(marksGiven)) {
@@ -47,31 +85,88 @@ const calculateGrade = (marksGiven, totalMarks) => {
   return 'F';
 };
 
+const validatePageNumber = (pageNumber) => {
+  const parsed = Number.parseInt(pageNumber, 10);
+  if (!Number.isInteger(parsed) || String(parsed) !== String(pageNumber).trim() || parsed < 1) {
+    return { ok: false, message: 'Page number must be a positive integer' };
+  }
+  return { ok: true, value: parsed };
+};
+
+const ensureEducatorAccess = (req, res) => {
+  const requestor = req.body?.requestor;
+  if (!requestor?.requestorId) {
+    res.status(401).json({ message: 'Authentication required' });
+    return null;
+  }
+  if (!EDUCATOR_ROLES.has(requestor.role)) {
+    res.status(403).json({
+      message: 'Insufficient permissions. Educator, admin, teacher, or owner role required.',
+      receivedRole: requestor.role,
+    });
+    return null;
+  }
+  return requestor;
+};
+
+const ensureReviewableStatus = (submission, res, { allowGraded = true } = {}) => {
+  const allowed = allowGraded ? REVIEWABLE_STATUSES : MUTABLE_REVIEW_STATUSES;
+  if (!allowed.has(submission.status)) {
+    res.status(400).json({
+      message: allowGraded
+        ? 'This task has not been submitted yet'
+        : 'This submission is not open for review edits',
+      currentStatus: submission.status,
+    });
+    return false;
+  }
+  return true;
+};
+
 const applyMarkAsGraded = (submission, { marksGiven, grade, reviewerId, now }) => {
   if (marksGiven === undefined && !grade) {
     return { error: 'Either marks or grade must be provided to mark as graded', status: 400 };
   }
 
   const totalMarks = getTotalMarks(submission);
+  let finalMarks = marksGiven;
+  let finalGrade = grade;
 
   if (marksGiven !== undefined) {
     const validation = validateMarksGiven(marksGiven, totalMarks);
     if (!validation.ok) {
       return { error: validation.message, status: 400 };
     }
+    // Always derive letter grade from marks when marks are provided.
+    finalGrade = calculateGrade(marksGiven, totalMarks);
+  } else if (grade) {
+    if (!ALLOWED_GRADES.has(grade)) {
+      return {
+        error: `Grade must be one of: ${[...ALLOWED_GRADES].join(', ')}`,
+        status: 400,
+      };
+    }
+    finalGrade = grade;
+    // Keep existing marks when only a validated grade override is sent.
+    finalMarks = getMarksGiven(submission);
   }
-
-  const finalGrade =
-    marksGiven !== undefined && !grade ? calculateGrade(marksGiven, totalMarks) : grade;
 
   submission.status = 'graded';
   submission.reviewStatus = 'graded';
-  submission.marksGiven = marksGiven;
+  if (finalMarks !== undefined && finalMarks !== null) {
+    submission.marksGiven = finalMarks;
+    submission.marks = finalMarks;
+  }
+  submission.totalMarks = totalMarks;
+  submission.maxMarks = totalMarks;
   submission.grade = finalGrade;
   submission.reviewedAt = now;
   submission.reviewedBy = reviewerId;
   submission.completedAt = now;
   submission.draftSaved = false;
+  if (submission.collaborativeFeedback && !submission.feedback) {
+    submission.feedback = submission.collaborativeFeedback;
+  }
 
   return null;
 };
@@ -86,6 +181,7 @@ const applyRequestChanges = (submission, { collaborativeFeedback, reviewerId, no
   // Clear prior grading when moving back to changes_requested
   submission.grade = 'pending';
   submission.marksGiven = null;
+  submission.marks = null;
   submission.reviewedAt = null;
   submission.completedAt = null;
 
@@ -100,15 +196,23 @@ const applyRequestChanges = (submission, { collaborativeFeedback, reviewerId, no
 };
 
 const maybeStartReview = (target) => {
-  if (target.reviewStatus === 'pending_review') {
-    target.reviewStatus = 'in_review';
-    target.reviewStartedAt = new Date();
+  if (target.reviewStatus === 'pending_review' || target.reviewStatus === 'not_submitted') {
+    // Align legacy "completed" tasks that never set reviewStatus.
+    if (target.status === 'completed' || target.status === 'submitted') {
+      target.reviewStatus = 'in_review';
+      target.reviewStartedAt = new Date();
+    } else if (target.reviewStatus === 'pending_review') {
+      target.reviewStatus = 'in_review';
+      target.reviewStartedAt = new Date();
+    }
   }
 };
 
 const educationTaskReviewController = function () {
   const getSubmissionForReview = async (req, res) => {
     try {
+      if (!ensureEducatorAccess(req, res)) return undefined;
+
       const { submissionId } = req.params;
 
       if (!mongoose.Types.ObjectId.isValid(submissionId)) {
@@ -126,12 +230,7 @@ const educationTaskReviewController = function () {
         return res.status(404).json({ message: 'Submission not found' });
       }
 
-      if (!REVIEWABLE_STATUSES.has(submission.status)) {
-        return res.status(400).json({
-          message: 'This task has not been submitted yet',
-          currentStatus: submission.status,
-        });
-      }
+      if (!ensureReviewableStatus(submission, res)) return undefined;
 
       if (!submission.studentId) {
         return res.status(404).json({ message: 'Student not found for this submission' });
@@ -140,7 +239,14 @@ const educationTaskReviewController = function () {
       let { reviewStatus } = submission;
       let { reviewStartedAt } = submission;
 
-      if (reviewStatus === 'pending_review') {
+      // Legacy completed tasks may still have not_submitted / pending_review.
+      const shouldStartReview =
+        reviewStatus === 'pending_review' ||
+        reviewStatus === 'not_submitted' ||
+        (submission.status === 'completed' &&
+          (!reviewStatus || reviewStatus === 'not_submitted' || reviewStatus === 'pending_review'));
+
+      if (shouldStartReview) {
         reviewStatus = 'in_review';
         reviewStartedAt = new Date();
         await EducationTask.findByIdAndUpdate(submissionId, {
@@ -148,6 +254,9 @@ const educationTaskReviewController = function () {
           reviewStartedAt,
         });
       }
+
+      const totalMarks = getTotalMarks(submission);
+      const marksGiven = getMarksGiven(submission);
 
       const response = {
         _id: submission._id,
@@ -166,22 +275,23 @@ const educationTaskReviewController = function () {
         },
         submission: {
           uploadedFiles: submission.uploadUrls || [],
-          submittedAt: submission.submittedAt,
+          submittedAt: submission.submittedAt || submission.completedAt,
           dueAt: submission.dueAt,
           isLate:
-            submission.submittedAt && submission.dueAt
-              ? submission.submittedAt > submission.dueAt
+            (submission.submittedAt || submission.completedAt) && submission.dueAt
+              ? new Date(submission.submittedAt || submission.completedAt) >
+                new Date(submission.dueAt)
               : false,
         },
         status: submission.status,
         reviewStatus,
         grading: {
-          totalMarks: submission.totalMarks || 100,
-          marksGiven: submission.marksGiven ?? null,
+          totalMarks,
+          marksGiven: marksGiven ?? null,
           grade: submission.grade === 'pending' ? null : submission.grade,
         },
         feedback: {
-          collaborative: submission.collaborativeFeedback || '',
+          collaborative: submission.collaborativeFeedback || submission.feedback || '',
           privateNotes: submission.privateNotes || '',
           pageComments: submission.pageComments || [],
         },
@@ -212,18 +322,28 @@ const educationTaskReviewController = function () {
 
   const saveReviewProgress = async (req, res) => {
     try {
+      if (!ensureEducatorAccess(req, res)) return undefined;
+
       const { submissionId } = req.params;
-      const { collaborativeFeedback, privateNotes, marksGiven, pageComments } = req.body;
+      const { collaborativeFeedback, privateNotes, marksGiven } = req.body;
 
       if (!mongoose.Types.ObjectId.isValid(submissionId)) {
         return res.status(400).json({ message: 'Invalid submission ID' });
       }
 
-      const submission = await EducationTask.findById(submissionId);
+      // pageComments must go through dedicated comment routes (ownership-checked).
+      if (req.body.pageComments !== undefined) {
+        return res.status(400).json({
+          message: 'pageComments cannot be updated via progress; use the comments endpoints',
+        });
+      }
 
-      if (!submission) {
+      const existing = await EducationTask.findById(submissionId);
+      if (!existing) {
         return res.status(404).json({ message: 'Submission not found' });
       }
+
+      if (!ensureReviewableStatus(existing, res, { allowGraded: false })) return undefined;
 
       const updates = {
         lastSavedAt: new Date(),
@@ -232,34 +352,51 @@ const educationTaskReviewController = function () {
 
       if (collaborativeFeedback !== undefined) {
         updates.collaborativeFeedback = collaborativeFeedback;
+        updates.feedback = collaborativeFeedback;
       }
       if (privateNotes !== undefined) {
         updates.privateNotes = privateNotes;
       }
 
-      if (pageComments !== undefined && Array.isArray(pageComments)) {
-        updates.pageComments = pageComments.map((pc) => ({
-          ...pc,
-          createdBy: pc.createdBy || req.body.requestor?.requestorId,
-          createdAt: pc.createdAt || new Date(),
-          updatedAt: new Date(),
-        }));
-      }
-
       if (marksGiven !== undefined) {
-        const validation = validateMarksGiven(marksGiven, getTotalMarks(submission));
+        const validation = validateMarksGiven(marksGiven, getTotalMarks(existing));
         if (!validation.ok) {
           return res.status(400).json({ message: validation.message });
         }
         updates.marksGiven = marksGiven;
+        updates.marks = marksGiven;
+        // Keep letter grade in sync while still drafting.
+        updates.grade = calculateGrade(marksGiven, getTotalMarks(existing));
       }
 
-      if (submission.reviewStatus === 'pending_review') {
+      const mutableStatuses = [...MUTABLE_REVIEW_STATUSES];
+
+      // Atomic lifecycle guard: reject stale drafts that race a final submit.
+      if (
+        existing.reviewStatus === 'pending_review' ||
+        existing.reviewStatus === 'not_submitted' ||
+        !existing.reviewStatus
+      ) {
         updates.reviewStatus = 'in_review';
         updates.reviewStartedAt = new Date();
       }
 
-      await EducationTask.findByIdAndUpdate(submissionId, updates);
+      const updated = await EducationTask.findOneAndUpdate(
+        {
+          _id: submissionId,
+          status: { $in: mutableStatuses },
+          reviewStatus: { $nin: ['graded'] },
+        },
+        { $set: updates },
+        { new: true },
+      );
+
+      if (!updated) {
+        return res.status(409).json({
+          message:
+            'Cannot save progress: review has already been finalized or is no longer editable',
+        });
+      }
 
       return res.status(200).json({
         message: 'Progress saved successfully',
@@ -276,6 +413,8 @@ const educationTaskReviewController = function () {
 
   const addPageComment = async (req, res) => {
     try {
+      if (!ensureEducatorAccess(req, res)) return undefined;
+
       const { submissionId } = req.params;
       const { pageNumber, comment, isPrivate } = req.body;
 
@@ -283,10 +422,15 @@ const educationTaskReviewController = function () {
         return res.status(400).json({ message: 'Invalid submission ID' });
       }
 
-      if (!pageNumber || !comment) {
+      if (comment === undefined || comment === null || String(comment).trim() === '') {
         return res.status(400).json({
           message: 'Page number and comment are required',
         });
+      }
+
+      const pageValidation = validatePageNumber(pageNumber);
+      if (!pageValidation.ok) {
+        return res.status(400).json({ message: pageValidation.message });
       }
 
       const submission = await EducationTask.findById(submissionId);
@@ -295,15 +439,11 @@ const educationTaskReviewController = function () {
         return res.status(404).json({ message: 'Submission not found' });
       }
 
-      if (!req.body.requestor?.requestorId) {
-        return res.status(401).json({
-          message: 'Authentication required to add comments',
-        });
-      }
+      if (!ensureReviewableStatus(submission, res, { allowGraded: false })) return undefined;
 
       const newComment = {
-        pageNumber: Number.parseInt(pageNumber, 10),
-        comment,
+        pageNumber: pageValidation.value,
+        comment: String(comment).trim(),
         isPrivate: isPrivate || false,
         createdBy: req.body.requestor.requestorId,
         createdAt: new Date(),
@@ -335,6 +475,8 @@ const educationTaskReviewController = function () {
 
   const updatePageComment = async (req, res) => {
     try {
+      if (!ensureEducatorAccess(req, res)) return undefined;
+
       const { submissionId, commentId } = req.params;
       const { comment, isPrivate } = req.body;
 
@@ -351,14 +493,12 @@ const educationTaskReviewController = function () {
         return res.status(404).json({ message: 'Submission not found' });
       }
 
+      if (!ensureReviewableStatus(submission, res, { allowGraded: false })) return undefined;
+
       const commentToUpdate = submission.pageComments.id(commentId);
 
       if (!commentToUpdate) {
         return res.status(404).json({ message: 'Comment not found' });
-      }
-
-      if (!req.body.requestor?.requestorId) {
-        return res.status(401).json({ message: 'Authentication required' });
       }
 
       if (
@@ -390,6 +530,8 @@ const educationTaskReviewController = function () {
 
   const deletePageComment = async (req, res) => {
     try {
+      if (!ensureEducatorAccess(req, res)) return undefined;
+
       const { submissionId, commentId } = req.params;
 
       if (
@@ -405,13 +547,11 @@ const educationTaskReviewController = function () {
         return res.status(404).json({ message: 'Submission not found' });
       }
 
+      if (!ensureReviewableStatus(submission, res, { allowGraded: false })) return undefined;
+
       const commentToDelete = submission.pageComments.id(commentId);
       if (!commentToDelete) {
         return res.status(404).json({ message: 'Comment not found' });
-      }
-
-      if (!req.body.requestor?.requestorId) {
-        return res.status(401).json({ message: 'Authentication required' });
       }
 
       if (
@@ -440,14 +580,11 @@ const educationTaskReviewController = function () {
 
   const submitFinalReview = async (req, res) => {
     try {
+      const requestor = ensureEducatorAccess(req, res);
+      if (!requestor) return undefined;
+
       const { submissionId } = req.params;
       const { action, collaborativeFeedback, privateNotes, marksGiven, grade } = req.body;
-
-      if (!req.body.requestor?.requestorId) {
-        return res.status(401).json({
-          message: 'Authentication required to submit reviews',
-        });
-      }
 
       if (!mongoose.Types.ObjectId.isValid(submissionId)) {
         return res.status(400).json({ message: 'Invalid submission ID' });
@@ -465,8 +602,11 @@ const educationTaskReviewController = function () {
         return res.status(404).json({ message: 'Submission not found' });
       }
 
+      // Allow re-grading / requesting changes on already-graded items, but not on never-submitted.
+      if (!ensureReviewableStatus(submission, res)) return undefined;
+
       const now = new Date();
-      const reviewerId = resolveReviewerId(req.body.requestor.requestorId);
+      const reviewerId = resolveReviewerId(requestor.requestorId);
       const actionResult =
         action === 'mark_as_graded'
           ? applyMarkAsGraded(submission, { marksGiven, grade, reviewerId, now })
@@ -476,7 +616,10 @@ const educationTaskReviewController = function () {
         return res.status(actionResult.status).json({ message: actionResult.error });
       }
 
-      if (collaborativeFeedback) submission.collaborativeFeedback = collaborativeFeedback;
+      if (collaborativeFeedback) {
+        submission.collaborativeFeedback = collaborativeFeedback;
+        submission.feedback = collaborativeFeedback;
+      }
       if (privateNotes) submission.privateNotes = privateNotes;
       submission.lastSavedAt = now;
 

@@ -1,4 +1,9 @@
 /* eslint-disable no-console */
+/**
+ * Disposable harness for educator document-review APIs.
+ * Always creates its own fixture task and deletes it on exit.
+ * Set TEST_BASE_URL (default http://localhost:4500) and DB env vars.
+ */
 require('dotenv').config();
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
@@ -61,7 +66,7 @@ const assert = (condition, message) => {
 
 (async () => {
   const results = [];
-  let submissionId;
+  let fixtureTaskId;
   let commentId;
   let token;
   let reviewerId;
@@ -71,81 +76,54 @@ const assert = (condition, message) => {
     console.log('Connected to DB:', mongoose.connection.name);
 
     const reviewer =
-      (await UserProfile.findOne({ role: { $in: ['Owner', 'Administrator'] }, isActive: true })) ||
-      (await UserProfile.findOne({ isActive: true }));
+      (await UserProfile.findOne({
+        role: { $in: ['Owner', 'Administrator', 'Educator', 'Manager'] },
+        isActive: true,
+      })) || (await UserProfile.findOne({ isActive: true }));
     assert(reviewer, 'No active user found for JWT');
     reviewerId = reviewer._id.toString();
     token = makeToken(reviewer);
     console.log(`Using reviewer: ${reviewer.firstName} ${reviewer.lastName} (${reviewer.role})`);
 
-    // Prefer an existing submitted/reviewable task; otherwise seed one
-    let task = await EducationTask.findOne({
-      status: { $in: ['submitted', 'in_review', 'changes_requested', 'graded', 'completed'] },
-    }).sort({ updatedAt: -1 });
-
-    if (!task) {
-      console.log('No reviewable task found — seeding one...');
-      let lessonPlan = await LessonPlan.findOne();
-      if (!lessonPlan) {
-        lessonPlan = await LessonPlan.create({
-          title: 'Review Workflow Test Lesson',
-          description: 'Seeded for educator document review API tests',
-          startDate: new Date(),
-          endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-          createdBy: reviewer._id,
-        });
-      }
-
-      const student =
-        (await UserProfile.findOne({
-          _id: { $ne: reviewer._id },
-          isActive: true,
-          firstName: { $exists: true, $ne: '' },
-        })) || reviewer;
-
-      task = await EducationTask.create({
-        name: 'Short Story Brainstorm',
-        lessonPlanId: lessonPlan._id,
-        studentId: student._id,
-        atomIds: [],
-        type: 'write',
-        weightage: 20,
-        status: 'submitted',
-        reviewStatus: 'pending_review',
-        dueAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
-        submittedAt: new Date(),
-        uploadUrls: ['https://example.com/placeholder/submission.pdf'],
-        totalMarks: 100,
-        grade: 'pending',
+    let lessonPlan = await LessonPlan.findOne();
+    if (!lessonPlan) {
+      lessonPlan = await LessonPlan.create({
+        title: 'Review Workflow Test Lesson (harness)',
+        description: 'Seeded for educator document review API harness — safe to delete',
+        startDate: new Date(),
+        endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+        createdBy: reviewer._id,
       });
-      console.log('Seeded task:', task._id.toString());
-    } else {
-      // Ensure task is in a reviewable state for a clean test run
-      // Legacy docs may lack required `name` — set a fallback before save
-      if (!task.name) {
-        task.name = 'Short Story Brainstorm';
-      }
-      task.status = 'submitted';
-      task.reviewStatus = 'pending_review';
-      task.grade = 'pending';
-      task.marksGiven = undefined;
-      task.collaborativeFeedback = '';
-      task.privateNotes = '';
-      task.pageComments = [];
-      task.changeRequests = [];
-      task.draftSaved = false;
-      task.reviewedAt = undefined;
-      task.completedAt = undefined;
-      task.reviewedBy = undefined;
-      if (!task.submittedAt) task.submittedAt = new Date();
-      if (!task.uploadUrls || task.uploadUrls.length === 0) {
-        task.uploadUrls = ['https://example.com/placeholder/submission.pdf'];
-      }
-      await task.save();
-      console.log('Reset existing task for testing:', task._id.toString());
     }
 
-    submissionId = task._id.toString();
+    const student =
+      (await UserProfile.findOne({
+        _id: { $ne: reviewer._id },
+        isActive: true,
+        firstName: { $exists: true, $ne: '' },
+      })) || reviewer;
+
+    // Always seed a disposable fixture — never mutate existing student work.
+    const task = await EducationTask.create({
+      name: `[harness] Short Story Brainstorm ${Date.now()}`,
+      lessonPlanId: lessonPlan._id,
+      studentId: student._id,
+      atomIds: [],
+      type: 'write',
+      weightage: 20,
+      status: 'completed',
+      reviewStatus: 'pending_review',
+      dueAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+      submittedAt: new Date(),
+      completedAt: new Date(),
+      uploadUrls: ['https://example.com/placeholder/submission.pdf'],
+      totalMarks: 100,
+      grade: 'pending',
+    });
+    fixtureTaskId = task._id.toString();
+    console.log('Seeded disposable fixture task:', fixtureTaskId);
+
+    const submissionId = fixtureTaskId;
 
     // Test 8 first: missing auth
     {
@@ -158,7 +136,7 @@ const assert = (condition, message) => {
       });
     }
 
-    // Test 1: Fetch submission
+    // Test 1: Fetch submission (completed = Pending Review must open)
     {
       const r = await request('GET', `/api/educationportal/educator/review/${submissionId}`, token);
       const pass =
@@ -168,7 +146,7 @@ const assert = (condition, message) => {
         !String(r.json.student.name).includes('undefined') &&
         r.json?.reviewStatus === 'in_review';
       results.push({
-        test: '1 Fetch submission',
+        test: '1 Fetch submission (completed)',
         pass,
         status: r.status,
         body: {
@@ -309,6 +287,28 @@ const assert = (condition, message) => {
       });
     }
 
+    // Test 9: stale progress after finalize should 409/400
+    {
+      // Re-grade then attempt progress
+      await request('POST', `/api/educationportal/educator/review/${submissionId}/submit`, token, {
+        action: 'mark_as_graded',
+        marksGiven: 92,
+        collaborativeFeedback: 'Final',
+      });
+      const r = await request(
+        'POST',
+        `/api/educationportal/educator/review/${submissionId}/progress`,
+        token,
+        { marksGiven: 10, collaborativeFeedback: 'stale' },
+      );
+      results.push({
+        test: '9 Reject progress after graded',
+        pass: r.status === 400 || r.status === 409,
+        status: r.status,
+        body: r.json,
+      });
+    }
+
     console.log('\n========== TEST RESULTS ==========');
     let failed = 0;
     for (const r of results) {
@@ -318,7 +318,7 @@ const assert = (condition, message) => {
       if (!r.pass) console.log('  detail:', JSON.stringify(r.body || r.error, null, 2));
     }
     console.log(`\n${results.length - failed}/${results.length} passed`);
-    console.log(`submissionId=${submissionId}`);
+    console.log(`fixtureTaskId=${fixtureTaskId}`);
     console.log(`reviewerId=${reviewerId}`);
 
     process.exit(failed ? 1 : 0);
@@ -326,6 +326,14 @@ const assert = (condition, message) => {
     console.error('Test harness failed:', err);
     process.exit(1);
   } finally {
+    if (fixtureTaskId) {
+      try {
+        await EducationTask.deleteOne({ _id: fixtureTaskId });
+        console.log('Cleaned up fixture task:', fixtureTaskId);
+      } catch (cleanupErr) {
+        console.warn('Fixture cleanup failed:', cleanupErr.message);
+      }
+    }
     await mongoose.disconnect().catch(() => {});
   }
 })();
