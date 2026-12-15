@@ -237,10 +237,10 @@ const taskHelper = function () {
           if (!resourceIdStr) return;
 
           if (isTaskCompletedForUser(_teamMemberTask, resourceIdStr)) {
-            completedCountByPerson[resourceIdStr] = (completedCountByPerson[resourceIdStr] || 0) + 1;
+            completedCountByPerson[resourceIdStr] =
+              (completedCountByPerson[resourceIdStr] || 0) + 1;
             return;
           }
-          if (!isTaskActiveForUser(_teamMemberTask, resourceIdStr)) return;
 
           const taskNdUserID = `${taskIdStr},${resourceIdStr}`;
           const taskForUser = { ..._teamMemberTask, taskNotifications: [] };
@@ -784,18 +784,9 @@ const taskHelper = function () {
           },
         },
       },
+      // Exclusion-only projection (do not mix with inclusions — Mongo Location31253).
       {
         $project: {
-          completedTasksCount: 1,
-          tasks: 1,
-          personId: 1,
-          name: 1,
-          weeklycommittedHours: 1,
-          timeOffFrom: 1,
-          timeOffTill: 1,
-          role: 1,
-          totaltime_hrs: 1,
-          totaltangibletime_hrs: 1,
           'tasks.resources.profilePic': 0,
         },
       },
@@ -824,10 +815,10 @@ const taskHelper = function () {
           },
         },
       },
+      // Exclusion-only: keep completedTasksCount from the prior $addFields stage.
       {
         $project: {
           projectId: 0,
-          completedTasksCount: 1,
           tasks: {
             projectId: {
               _id: 0,

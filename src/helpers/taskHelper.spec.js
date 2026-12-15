@@ -1,4 +1,6 @@
 const mongoose = require('mongoose');
+const { MongoClient } = require('mongodb');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 
 jest.mock('../models/userProfile');
 jest.mock('../models/timeentry');
@@ -363,6 +365,24 @@ describe('getTasksForTeams dashboard filtering', () => {
   });
 });
 
+/** Detect Mongo Location31253 risk: mixing inclusion (1) and exclusion (0) in one $project. */
+const hasMixedInclusionExclusion = (projectStage) => {
+  if (!projectStage || typeof projectStage !== 'object') return false;
+  let hasInclusion = false;
+  let hasExclusion = false;
+  const walk = (node, path = '') => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return;
+    Object.entries(node).forEach(([key, value]) => {
+      const nextPath = path ? `${path}.${key}` : key;
+      if (value === 1 || value === true) hasInclusion = true;
+      else if (value === 0 || value === false) hasExclusion = true;
+      else if (typeof value === 'object') walk(value, nextPath);
+    });
+  };
+  walk(projectStage);
+  return hasInclusion && hasExclusion;
+};
+
 describe('getTasksForSingleUser dashboard filtering', () => {
   test('builds aggregation pipeline with completedTasksCount and active-task filter', async () => {
     const userId = makeObjectId();
@@ -386,6 +406,120 @@ describe('getTasksForSingleUser dashboard filtering', () => {
     expect(addFieldsStage).toBeDefined();
     expect(addFieldsStage.$addFields.tasks.$filter).toBeDefined();
     expect(result[0].completedTasksCount).toBe(2);
+
+    // completedTasksCount must not be forced as an inclusion alongside exclusions.
+    pipeline
+      .filter((stage) => stage.$project)
+      .forEach((stage) => {
+        expect(hasMixedInclusionExclusion(stage.$project)).toBe(false);
+      });
+
+    const projectIdExclusion = pipeline.find(
+      (stage) =>
+        stage.$project && Object.prototype.hasOwnProperty.call(stage.$project, 'projectId'),
+    );
+    expect(projectIdExclusion.$project.projectId).toBe(0);
+    expect(projectIdExclusion.$project.completedTasksCount).toBeUndefined();
+  });
+});
+
+describe('getTasksForSingleUser Mongo Location31253 regression', () => {
+  let mongoServer;
+  let client;
+  let collection;
+
+  beforeAll(async () => {
+    mongoServer = await MongoMemoryServer.create();
+    client = await MongoClient.connect(mongoServer.getUri());
+    collection = client.db('task_helper_projection').collection('docs');
+  }, 60000);
+
+  afterAll(async () => {
+    if (client) await client.close();
+    if (mongoServer) await mongoServer.stop();
+  });
+
+  beforeEach(async () => {
+    await collection.deleteMany({});
+  });
+
+  test('mixed inclusion/exclusion projection throws Location31253', async () => {
+    await collection.insertOne({
+      personId: new mongoose.Types.ObjectId(),
+      completedTasksCount: 2,
+      projectId: [{ projectId: new mongoose.Types.ObjectId() }],
+      tasks: { projectId: { _id: new mongoose.Types.ObjectId(), wbsName: 'WBS' } },
+    });
+
+    await expect(
+      collection
+        .aggregate([
+          {
+            $project: {
+              projectId: 0,
+              completedTasksCount: 1,
+              tasks: {
+                projectId: {
+                  _id: 0,
+                  wbsName: 0,
+                },
+              },
+            },
+          },
+        ])
+        .toArray(),
+    ).rejects.toEqual(
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /31253|Cannot do inclusion|cannot include fields.*exclusion projection/i,
+        ),
+      }),
+    );
+  });
+
+  test('exclusion-only projection preserves completedTasksCount', async () => {
+    const personId = new mongoose.Types.ObjectId();
+    await collection.insertOne({
+      personId,
+      name: 'Eduardo Volunteer',
+      completedTasksCount: 3,
+      totaltime_hrs: 1,
+      projectId: [{ projectId: new mongoose.Types.ObjectId() }],
+      tasks: {
+        taskName: 'Active',
+        projectId: {
+          _id: new mongoose.Types.ObjectId(),
+          projectId: new mongoose.Types.ObjectId(),
+          wbsName: 'WBS',
+          isActive: true,
+        },
+      },
+    });
+
+    const [result] = await collection
+      .aggregate([
+        {
+          $project: {
+            projectId: 0,
+            tasks: {
+              projectId: {
+                _id: 0,
+                isActive: 0,
+                modifiedDatetime: 0,
+                wbsName: 0,
+                createdDatetime: 0,
+                __v: 0,
+              },
+            },
+          },
+        },
+      ])
+      .toArray();
+
+    expect(result.completedTasksCount).toBe(3);
+    expect(result.projectId).toBeUndefined();
+    expect(result.tasks.projectId.wbsName).toBeUndefined();
+    expect(result.tasks.projectId.projectId).toBeDefined();
   });
 });
 
