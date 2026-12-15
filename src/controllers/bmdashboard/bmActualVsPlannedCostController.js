@@ -1,4 +1,8 @@
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
+const {
+  buildingMaterial,
+  buildingEquipment,
+} = require('../../models/bmdashboard/buildingInventoryItem');
 
 const getExpensesByProject = async (req, res) => {
   const { projectId } = req.params;
@@ -16,37 +20,36 @@ const getExpensesByProject = async (req, res) => {
     const hoursWorked = members.reduce((sum, member) => sum + member.hours, 0);
     const numMembers = members.length;
 
-    // Placeholder for equipment and material data (randomized for cases where data is zero)
     const unitMaterialCost = 10; // Assume each unit costs $10
     const unitRentalRate = 50; // Assume $50 per day rental rate
 
-    // Calculate material cost (sum of all materials' quantity * unit cost)
-    const totalMaterialsCost =
-      project.materials?.reduce((acc, mat) => {
-        const quantity = mat.stockBought || Math.floor(Math.random() * 50) + 1;
-        return acc + quantity * unitMaterialCost;
-      }, 0) || Math.floor(Math.random() * 1000) + 500;
+    // Materials and equipment live in buildingInventoryItems, not on the project document.
+    // No random fallbacks: the same project must always return the same numbers.
+    const [materials, equipment] = await Promise.all([
+      buildingMaterial.find({ project: projectId }, 'stockBought').lean(),
+      buildingEquipment.find({ project: projectId }, 'purchaseRecord.estUsageTime').lean(),
+    ]);
 
-    // Calculate equipment cost (rental rate * number of days rented)
-    const totalEquipmentCost =
-      project.materials?.reduce((acc, mat) => {
-        const rentalDays =
-          mat.purchaseRecord?.reduce((total, record) => {
-            if (record.estUsageTime) {
-              const days =
-                parseInt(record.estUsageTime.split(' ')[0], 10) ||
-                Math.floor(Math.random() * 30) + 1;
-              return total + days;
-            }
-            return total;
-          }, 0) || Math.floor(Math.random() * 30) + 1;
-        return acc + rentalDays * unitRentalRate;
-      }, 0) || Math.floor(Math.random() * 2000) + 1000;
+    // Calculate material cost (sum of all materials' quantity * unit cost)
+    const totalMaterialsCost = materials.reduce(
+      (acc, mat) => acc + (mat.stockBought || 0) * unitMaterialCost,
+      0,
+    );
+
+    // Calculate equipment cost (rental rate * number of days rented, e.g. "5 days")
+    const totalEquipmentCost = equipment.reduce((acc, item) => {
+      const rentalDays = (item.purchaseRecord || []).reduce(
+        (total, record) => total + (parseInt(record.estUsageTime, 10) || 0),
+        0,
+      );
+      return acc + rentalDays * unitRentalRate;
+    }, 0);
 
     // Calculate labor cost
     const baseRate = 20;
     const adjustmentFactor = Math.max(0.5, 1 - 0.01 * numMembers);
-    const laborCost = baseRate * hoursWorked * numMembers * adjustmentFactor;
+    // hoursWorked is already summed across members, so it is not multiplied by numMembers again
+    const laborCost = baseRate * hoursWorked * adjustmentFactor;
 
     // Calculate total actual cost
     const totalActualCost = totalMaterialsCost + totalEquipmentCost + laborCost;
@@ -55,7 +58,7 @@ const getExpensesByProject = async (req, res) => {
     const coefMaterials = 0.8; // Reduced coefficient for materials
     const coefEquipment = 0.7; // Reduced coefficient for equipment
     const coefMembers = 0.4; // Reduced coefficient for members
-    const coefHours = 0.6; // Reduced coefficient for hours
+    const coefLabor = 0.6; // Reduced coefficient for labor cost
     const intercept = 1000; // Reduced baseline cost
 
     const predictedCost =
@@ -63,7 +66,8 @@ const getExpensesByProject = async (req, res) => {
       coefMaterials * totalMaterialsCost +
       coefEquipment * totalEquipmentCost +
       coefMembers * numMembers +
-      coefHours * hoursWorked;
+      // Plan labor in dollars like the actual cost, not in raw hours
+      coefLabor * laborCost;
 
     // Ensure planned cost is not greater than actual cost
     const totalPlannedCost = Math.min(predictedCost, totalActualCost);
