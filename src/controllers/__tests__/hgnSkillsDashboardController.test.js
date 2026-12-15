@@ -1,6 +1,5 @@
 jest.mock('../../models/hgnFormResponse');
 jest.mock('../../models/userProfile');
-jest.mock('../../models/team');
 jest.mock('../../models/HgnSkillsDashboardMetadata');
 jest.mock('../../utilities/permissions', () => ({
   hasPermission: jest.fn(),
@@ -8,7 +7,6 @@ jest.mock('../../utilities/permissions', () => ({
 
 const FormResponse = require('../../models/hgnFormResponse');
 const UserProfile = require('../../models/userProfile');
-const Team = require('../../models/team');
 const DashboardMetadata = require('../../models/HgnSkillsDashboardMetadata');
 const { hasPermission } = require('../../utilities/permissions');
 const hgnSkillsDashboardController = require('../hgnSkillsDashboardController');
@@ -35,7 +33,7 @@ describe('HgnSkillsDashboardController', () => {
     req = {
       params: {},
       body: {
-        requestor: { requestorId },
+        requestor: { requestorId, role: 'Administrator' },
       },
     };
 
@@ -50,7 +48,7 @@ describe('HgnSkillsDashboardController', () => {
 
     FormResponse.find.mockReturnValue(mockQuery([]));
     UserProfile.find.mockReturnValue(mockSelectQuery([]));
-    Team.find.mockReturnValue(mockSelectQuery([]));
+    UserProfile.aggregate.mockResolvedValue([]);
     DashboardMetadata.find.mockReturnValue(mockQuery([]));
   });
 
@@ -120,17 +118,14 @@ describe('HgnSkillsDashboardController', () => {
       expect(FormResponse.find).not.toHaveBeenCalled();
     });
 
-    it('should return empty members and teams when no data exists', async () => {
+    it('should return empty members when no data exists', async () => {
       await controller.getSkillsSummary(req, res);
 
       expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith({
-        members: [],
-        teams: [],
-      });
+      expect(res.json).toHaveBeenCalledWith({ members: [] });
     });
 
-    it('should return questionnaire, profile, team, and metadata information', async () => {
+    it('should return questionnaire, profile, team code count, and metadata information', async () => {
       const response = {
         user_id: userId,
         userInfo: {
@@ -157,34 +152,20 @@ describe('HgnSkillsDashboardController', () => {
         isActive: true,
       };
 
-      const team = {
-        _id: '507f1f77bcf86cd799439013',
-        teamName: 'Test Team',
-        isActive: true,
-        members: [
-          {
-            userId,
-            visible: true,
-          },
-        ],
-      };
-
       const metadata = {
         userId,
         teamRole: 'Manager',
         teamNotes: 'Test notes',
-        callAvailabilityNotes: 'Weekday evenings',
-        callTime: {
-          day: 'Monday',
-          startTime: '18:00',
-          endTime: '19:00',
-          timezone: 'PT',
-        },
+        callTime: { day: 'Monday', slot: '6PM-7PM' },
       };
 
       FormResponse.find.mockReturnValue(mockQuery([response]));
       UserProfile.find.mockReturnValue(mockSelectQuery([profile]));
-      Team.find.mockReturnValue(mockSelectQuery([team]));
+      UserProfile.aggregate.mockResolvedValue([
+        { _id: 'TEAM01', count: 4 },
+        { _id: 'TEAM01 ', count: 1 },
+        { _id: 'OTHER', count: 7 },
+      ]);
       DashboardMetadata.find.mockReturnValue(mockQuery([metadata]));
 
       await controller.getSkillsSummary(req, res);
@@ -203,23 +184,46 @@ describe('HgnSkillsDashboardController', () => {
             weeklyHours: '10',
             teamRole: 'Manager',
             teamNotes: 'Test notes',
-            callAvailabilityNotes: 'Weekday evenings',
-            teams: [
-              expect.objectContaining({
-                teamName: 'Test Team',
-                memberCount: 1,
-              }),
-            ],
-          }),
-        ],
-        teams: [
-          expect.objectContaining({
-            teamName: 'Test Team',
-            isActive: true,
-            memberCount: 1,
+            teamCodeMemberCount: 5,
+            callTime: { day: 'Monday', slot: '6PM-7PM' },
           }),
         ],
       });
+    });
+
+    it('should convert legacy one-hour call times and drop invalid ones', async () => {
+      const otherUserId = '507f1f77bcf86cd799439014';
+      const responses = [
+        { user_id: userId, userInfo: { name: 'A', email: 'a@example.com' } },
+        { user_id: otherUserId, userInfo: { name: 'B', email: 'b@example.com' } },
+      ];
+      const profiles = [
+        { _id: userId, email: 'a@example.com' },
+        { _id: otherUserId, email: 'b@example.com' },
+      ];
+      const metadata = [
+        {
+          userId,
+          callTime: { day: 'Tuesday', startTime: '05:00', endTime: '06:00', timezone: 'PT' },
+        },
+        {
+          userId: otherUserId,
+          callTime: { day: 'Monday', startTime: '04:22', endTime: '19:23', timezone: 'PT' },
+        },
+      ];
+
+      FormResponse.find.mockReturnValue(mockQuery(responses));
+      UserProfile.find.mockReturnValue(mockSelectQuery(profiles));
+      DashboardMetadata.find.mockReturnValue(mockQuery(metadata));
+
+      await controller.getSkillsSummary(req, res);
+
+      const { members } = res.json.mock.calls[0][0];
+      const byId = Object.fromEntries(members.map((member) => [member.userId, member]));
+
+      expect(byId[userId].callTime).toEqual({ day: 'Tuesday', slot: '5AM-6AM' });
+      expect(byId[otherUserId].callTime).toBeNull();
+      expect(byId[otherUserId].teamCodeMemberCount).toBeNull();
     });
 
     it('should return 500 when dashboard retrieval fails', async () => {
@@ -278,25 +282,19 @@ describe('HgnSkillsDashboardController', () => {
       });
     });
 
-    it('should update team notes and call availability', async () => {
+    it('should update team role, notes, and a normalized call time slot', async () => {
       req.body = {
-        requestor: { requestorId },
+        requestor: { requestorId, role: 'Owner' },
         teamRole: 'Manager',
-        teamNotes: 'Updated team notes',
-        callAvailabilityNotes: 'Available on weekdays',
-        callTime: {
-          day: 'Monday',
-          startTime: '18:00',
-          endTime: '19:00',
-          timezone: 'PT',
-        },
+        teamNotes: '  Updated team notes  ',
+        callTime: { day: 'Monday', slot: ' 5AM- 6AM' },
       };
 
       const updatedMetadata = {
         userId,
-        teamNotes: 'Updated team notes',
-        callAvailabilityNotes: 'Available on weekdays',
         teamRole: 'Manager',
+        teamNotes: 'Updated team notes',
+        callTime: { day: 'Monday', slot: '5AM-6AM' },
       };
 
       DashboardMetadata.findOneAndUpdate.mockResolvedValue(updatedMetadata);
@@ -309,8 +307,7 @@ describe('HgnSkillsDashboardController', () => {
           $set: {
             teamRole: 'Manager',
             teamNotes: 'Updated team notes',
-            callAvailabilityNotes: 'Available on weekdays',
-            callTime: req.body.callTime,
+            callTime: { day: 'Monday', slot: '5AM-6AM' },
           },
         },
         expect.objectContaining({
@@ -324,9 +321,73 @@ describe('HgnSkillsDashboardController', () => {
       expect(res.json).toHaveBeenCalledWith(updatedMetadata);
     });
 
+    it('should clear the call time and team role', async () => {
+      req.body = {
+        requestor: { requestorId, role: 'Administrator' },
+        callTime: null,
+        teamRole: '',
+      };
+
+      DashboardMetadata.findOneAndUpdate.mockResolvedValue({ userId });
+
+      await controller.updateSkillsSummary(req, res);
+
+      expect(DashboardMetadata.findOneAndUpdate).toHaveBeenCalledWith(
+        { userId },
+        { $unset: { callTime: '', teamRole: '' } },
+        expect.any(Object),
+      );
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ callTime: null }));
+    });
+
+    it.each([
+      ['a day outside Mon-Wed', { day: 'Thursday', slot: '5AM-6AM' }],
+      ['a slot before the window', { day: 'Monday', slot: '4AM-5AM' }],
+      ['a slot after the window', { day: 'Monday', slot: '8PM-9PM' }],
+      ['a multi-hour range', { day: 'Monday', slot: '5AM-7AM' }],
+      ['the N/A option', { day: 'Monday', slot: 'N/A' }],
+      ['a missing slot', { day: 'Monday' }],
+      ['the legacy start/end shape', { day: 'Monday', startTime: '05:00', endTime: '06:00' }],
+    ])('should reject a call time with %s', async (_label, callTime) => {
+      req.body.callTime = callTime;
+
+      await controller.updateSkillsSummary(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(DashboardMetadata.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('should reject an unknown team role', async () => {
+      req.body.teamRole = 'Boss';
+
+      await controller.updateSkillsSummary(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Invalid team role' });
+    });
+
+    it('should not let Core Team members edit', async () => {
+      req.body.requestor.role = 'Core Team';
+      req.body.teamNotes = 'Notes';
+
+      await controller.updateSkillsSummary(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(DashboardMetadata.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('should ignore fields that are not editable', async () => {
+      req.body.callAvailabilityNotes = 'Removed field';
+
+      await controller.updateSkillsSummary(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ error: 'No valid fields provided' });
+    });
+
     it('should reject requests without editable fields', async () => {
       req.body = {
-        requestor: { requestorId },
+        requestor: { requestorId, role: 'Administrator' },
       };
 
       await controller.updateSkillsSummary(req, res);

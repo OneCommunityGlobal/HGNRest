@@ -1,11 +1,14 @@
 const mongoose = require('mongoose');
 const FormResponse = require('../models/hgnFormResponse');
 const UserProfile = require('../models/userProfile');
-const Team = require('../models/team');
 const DashboardMetadata = require('../models/HgnSkillsDashboardMetadata');
 const { hasPermission } = require('../utilities/permissions');
+const { CALL_DAYS, normalizeSlot, normalizeCallTime } = require('../utilities/hgnAvailability');
 
 const DASHBOARD_PERMISSION = 'accessHgnSkillsDashboard';
+// Core Team can view the dashboard; only Administrators and Owners may edit it.
+const EDITOR_ROLES = ['Administrator', 'Owner'];
+const TEAM_ROLES = ['Manager', 'Assistant Manager', 'Volunteer'];
 
 const getEmail = (email) => email?.toLowerCase();
 
@@ -90,33 +93,24 @@ const findProfileForResponse = (response, lookups) => {
   return profileByEmail.get(getEmail(response.userInfo?.email));
 };
 
-const buildTeamData = (teams) => {
-  const teamMemberships = new Map();
-  const teamMemberCounts = new Map();
+const normalizeTeamCode = (teamCode) => (typeof teamCode === 'string' ? teamCode.trim() : '');
 
-  teams.forEach((team) => {
-    const visibleMembers = (team.members || []).filter((member) => member.visible !== false);
+// Number of active people per team code, matching the counts shown in
+// Reports -> Weekly Summaries Report -> Select Team Code.
+const getTeamCodeCounts = async () => {
+  const groups = await UserProfile.aggregate([
+    { $match: { isActive: true, teamCode: { $nin: [null, ''] } } },
+    { $group: { _id: '$teamCode', count: { $sum: 1 } } },
+  ]);
 
-    const distinctMemberIds = new Set(visibleMembers.map((member) => String(member.userId)));
+  const counts = new Map();
 
-    teamMemberCounts.set(String(team._id), distinctMemberIds.size);
-
-    visibleMembers.forEach((member) => {
-      const memberId = String(member.userId);
-
-      if (!teamMemberships.has(memberId)) {
-        teamMemberships.set(memberId, []);
-      }
-
-      teamMemberships.get(memberId).push({
-        teamId: String(team._id),
-        teamName: team.teamName,
-        memberCount: distinctMemberIds.size,
-      });
-    });
+  groups.forEach(({ _id: teamCode, count }) => {
+    const code = normalizeTeamCode(teamCode);
+    if (code) counts.set(code, (counts.get(code) || 0) + count);
   });
 
-  return { teamMemberships, teamMemberCounts };
+  return counts;
 };
 
 const getMetadataByUserId = async (responses, lookups) => {
@@ -143,11 +137,6 @@ const getMemberMetadata = (profile, metadataByUserId) => {
   return metadataByUserId.get(String(profile._id)) || null;
 };
 
-const getMemberTeams = (profile, teamMemberships) => {
-  if (!profile) return [];
-  return teamMemberships.get(String(profile._id)) || [];
-};
-
 const getMemberName = (profile, response) => {
   if (!profile) return response.userInfo?.name || '';
 
@@ -161,7 +150,7 @@ const getMemberIdentity = (profile, response) => ({
   role: profile?.role || '',
   isActive: profile?.isActive ?? null,
   joiningDate: profile?.startDate || null,
-  teamCode: profile?.teamCode || '',
+  teamCode: normalizeTeamCode(profile?.teamCode),
 });
 
 const getMemberQuestionnaireData = (response) => ({
@@ -174,34 +163,22 @@ const getMemberQuestionnaireData = (response) => ({
 const getMemberMetadataFields = (metadata) => ({
   teamRole: metadata?.teamRole || '',
   teamNotes: metadata?.teamNotes || '',
-  callAvailabilityNotes: metadata?.callAvailabilityNotes || '',
-  callTime: metadata?.callTime || null,
+  callTime: normalizeCallTime(metadata?.callTime),
 });
 
 const formatMember = (response, context) => {
-  const { lookups, metadataByUserId, teamMemberships } = context;
+  const { lookups, metadataByUserId, teamCodeCounts } = context;
   const profile = findProfileForResponse(response, lookups);
   const metadata = getMemberMetadata(profile, metadataByUserId);
-  const teams = getMemberTeams(profile, teamMemberships);
+  const identity = getMemberIdentity(profile, response);
 
   return {
-    ...getMemberIdentity(profile, response),
+    ...identity,
     ...getMemberQuestionnaireData(response),
     ...getMemberMetadataFields(metadata),
-    teams,
-    teamMemberCounts: teams.map((team) => ({
-      teamId: team.teamId,
-      count: team.memberCount,
-    })),
+    teamCodeMemberCount: identity.teamCode ? teamCodeCounts.get(identity.teamCode) || 0 : null,
   };
 };
-
-const formatTeam = (team, teamMemberCounts) => ({
-  teamId: String(team._id),
-  teamName: team.teamName,
-  isActive: team.isActive,
-  memberCount: teamMemberCounts.get(String(team._id)) || 0,
-});
 
 const buildDashboardResponse = async () => {
   const allResponses = await FormResponse.find().lean();
@@ -209,20 +186,17 @@ const buildDashboardResponse = async () => {
   const lookups = createProfileLookups(profiles);
   const responses = getLatestResponses(allResponses);
 
-  const teams = await Team.find().select('teamName isActive members').lean();
-
-  const { teamMemberships, teamMemberCounts } = buildTeamData(teams);
+  const teamCodeCounts = await getTeamCodeCounts();
   const metadataByUserId = await getMetadataByUserId(responses, lookups);
 
   const context = {
     lookups,
-    teamMemberships,
+    teamCodeCounts,
     metadataByUserId,
   };
 
   return {
     members: responses.map((response) => formatMember(response, context)),
-    teams: teams.map((team) => formatTeam(team, teamMemberCounts)),
   };
 };
 
@@ -244,6 +218,56 @@ const isAuthorized = async (requestor) => {
   return hasPermission(String(requestorId), DASHBOARD_PERMISSION);
 };
 
+const canEdit = (requestor) => EDITOR_ROLES.includes(requestor?.role);
+
+// Builds the $set / $unset update from the request body.
+// Returns { error } when a field is invalid.
+const buildMetadataUpdate = (body) => {
+  const $set = {};
+  const $unset = {};
+  const has = (field) => Object.prototype.hasOwnProperty.call(body, field);
+
+  if (has('teamRole')) {
+    const { teamRole } = body;
+    if (teamRole === '' || teamRole === null) {
+      $unset.teamRole = '';
+    } else if (TEAM_ROLES.includes(teamRole)) {
+      $set.teamRole = teamRole;
+    } else {
+      return { error: 'Invalid team role' };
+    }
+  }
+
+  if (has('teamNotes')) {
+    if (typeof body.teamNotes !== 'string') {
+      return { error: 'Team notes must be text' };
+    }
+    $set.teamNotes = body.teamNotes.trim();
+  }
+
+  if (has('callTime')) {
+    // null clears the assigned call time.
+    if (body.callTime === null) {
+      $unset.callTime = '';
+    } else {
+      const { day, slot } = body.callTime || {};
+      const normalizedSlot = normalizeSlot(slot);
+      if (!CALL_DAYS.includes(day) || !normalizedSlot) {
+        return {
+          error: 'Call time must be { day, slot } with a Monday-Wednesday day and a 5AM-8PM slot',
+        };
+      }
+      $set.callTime = { day, slot: normalizedSlot };
+    }
+  }
+
+  const update = {};
+  if (Object.keys($set).length) update.$set = $set;
+  if (Object.keys($unset).length) update.$unset = $unset;
+
+  return Object.keys(update).length ? { update } : { error: 'No valid fields provided' };
+};
+
 const hgnSkillsDashboardController = () => {
   const getSkillsSummary = async (req, res) => {
     try {
@@ -263,7 +287,9 @@ const hgnSkillsDashboardController = () => {
 
   const updateSkillsSummary = async (req, res) => {
     try {
-      if (!(await isAuthorized(req.body?.requestor))) {
+      const requestor = req.body?.requestor;
+
+      if (!canEdit(requestor) || !(await isAuthorized(requestor))) {
         return res.status(403).json({ error: 'Not authorized' });
       }
 
@@ -279,34 +305,25 @@ const hgnSkillsDashboardController = () => {
         return res.status(404).json({ error: 'User not found' });
       }
 
-      const allowedFields = ['teamRole', 'teamNotes', 'callAvailabilityNotes', 'callTime'];
+      const { update, error } = buildMetadataUpdate(req.body);
 
-      const updates = {};
-
-      allowedFields.forEach((field) => {
-        if (Object.prototype.hasOwnProperty.call(req.body, field)) {
-          updates[field] = req.body[field];
-        }
-      });
-
-      if (Object.keys(updates).length === 0) {
-        return res.status(400).json({
-          error: 'No valid fields provided',
-        });
+      if (error) {
+        return res.status(400).json({ error });
       }
 
-      const metadata = await DashboardMetadata.findOneAndUpdate(
-        { userId },
-        { $set: updates },
-        {
-          new: true,
-          upsert: true,
-          runValidators: true,
-          setDefaultsOnInsert: true,
-        },
-      );
+      const metadata = await DashboardMetadata.findOneAndUpdate({ userId }, update, {
+        new: true,
+        upsert: true,
+        runValidators: true,
+        setDefaultsOnInsert: true,
+      });
 
-      return res.status(200).json(metadata);
+      return res.status(200).json({
+        userId,
+        teamRole: metadata?.teamRole || '',
+        teamNotes: metadata?.teamNotes || '',
+        callTime: normalizeCallTime(metadata?.callTime),
+      });
     } catch (error) {
       console.error('Error updating HGN skills summary:', error);
       return res.status(500).json({

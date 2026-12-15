@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { CALL_DAYS, CALL_SLOTS } = require('../utilities/hgnAvailability');
 
 const { Schema } = mongoose;
 
@@ -19,19 +20,16 @@ const hgnSkillsDashboardMetadataSchema = new Schema(
       default: '',
       trim: true,
     },
-    callAvailabilityNotes: {
-      type: String,
-      default: '',
-      trim: true,
-    },
+    // Assigned standup call: one fixed one-hour slot, always Pacific Time.
     callTime: {
-      day: {
-        type: String,
-        enum: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
-      },
-      startTime: { type: String, default: '' },
-      endTime: { type: String, default: '' },
-      timezone: { type: String, default: 'PT' },
+      type: new Schema(
+        {
+          day: { type: String, enum: CALL_DAYS, required: true },
+          slot: { type: String, enum: CALL_SLOTS, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
     },
   },
   { timestamps: true },
