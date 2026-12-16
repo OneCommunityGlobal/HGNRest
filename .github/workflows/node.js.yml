@@ -4,7 +4,8 @@ on:
   push:
     branches: [ development ]
   pull_request:
-    branches: [ development ]
+    # main is included so production hotfixes get the same checks as normal PRs
+    branches: [ development, main ]
 
 jobs:
   lint:
@@ -26,52 +27,73 @@ jobs:
     - name: Run lint
       run: npm run lint
 
+  audit:
+    # Report only for now: production dependencies have known critical and high
+    # vulnerabilities, so failing here would turn every PR red until they are upgraded.
+    # Once they are fixed, remove "|| true" below so new critical issues fail the check.
+    name: Security Audit (report only)
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Use Node.js 20.17.0
+      uses: actions/setup-node@v4
+      with:
+        node-version: 20.17.0
+
+    - name: Audit production dependencies
+      run: |
+        npm audit --omit=dev --json > audit.json || true
+        node -e "
+          const fs = require('fs');
+          const { metadata = {} } = JSON.parse(fs.readFileSync('audit.json', 'utf8'));
+          const v = metadata.vulnerabilities || {};
+          const lines = [
+            '## Security audit (production dependencies)',
+            '',
+            '| Critical | High | Moderate | Low |',
+            '|---:|---:|---:|---:|',
+            '| ' + [v.critical, v.high, v.moderate, v.low].map((n) => n || 0).join(' | ') + ' |',
+            '',
+            'Run \`npm audit --omit=dev\` locally for the package list and fixes.',
+          ];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          console.log(lines.join('\n'));
+        "
+
   test:
-    name: Tests with 10% Coverage Enforcement
+    name: Unit Tests and Coverage
     runs-on: ubuntu-latest
     needs: lint
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
-      
+      with:
+        # full history, so the report can compare this PR with its base branch
+        fetch-depth: 0
+
     - name: Use Node.js 20.17.0
       uses: actions/setup-node@v4
       with:
         node-version: 20.17.0
         cache: 'npm'
-        
+
     - name: Install dependencies
       run: npm ci
-      
+
     - name: Run tests with coverage enforcement
       run: npm run test:ci
-      
-    - name: Print detailed coverage report
+
+    # Replaces the manual unit test spreadsheet: lists every file without its own test file,
+    # shows coverage for the files this PR changes, and fails if a new controller, helper,
+    # service, utility or middleware file has under 50% of its functions tested.
+    - name: Unit test coverage report
       if: always()
-      run: |
-        echo "📊 COVERAGE ENFORCEMENT REPORT 📊"
-        echo "=================================="
-        echo "Minimum Required: Lines: 34%, Statements: 34%, Functions: 27%, Branches: 12%"
-        echo "=================================="
-        if [ -f coverage/coverage-summary.json ]; then
-          node -e "
-            const coverage = require('./coverage/coverage-summary.json');
-            const { lines, statements, functions, branches } = coverage.total;
-            
-            console.log('📈 CURRENT COVERAGE:');
-            console.log(\`📄 Lines:      \${lines.pct}% \${lines.pct >= 34 ? '✅ PASS' : '❌ FAIL'}\`);
-            console.log(\`📝 Statements: \${statements.pct}% \${statements.pct >= 34 ? '✅ PASS' : '❌ FAIL'}\`);
-            console.log(\`🔧 Functions:  \${functions.pct}% \${functions.pct >= 27 ? '✅ PASS' : '❌ FAIL'}\`);
-            console.log(\`🌿 Branches:   \${branches.pct}% \${branches.pct >= 12 ? '✅ PASS' : '❌ FAIL'}\`);
-            
-            const allPass = [lines, statements, functions, branches].every(metric => metric.pct >= 60);
-            console.log('================================');
-            console.log(\`🎯 OVERALL: \${allPass ? '✅ COVERAGE REQUIREMENTS MET' : '❌ COVERAGE REQUIREMENTS FAILED'}\`);
-            console.log('================================');
-          "
-        else
-          echo "❌ No coverage report generated"
-        fi
+      env:
+        BASE_REF: ${{ github.base_ref }}
+        MIN_NEW_FILE_COVERAGE: 50
+      run: node scripts/test-coverage-report.js
         
     - name: Upload coverage report
       if: always()
