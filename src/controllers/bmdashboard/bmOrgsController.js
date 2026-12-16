@@ -3,6 +3,26 @@ const mongoose = require('mongoose');
 const bmOrgsController = function () {
   const Organizations = require('../../models/bmdashboard/orgLocation');
 
+  // Validate latitude and longitude values
+  const isValidCoordinate = (value, min, max) => {
+    if (
+      (typeof value !== 'number' && typeof value !== 'string') ||
+      (typeof value === 'string' && !value.trim())
+    ) {
+      return false;
+    }
+
+    const coordinate = Number(value);
+
+    return Number.isFinite(coordinate) && coordinate >= min && coordinate <= max;
+  };
+
+  const isValidLocation = (location) =>
+    Array.isArray(location?.coordinates) &&
+    location.coordinates.length === 2 &&
+    isValidCoordinate(location.coordinates[1], -90, 90) &&
+    isValidCoordinate(location.coordinates[0], -180, 180);
+
   // GET all organizations
   const getAllOrgs = async (req, res) => {
     try {
@@ -21,7 +41,7 @@ const bmOrgsController = function () {
         .lean();
 
       const transformedOrgs = orgs
-        .filter((org) => org.location?.coordinates?.length === 2)
+        .filter((org) => isValidLocation(org.location))
         .map((org) => ({
           orgId: org.orgId,
           name: org.name,
@@ -41,6 +61,7 @@ const bmOrgsController = function () {
       });
     } catch (err) {
       console.error('Error in getAllOrgs:', err);
+
       return res.status(500).json({
         success: false,
         error: err.message,
@@ -61,6 +82,13 @@ const bmOrgsController = function () {
         return res.status(404).json({
           success: false,
           error: 'Organization not found',
+        });
+      }
+
+      if (!isValidLocation(org.location)) {
+        return res.status(404).json({
+          success: false,
+          error: 'Organization location not found or invalid.',
         });
       }
 
@@ -118,6 +146,14 @@ const bmOrgsController = function () {
         });
       }
 
+      if (!isValidCoordinate(latitude, -90, 90) || !isValidCoordinate(longitude, -180, 180)) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Invalid coordinates. Latitude must be between -90 and 90, and longitude must be between -180 and 180.',
+        });
+      }
+
       const sanitizedOrgId = orgId.trim();
 
       const existingOrg = await Organizations.findOne({
@@ -152,6 +188,7 @@ const bmOrgsController = function () {
       });
     } catch (err) {
       console.error('Error creating organization:', err);
+
       return res.status(400).json({
         success: false,
         error: err.message,
@@ -163,6 +200,7 @@ const bmOrgsController = function () {
   const updateOrg = async (req, res) => {
     try {
       const { id } = req.params;
+
       const { name, description, status, latitude, longitude, country, startDate, endDate } =
         req.body;
 
@@ -183,15 +221,32 @@ const bmOrgsController = function () {
       if (endDate !== undefined) org.endDate = endDate;
 
       if (latitude !== undefined || longitude !== undefined) {
-        const { coordinates } = org.location;
+        const coordinates = org.location?.coordinates;
 
-        const newLongitude = longitude !== undefined ? Number(longitude) : coordinates[0];
+        if (!Array.isArray(coordinates) || coordinates.length !== 2) {
+          return res.status(400).json({
+            success: false,
+            error: 'Existing organization coordinates are invalid.',
+          });
+        }
 
-        const newLatitude = latitude !== undefined ? Number(latitude) : coordinates[1];
+        const newLongitude = longitude !== undefined ? longitude : coordinates[0];
+        const newLatitude = latitude !== undefined ? latitude : coordinates[1];
+
+        if (
+          !isValidCoordinate(newLatitude, -90, 90) ||
+          !isValidCoordinate(newLongitude, -180, 180)
+        ) {
+          return res.status(400).json({
+            success: false,
+            error:
+              'Invalid coordinates. Latitude must be between -90 and 90, and longitude must be between -180 and 180.',
+          });
+        }
 
         org.location = {
           type: 'Point',
-          coordinates: [newLongitude, newLatitude],
+          coordinates: [Number(newLongitude), Number(newLatitude)],
         };
       }
 
@@ -204,6 +259,7 @@ const bmOrgsController = function () {
       });
     } catch (err) {
       console.error('Error updating organization:', err);
+
       return res.status(400).json({
         success: false,
         error: err.message,
@@ -231,6 +287,7 @@ const bmOrgsController = function () {
       });
     } catch (err) {
       console.error('Error deleting organization:', err);
+
       return res.status(500).json({
         success: false,
         error: err.message,
