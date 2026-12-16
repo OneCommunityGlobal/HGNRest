@@ -122,6 +122,8 @@ const permissionsRoles = [
       'interactWithPauseUserButton',
       // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
       'listingAndBiddingAdvancedAccess',
+      // Community Portal: on-site attendance scanner
+      'checkInEventAttendees',
     ],
   },
   {
@@ -324,6 +326,8 @@ const permissionsRoles = [
       'interactWithPauseUserButton',
       // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
       'listingAndBiddingAdvancedAccess',
+      // Community Portal: on-site attendance scanner
+      'checkInEventAttendees',
     ],
   },
 ];
