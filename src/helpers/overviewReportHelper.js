@@ -1329,7 +1329,7 @@ const overviewReportHelper = function () {
    */
   function assignToBucket(weeklyAverage) {
     const hours = Math.round(weeklyAverage * 100) / 100;
-    if (!(hours > 0)) return null;
+    if (hours <= 0) return null;
     if (hours <= 10) return '10';
     if (hours <= 20) return '20';
     if (hours <= 30) return '30';
