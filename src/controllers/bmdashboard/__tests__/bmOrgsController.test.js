@@ -30,11 +30,12 @@ describe('BM Organizations Controller', () => {
   });
 
   const mockQuery = (method, result) => {
-    Organizations[method].mockReturnValue({
-      select: jest.fn().mockReturnValue({
-        lean: jest.fn().mockResolvedValue(result),
-      }),
-    });
+    const lean = jest.fn().mockResolvedValue(result);
+    const select = jest.fn().mockReturnValue({ lean });
+
+    Organizations[method].mockReturnValue({ select });
+
+    return { select, lean };
   };
 
   beforeEach(() => {
@@ -60,10 +61,6 @@ describe('BM Organizations Controller', () => {
     jest.restoreAllMocks();
   });
 
-  // ------------------------------------------
-  // GET ALL ORGANIZATIONS
-  // ------------------------------------------
-
   describe('getAllOrgs', () => {
     it('should return all organizations with valid coordinates', async () => {
       const organizations = [
@@ -71,9 +68,7 @@ describe('BM Organizations Controller', () => {
         createMockOrg({
           orgId: 'PRJ002',
           name: 'Second Project',
-          location: {
-            coordinates: [0, 0],
-          },
+          location: { coordinates: [0, 0] },
         }),
         createMockOrg({
           orgId: 'PRJ003',
@@ -81,14 +76,16 @@ describe('BM Organizations Controller', () => {
         }),
       ];
 
-      mockQuery('find', organizations);
+      const { select } = mockQuery('find', organizations);
 
       await controller.getAllOrgs(req, res);
 
       expect(Organizations.find).toHaveBeenCalledWith({});
+      expect(select).toHaveBeenCalledWith(
+        'orgId name description location status startDate endDate country',
+      );
 
       expect(res.status).toHaveBeenCalledWith(200);
-
       expect(res.json).toHaveBeenCalledWith({
         success: true,
         count: 2,
@@ -104,6 +101,42 @@ describe('BM Organizations Controller', () => {
             longitude: 0,
           }),
         ]),
+      });
+    });
+
+    it('should exclude organizations with invalid coordinates', async () => {
+      const organizations = [
+        createMockOrg({
+          orgId: 'PRJ001',
+          location: { coordinates: [200, 13] },
+        }),
+        createMockOrg({
+          orgId: 'PRJ002',
+          location: { coordinates: [80, 95] },
+        }),
+        createMockOrg({
+          orgId: 'PRJ003',
+          location: { coordinates: [80] },
+        }),
+        createMockOrg({
+          orgId: 'PRJ004',
+          location: { coordinates: ['invalid', 13] },
+        }),
+        createMockOrg({
+          orgId: 'PRJ005',
+          location: null,
+        }),
+      ];
+
+      mockQuery('find', organizations);
+
+      await controller.getAllOrgs(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({
+        success: true,
+        count: 0,
+        data: [],
       });
     });
 
@@ -162,6 +195,7 @@ describe('BM Organizations Controller', () => {
 
       await controller.getAllOrgs(req, res);
 
+      expect(console.error).toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({
         success: false,
@@ -170,17 +204,12 @@ describe('BM Organizations Controller', () => {
     });
   });
 
-  // ------------------------------------------
-  // GET ORGANIZATION BY ID
-  // ------------------------------------------
-
   describe('getOrgById', () => {
     it('should return an organization by ID', async () => {
       req.params.id = 'PRJ001';
 
       const org = createMockOrg();
-
-      mockQuery('findOne', org);
+      const { select } = mockQuery('findOne', org);
 
       await controller.getOrgById(req, res);
 
@@ -188,8 +217,11 @@ describe('BM Organizations Controller', () => {
         orgId: 'PRJ001',
       });
 
-      expect(res.status).toHaveBeenCalledWith(200);
+      expect(select).toHaveBeenCalledWith(
+        'orgId name description location status startDate endDate country',
+      );
 
+      expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({
         success: true,
         data: expect.objectContaining({
@@ -209,10 +241,42 @@ describe('BM Organizations Controller', () => {
       await controller.getOrgById(req, res);
 
       expect(res.status).toHaveBeenCalledWith(404);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'Organization not found',
+      });
+    });
+
+    it('should return 404 when organization location is missing', async () => {
+      req.params.id = 'PRJ001';
+
+      mockQuery('findOne', createMockOrg({ location: null }));
+
+      await controller.getOrgById(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error: 'Organization location not found or invalid.',
+      });
+    });
+
+    it('should return 404 when organization coordinates are invalid', async () => {
+      req.params.id = 'PRJ001';
+
+      mockQuery(
+        'findOne',
+        createMockOrg({
+          location: { coordinates: [200, 95] },
+        }),
+      );
+
+      await controller.getOrgById(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error: 'Organization location not found or invalid.',
       });
     });
 
@@ -225,18 +289,14 @@ describe('BM Organizations Controller', () => {
 
       await controller.getOrgById(req, res);
 
+      expect(console.error).toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(500);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'Server error Database failure',
       });
     });
   });
-
-  // ------------------------------------------
-  // CREATE ORGANIZATION
-  // ------------------------------------------
 
   describe('createOrg', () => {
     const validBody = {
@@ -263,10 +323,87 @@ describe('BM Organizations Controller', () => {
       expect(Organizations.create).not.toHaveBeenCalled();
 
       expect(res.status).toHaveBeenCalledWith(400);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'All organization fields are required.',
+      });
+    });
+
+    it('should return 400 when organization ID is invalid', async () => {
+      req.body = {
+        ...validBody,
+        orgId: '   ',
+      };
+
+      await controller.createOrg(req, res);
+
+      expect(Organizations.findOne).not.toHaveBeenCalled();
+      expect(Organizations.create).not.toHaveBeenCalled();
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error: 'Invalid organization ID.',
+      });
+    });
+
+    it('should trim whitespace from organization ID', async () => {
+      req.body = {
+        ...validBody,
+        orgId: ' PRJ001 ',
+      };
+
+      Organizations.findOne.mockResolvedValue(null);
+      Organizations.create.mockResolvedValue(createMockOrg());
+
+      await controller.createOrg(req, res);
+
+      expect(Organizations.findOne).toHaveBeenCalledWith({
+        orgId: 'PRJ001',
+      });
+
+      expect(Organizations.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orgId: 'PRJ001',
+        }),
+      );
+    });
+
+    it('should return 400 when latitude is invalid', async () => {
+      req.body = {
+        ...validBody,
+        latitude: 95,
+      };
+
+      await controller.createOrg(req, res);
+
+      expect(Organizations.findOne).not.toHaveBeenCalled();
+      expect(Organizations.create).not.toHaveBeenCalled();
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error:
+          'Invalid coordinates. Latitude must be between -90 and 90, and longitude must be between -180 and 180.',
+      });
+    });
+
+    it('should return 400 when longitude is invalid', async () => {
+      req.body = {
+        ...validBody,
+        longitude: 200,
+      };
+
+      await controller.createOrg(req, res);
+
+      expect(Organizations.findOne).not.toHaveBeenCalled();
+      expect(Organizations.create).not.toHaveBeenCalled();
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error:
+          'Invalid coordinates. Latitude must be between -90 and 90, and longitude must be between -180 and 180.',
       });
     });
 
@@ -278,7 +415,6 @@ describe('BM Organizations Controller', () => {
       await controller.createOrg(req, res);
 
       expect(res.status).toHaveBeenCalledWith(409);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'Organization ID already exists.',
@@ -309,7 +445,6 @@ describe('BM Organizations Controller', () => {
       );
 
       expect(res.status).toHaveBeenCalledWith(201);
-
       expect(res.json).toHaveBeenCalledWith({
         success: true,
         message: 'Organization created successfully.',
@@ -317,7 +452,31 @@ describe('BM Organizations Controller', () => {
       });
     });
 
-    it('should return 400 when creation fails', async () => {
+    it('should accept valid coordinate strings', async () => {
+      req.body = {
+        ...validBody,
+        latitude: '13.0827',
+        longitude: '80.2707',
+      };
+
+      Organizations.findOne.mockResolvedValue(null);
+      Organizations.create.mockResolvedValue(createMockOrg());
+
+      await controller.createOrg(req, res);
+
+      expect(Organizations.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          location: {
+            type: 'Point',
+            coordinates: [80.2707, 13.0827],
+          },
+        }),
+      );
+
+      expect(res.status).toHaveBeenCalledWith(201);
+    });
+
+    it('should return 400 when organization creation fails', async () => {
       req.body = validBody;
 
       Organizations.findOne.mockResolvedValue(null);
@@ -325,18 +484,14 @@ describe('BM Organizations Controller', () => {
 
       await controller.createOrg(req, res);
 
+      expect(console.error).toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(400);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'Creation failed',
       });
     });
   });
-
-  // ------------------------------------------
-  // UPDATE ORGANIZATION
-  // ------------------------------------------
 
   describe('updateOrg', () => {
     it('should return 404 when organization does not exist', async () => {
@@ -347,7 +502,6 @@ describe('BM Organizations Controller', () => {
       await controller.updateOrg(req, res);
 
       expect(res.status).toHaveBeenCalledWith(404);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'Organization not found.',
@@ -376,7 +530,8 @@ describe('BM Organizations Controller', () => {
       expect(org.description).toBe('Updated description');
       expect(org.status).toBe('completed');
       expect(org.country).toBe('Japan');
-
+      expect(org.startDate).toBe('2026-02-01');
+      expect(org.endDate).toBe('2026-11-30');
       expect(org.save).toHaveBeenCalled();
 
       expect(res.status).toHaveBeenCalledWith(200);
@@ -384,7 +539,6 @@ describe('BM Organizations Controller', () => {
 
     it('should update both latitude and longitude', async () => {
       req.params.id = 'PRJ001';
-
       req.body = {
         latitude: 19.076,
         longitude: 72.8777,
@@ -406,10 +560,7 @@ describe('BM Organizations Controller', () => {
 
     it('should update only latitude and preserve longitude', async () => {
       req.params.id = 'PRJ001';
-
-      req.body = {
-        latitude: 19.076,
-      };
+      req.body = { latitude: 19.076 };
 
       const org = createMockOrg();
 
@@ -422,10 +573,7 @@ describe('BM Organizations Controller', () => {
 
     it('should update only longitude and preserve latitude', async () => {
       req.params.id = 'PRJ001';
-
-      req.body = {
-        longitude: 72.8777,
-      };
+      req.body = { longitude: 72.8777 };
 
       const org = createMockOrg();
 
@@ -436,6 +584,67 @@ describe('BM Organizations Controller', () => {
       expect(org.location.coordinates).toEqual([72.8777, 13.0827]);
     });
 
+    it('should return 400 when existing organization coordinates are invalid', async () => {
+      req.params.id = 'PRJ001';
+      req.body = { latitude: 19.076 };
+
+      const org = createMockOrg({
+        location: null,
+      });
+
+      Organizations.findOne.mockResolvedValue(org);
+
+      await controller.updateOrg(req, res);
+
+      expect(org.save).not.toHaveBeenCalled();
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error: 'Existing organization coordinates are invalid.',
+      });
+    });
+
+    it('should return 400 when new latitude is invalid', async () => {
+      req.params.id = 'PRJ001';
+      req.body = { latitude: 95 };
+
+      const org = createMockOrg();
+
+      Organizations.findOne.mockResolvedValue(org);
+
+      await controller.updateOrg(req, res);
+
+      expect(org.save).not.toHaveBeenCalled();
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error:
+          'Invalid coordinates. Latitude must be between -90 and 90, and longitude must be between -180 and 180.',
+      });
+    });
+
+    it('should return 400 when new longitude is invalid', async () => {
+      req.params.id = 'PRJ001';
+      req.body = { longitude: 200 };
+
+      const org = createMockOrg();
+
+      Organizations.findOne.mockResolvedValue(org);
+
+      await controller.updateOrg(req, res);
+
+      expect(org.save).not.toHaveBeenCalled();
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error:
+          'Invalid coordinates. Latitude must be between -90 and 90, and longitude must be between -180 and 180.',
+      });
+    });
+
     it('should return 400 when updating fails', async () => {
       req.params.id = 'PRJ001';
 
@@ -443,18 +652,35 @@ describe('BM Organizations Controller', () => {
 
       await controller.updateOrg(req, res);
 
+      expect(console.error).toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(400);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'Update failed',
       });
     });
-  });
 
-  // ------------------------------------------
-  // DELETE ORGANIZATION
-  // ------------------------------------------
+    it('should return 400 when saving updated organization fails', async () => {
+      req.params.id = 'PRJ001';
+      req.body = { name: 'Updated Project' };
+
+      const org = createMockOrg({
+        save: jest.fn().mockRejectedValue(new Error('Save failed')),
+      });
+
+      Organizations.findOne.mockResolvedValue(org);
+
+      await controller.updateOrg(req, res);
+
+      expect(org.save).toHaveBeenCalled();
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        error: 'Save failed',
+      });
+    });
+  });
 
   describe('deleteOrg', () => {
     it('should delete an organization successfully', async () => {
@@ -469,7 +695,6 @@ describe('BM Organizations Controller', () => {
       });
 
       expect(res.status).toHaveBeenCalledWith(200);
-
       expect(res.json).toHaveBeenCalledWith({
         success: true,
         message: 'Organization deleted successfully.',
@@ -484,7 +709,6 @@ describe('BM Organizations Controller', () => {
       await controller.deleteOrg(req, res);
 
       expect(res.status).toHaveBeenCalledWith(404);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'Organization not found.',
@@ -498,8 +722,8 @@ describe('BM Organizations Controller', () => {
 
       await controller.deleteOrg(req, res);
 
+      expect(console.error).toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(500);
-
       expect(res.json).toHaveBeenCalledWith({
         success: false,
         error: 'Delete failed',
