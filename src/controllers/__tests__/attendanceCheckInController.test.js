@@ -71,6 +71,7 @@ describe('attendanceCheckInController.checkInByCode', () => {
       expect.objectContaining({
         eventId,
         participantId: userId,
+        participantExternalId: `hgn-user:${userId}`,
         participantName: 'Test Attendee',
         status: 'checked_in',
         checkInMethod: 'qr',
@@ -114,7 +115,58 @@ describe('attendanceCheckInController.checkInByCode', () => {
     const existing = { _id: logId, status: 'checked_in' };
     Event.findById.mockResolvedValue(buildEvent());
     AttendanceLog.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(existing);
-    AttendanceLog.create.mockRejectedValue(Object.assign(new Error('dup'), { code: 11000 }));
+    AttendanceLog.create.mockRejectedValue(
+      Object.assign(new Error('dup'), {
+        code: 11000,
+        keyPattern: { eventId: 1, participantId: 1 },
+      }),
+    );
+    AttendanceLog.findOneAndUpdate.mockResolvedValue(null);
+
+    await scan(userCode());
+
+    expect(res.json).toHaveBeenCalledWith({ result: 'already_checked_in', record: existing });
+  });
+
+  it('does not treat a duplicate on an unrelated index as a lost race', async () => {
+    Event.findById.mockResolvedValue(buildEvent());
+    AttendanceLog.findOne.mockResolvedValue(null);
+    AttendanceLog.create.mockRejectedValue(
+      Object.assign(new Error('dup'), { code: 11000, keyPattern: { attendanceCode: 1 } }),
+    );
+
+    await scan(userCode());
+
+    expect(AttendanceLog.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(500);
+  });
+
+  it('treats a duplicate on the external ID index as a lost race', async () => {
+    const existing = { _id: logId, status: 'checked_in' };
+    Event.findById.mockResolvedValue(buildEvent());
+    AttendanceLog.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(existing);
+    AttendanceLog.create.mockRejectedValue(
+      Object.assign(new Error('dup'), {
+        code: 11000,
+        keyPattern: { eventId: 1, participantExternalId: 1 },
+      }),
+    );
+    AttendanceLog.findOneAndUpdate.mockResolvedValue(null);
+
+    await scan(userCode());
+
+    expect(res.json).toHaveBeenCalledWith({ result: 'already_checked_in', record: existing });
+  });
+
+  it('falls back to the error message when keyPattern is missing', async () => {
+    const existing = { _id: logId, status: 'checked_in' };
+    Event.findById.mockResolvedValue(buildEvent());
+    AttendanceLog.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(existing);
+    AttendanceLog.create.mockRejectedValue(
+      Object.assign(new Error('E11000 duplicate key error index: eventId_1_participantId_1'), {
+        code: 11000,
+      }),
+    );
     AttendanceLog.findOneAndUpdate.mockResolvedValue(null);
 
     await scan(userCode());

@@ -16,6 +16,20 @@ const CHECKABLE_STATUSES = ['pending', 'no_show'];
 const DUPLICATE_KEY_ERROR = 11000;
 const HTTP = Object.freeze({ BAD_REQUEST: 400, NOT_FOUND: 404, CONFLICT: 409, GONE: 410 });
 
+// Scanner-created logs get a stable external ID per user. The
+// (eventId, participantExternalId) index is sparse, but on a compound index
+// that only skips a document when every key is missing, so logs without an
+// external ID all collide as (eventId, null).
+const scannerExternalId = (userId) => `hgn-user:${userId}`;
+
+// A duplicate on either per-person index means this person already has a
+// log (another scan won the race). Any other duplicate is a real error.
+const isSamePersonDuplicate = (error) =>
+  error?.code === DUPLICATE_KEY_ERROR &&
+  (error.keyPattern
+    ? Boolean(error.keyPattern.participantId || error.keyPattern.participantExternalId)
+    : /participant(Id|ExternalId)/.test(error.message));
+
 const isObjectId = (value) => typeof value === 'string' && mongoose.Types.ObjectId.isValid(value);
 
 const rejection = (status, result, error, extra = {}) => ({
@@ -116,8 +130,8 @@ const resolveAttendee = async (event, parsed) => {
   return { log: null, filter };
 };
 
-// First scan for a registered user with no log yet. The unique
-// (eventId, participantId) index makes a concurrent duplicate fail, in which
+// First scan for a registered user with no log yet. The unique per-person
+// indexes make a concurrent duplicate for the same person fail, in which
 // case the caller falls through to the conditional update.
 const createCheckedInLog = async (event, parsed, checkInFields) => {
   const participantName = await getParticipantName(event, parsed.subjectId);
@@ -125,11 +139,12 @@ const createCheckedInLog = async (event, parsed, checkInFields) => {
     return await AttendanceLog.create({
       eventId: event._id,
       participantId: parsed.subjectId,
+      participantExternalId: scannerExternalId(parsed.subjectId),
       participantName: participantName || 'Registered participant',
       ...checkInFields,
     });
   } catch (error) {
-    if (error.code !== DUPLICATE_KEY_ERROR) throw error;
+    if (!isSamePersonDuplicate(error)) throw error;
     return null;
   }
 };
