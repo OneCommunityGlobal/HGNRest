@@ -84,10 +84,10 @@ a nonzero value against a zero baseline has a null percentage change. Waste
 periods use the ratio of period totals, not an average of daily percentages.
 There is no historical series for membership, stock, rentals, or ranking.
 
-Before any HTTP integration, establish project-level authorization, define the
-frontend contract for partial/unknown data, and improve record provenance and
-rental lifecycle tracking. Do not rely on these partial indicators as audited
-spending, completed purchases, or definitive stock/reorder information.
+Before any HTTP integration, establish project-level authorization and improve
+record provenance and rental lifecycle tracking. The frontend adapter validates
+the partial/unknown metric contract. Do not rely on these partial indicators as
+audited spending, completed purchases, or definitive stock/reorder information.
 
 ## Smart-alert evaluation
 
@@ -137,9 +137,11 @@ An evaluated result has `availability: 'AVAILABLE'`, an `explanation`, a null
 the card's severity vocabulary. An unevaluable result has availability
 `UNAVAILABLE`, null severity and explanation, and a nonempty
 `unavailableReason`. `normal` means only that this particular verified check
-did not trigger; it does not establish overall project health. The existing
-frontend adapter currently recognizes unavailable alert notices but does not
-map evaluated alert severities; integration requires a separate contract change.
+did not trigger; it does not establish overall project health. The frontend
+adapter validates this result shape, recognizes unavailable alert notices, and
+maps evaluated `normal`, `warning`, and `critical` severities. The UI displays
+a severity only when alert availability is `AVAILABLE`; this does not make an
+alert available without trusted inputs or an HTTP route.
 
 - `evaluateWasteAlert(metric, { targetPercentage })` accepts the service's
   `PERIOD_COMPARABLE` waste metric with a numeric percentage and unit `%`.
