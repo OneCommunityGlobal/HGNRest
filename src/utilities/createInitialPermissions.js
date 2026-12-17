@@ -122,6 +122,8 @@ const permissionsRoles = [
       'interactWithPauseUserButton',
       // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
       'listingAndBiddingAdvancedAccess',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
   {
@@ -324,6 +326,8 @@ const permissionsRoles = [
       'interactWithPauseUserButton',
       // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
       'listingAndBiddingAdvancedAccess',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
 ];

@@ -1,23 +1,41 @@
 const express = require('express');
 const multer = require('multer');
+const logger = require('../startup/logger');
 const { hasPermission } = require('../utilities/permissions');
 
+const IMGUR_POSTING_PERMISSION = 'postImgurContent';
+const BYTES_PER_KIBIBYTE = 1024;
+const MAX_FILE_SIZE_MB = 5;
+const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * BYTES_PER_KIBIBYTE * BYTES_PER_KIBIBYTE;
+const MAX_FILES_PER_POST = 10;
+const ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+
+const getAuthenticatedRequestor = (req) => {
+  if (req.user?.requestorId) {
+    return req.user;
+  }
+  if (req.body?.requestor?.requestorId) {
+    return req.body.requestor;
+  }
+  return null;
+};
+
 /**
- * Middleware to check permissions for Imgur posting
- * Uses the same permission as announcements/emails
+ * Verifies the caller has the dedicated 'postImgurContent' permission using only
+ * the JWT-verified requestor identity attached by auth middleware.
+ * Must run BEFORE multer so unauthorized callers cannot buffer files in memory.
  */
 async function requireImgurPostingPermission(req, res, next) {
   try {
-    const userId = req.user?._id || req.body?.userId;
-    if (!userId) {
-      return res.status(400).json({
+    const requestor = getAuthenticatedRequestor(req);
+    if (!requestor) {
+      return res.status(401).json({
         success: false,
-        message: 'User ID is required',
+        error: 'Authentication required.',
       });
     }
 
-    // Check if user has permission to send announcements (same as emails)
-    if (await hasPermission(userId, 'sendEmails')) {
+    if (await hasPermission(requestor, IMGUR_POSTING_PERMISSION)) {
       return next();
     }
 
@@ -26,7 +44,7 @@ async function requireImgurPostingPermission(req, res, next) {
       error: 'You are not authorized to post to Imgur.',
     });
   } catch (err) {
-    console.error('Imgur permission check failed:', err.message);
+    logger.logException(err, 'Imgur permission check failed');
     return res.status(500).json({
       success: false,
       error: 'Failed to check permissions.',
@@ -34,111 +52,83 @@ async function requireImgurPostingPermission(req, res, next) {
   }
 }
 
-const routes = () => {
-  // Configure multer for image uploads
-  const storage = multer.memoryStorage();
+function fileFilter(_req, file, cb) {
+  if (ALLOWED_IMAGE_MIMES.includes(file.mimetype)) {
+    cb(null, true);
+  } else {
+    cb(new Error(`Invalid file type: ${file.mimetype}. Only images are allowed.`));
+  }
+}
 
-  // Define a safe maximum file size (5MB) to prevent DoS attacks via large payloads (S5693 compliance)
-  const MAX_FILE_SIZE = 5 * 1024 * 1024;
-
-  const upload = multer({
-    storage,
-    limits: {
-      fileSize: MAX_FILE_SIZE,
-      files: 10, // Maximum 10 images per post
-    },
-    fileFilter: (req, file, cb) => {
-      // Only allow specific image mime types
-      const allowedMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-      if (allowedMimes.includes(file.mimetype)) {
-        cb(null, true);
-      } else {
-        cb(new Error(`Invalid file type: ${file.mimetype}. Only images are allowed.`));
-      }
-    },
-  });
-
-  /**
-   * Error handling middleware for multer
-   */
-  function handleMulterErrors(err, req, res, next) {
-    if (err instanceof multer.MulterError) {
-      if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(400).json({
-          success: false,
-          message: 'File size exceeds the limit of 5MB',
-        });
-      }
-      if (err.code === 'LIMIT_FILE_COUNT') {
-        return res.status(400).json({
-          success: false,
-          message: 'Too many files. Maximum 10 files allowed.',
-        });
-      }
-    } else if (err) {
+function handleMulterErrors(err, _req, res, next) {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
       return res.status(400).json({
         success: false,
-        message: err.message,
+        message: 'File size exceeds the limit of 5MB',
       });
     }
-    next();
+    if (err.code === 'LIMIT_FILE_COUNT') {
+      return res.status(400).json({
+        success: false,
+        message: 'Too many files. Maximum 10 files allowed.',
+      });
+    }
   }
+  if (err) {
+    return res.status(400).json({
+      success: false,
+      message: err.message,
+    });
+  }
+  return next();
+}
 
-  // Initialize controller and router instances
+const routes = () => {
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: MAX_FILE_SIZE_BYTES,
+      files: MAX_FILES_PER_POST,
+    },
+    fileFilter,
+  });
+
   const controller = require('../controllers/imgurPostController')();
   const imgurRouter = express.Router();
 
-  // =========================================================================
-  // ROUTES
-  // =========================================================================
-
-  /**
-   * POST /imgur/post
-   * Post to Imgur immediately or schedule for later
-   */
   imgurRouter.post(
     '/imgur/post',
-    upload.array('images', 10),
-    handleMulterErrors,
     requireImgurPostingPermission,
+    upload.array('images', MAX_FILES_PER_POST),
+    handleMulterErrors,
     controller.postToImgur,
   );
 
-  /**
-   * GET /imgur/posts
-   * Get all scheduled posts for the current user
-   */
   imgurRouter.get('/imgur/posts', requireImgurPostingPermission, controller.getScheduledPosts);
 
-  /**
-   * DELETE /imgur/posts/:postId
-   * Delete a scheduled post
-   */
   imgurRouter.delete(
     '/imgur/posts/:postId',
     requireImgurPostingPermission,
     controller.deleteScheduledPost,
   );
 
-  /**
-   * PUT /imgur/posts/:postId
-   * Update a scheduled post
-   */
   imgurRouter.put(
     '/imgur/posts/:postId',
-    upload.array('images', 10),
-    handleMulterErrors,
     requireImgurPostingPermission,
+    upload.array('images', MAX_FILES_PER_POST),
+    handleMulterErrors,
     controller.updateScheduledPost,
   );
 
-  /**
-   * POST /imgur/authorize
-   * Handle Imgur OAuth authorization
-   */
-  imgurRouter.post('/imgur/authorize', controller.authorizeImgur);
+  imgurRouter.post('/imgur/authorize', requireImgurPostingPermission, controller.authorizeImgur);
 
   return imgurRouter;
 };
+
+routes.requireImgurPostingPermission = requireImgurPostingPermission;
+routes.handleMulterErrors = handleMulterErrors;
+routes.fileFilter = fileFilter;
+routes.IMGUR_POSTING_PERMISSION = IMGUR_POSTING_PERMISSION;
 
 module.exports = routes;
