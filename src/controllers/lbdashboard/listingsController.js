@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const buildVillageQuery = require('./villageQuery');
 const jwt = require('jsonwebtoken');
 const moment = require('moment');
 const {
@@ -39,32 +40,47 @@ const verifyToken = async (req) => {
 const listingsController = (ListingHome) => {
   const getListings = async (req, res) => {
     try {
-      const page = req.headers.page || 1;
-      const size = req.headers.size || 10;
-      const { village } = req.headers;
-      const availableFrom = req.headers.availablefrom;
-      const availableTo = req.headers.availableto;
+      const page = req.query?.page ?? req.headers.page ?? '1';
+      const size = req.query?.size ?? req.headers.size ?? '10';
+      const village = req.query?.village ?? req.headers.village;
+      const availableFrom = req.query?.availableFrom ?? req.headers.availablefrom;
+      const availableTo = req.query?.availableTo ?? req.headers.availableto;
 
-      const pageNum = parseInt(page, 10);
-      const sizeNum = parseInt(size, 10);
+      const pageNum = Number(page);
+      const sizeNum = Number(size);
 
-      if (Number.isNaN(pageNum)) return res.status(400).json({ error: 'Invalid page number' });
-      if (Number.isNaN(sizeNum) || sizeNum < 1 || sizeNum > 100) {
+      if (typeof page !== 'string' || !Number.isSafeInteger(pageNum) || pageNum < 1) {
+        return res.status(400).json({ error: 'Invalid page number' });
+      }
+      if (typeof size !== 'string' || !Number.isInteger(sizeNum) || sizeNum < 1 || sizeNum > 100) {
         return res.status(400).json({ error: 'Invalid page size (1-100)' });
       }
 
       const skip = (pageNum - 1) * sizeNum;
 
-      const query = {};
-      if (village) query.village = village;
+      let query = {};
+      if (village !== undefined) {
+        if (typeof village !== 'string' || !/^[a-f\d]{24}$/i.test(village)) {
+          return res.status(400).json({ error: 'Invalid village id' });
+        }
+        query = await buildVillageQuery(village);
+      }
 
       if (availableFrom || availableTo) {
         query.$and = [];
         if (availableFrom) {
-          query.$and.push({ availableTo: { $gte: new Date(availableFrom) } });
+          const from = new Date(availableFrom);
+          if (typeof availableFrom !== 'string' || Number.isNaN(from.getTime())) {
+            return res.status(400).json({ error: 'Invalid availableFrom date' });
+          }
+          query.$and.push({ availableTo: { $gte: from } });
         }
         if (availableTo) {
-          query.$and.push({ availableFrom: { $lte: new Date(availableTo) } });
+          const to = new Date(availableTo);
+          if (typeof availableTo !== 'string' || Number.isNaN(to.getTime())) {
+            return res.status(400).json({ error: 'Invalid availableTo date' });
+          }
+          query.$and.push({ availableFrom: { $lte: to } });
         }
       }
 

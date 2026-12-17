@@ -1,0 +1,163 @@
+jest.mock('../../../models/lbdashboard/villages', () => ({ findById: jest.fn() }));
+
+const mongoose = require('mongoose');
+const Village = require('../../../models/lbdashboard/villages');
+const listingsController = require('../listingsController');
+const biddingController = require('../biddingController');
+
+const village = new mongoose.Types.ObjectId('507f1f77bcf86cd799439011');
+const otherVillage = new mongoose.Types.ObjectId('507f1f77bcf86cd799439012');
+
+const mockResponse = () => ({
+  status: jest.fn().mockReturnThis(),
+  json: jest.fn().mockReturnThis(),
+});
+
+beforeEach(() => {
+  Village.findById.mockReturnValue({ select: () => ({ lean: async () => null }) });
+});
+
+const makeModel = (rows = []) => {
+  const matchingRows = (query) =>
+    rows.filter((row) => {
+      if (!query.$or) return !query.village || query.village.equals(row.village);
+      const [byId, byName] = query.$or;
+      const { regex, options } = byName.$expr.$regexMatch;
+      return (
+        byId.village.equals(row.village) ||
+        (typeof row.village === 'string' && new RegExp(regex, options).test(row.village))
+      );
+    });
+  return {
+    countDocuments: jest.fn(async (query) => matchingRows(query).length),
+    find: jest.fn((query) => {
+      const matches = matchingRows(query);
+      return {
+        populate: jest.fn().mockReturnThis(),
+        sort: jest.fn().mockReturnThis(),
+        skip: (offset) => ({
+          limit: (size) => ({
+            lean: () => ({ exec: async () => matches.slice(offset, offset + size) }),
+          }),
+        }),
+      };
+    }),
+  };
+};
+
+describe.each([
+  ['listings', listingsController, 'getListings'],
+  ['biddings', biddingController, 'getBidListings'],
+])('%s village filters', (_name, createController, handler) => {
+  it('applies query filters before counting and paging, and gives query parameters precedence', async () => {
+    const model = makeModel([
+      { _id: 'first-unfiltered', village: otherVillage },
+      { _id: 'first-match', village },
+      { _id: 'second-match', village },
+    ]);
+    const res = mockResponse();
+
+    await createController(model)[handler](
+      {
+        query: { village: String(village), page: '2', size: '1' },
+        headers: { village: String(otherVillage), page: '1', size: '10' },
+      },
+      res,
+    );
+
+    expect(model.countDocuments).toHaveBeenCalledWith({ village });
+    expect(model.find).toHaveBeenCalledWith({ village });
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          items: [expect.objectContaining({ _id: 'second-match' })],
+          pagination: { total: 2, totalPages: 2, currentPage: 2, pageSize: 1 },
+        },
+      }),
+    );
+  });
+
+  it('accepts the legacy headers and returns empty results with zero totals', async () => {
+    const model = makeModel([{ _id: 'unrelated', village: otherVillage }]);
+    const res = mockResponse();
+
+    await createController(model)[handler](
+      { query: {}, headers: { village: String(village), size: '1' } },
+      res,
+    );
+
+    expect(model.find).toHaveBeenCalledWith({ village });
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          items: [],
+          pagination: { total: 0, totalPages: 0, currentPage: 1, pageSize: 1 },
+        },
+      }),
+    );
+  });
+
+  it('includes legacy names with the ID before paging and excludes similar names', async () => {
+    Village.findById.mockReturnValueOnce({
+      select: () => ({ lean: async () => ({ name: 'Cob (East) Village' }) }),
+    });
+    const model = makeModel([
+      { _id: 'similar-name', village: 'Cob East Village' },
+      { _id: 'similar-prefix', village: 'Cob (East) Annex Village' },
+      { _id: 'object-id', village },
+      { _id: 'legacy-name', village: '  coB (East)  ' },
+    ]);
+    const res = mockResponse();
+
+    await createController(model)[handler](
+      { query: { village: String(village), page: '2', size: '1' }, headers: {} },
+      res,
+    );
+
+    expect(Village.findById).toHaveBeenCalledWith(village);
+    expect(model.find).toHaveBeenCalledWith(model.countDocuments.mock.calls[0][0]);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          items: [expect.objectContaining({ _id: 'legacy-name' })],
+          pagination: { total: 2, totalPages: 2, currentPage: 2, pageSize: 1 },
+        },
+      }),
+    );
+  });
+
+  it('rejects an invalid village ID before querying the database', async () => {
+    const model = makeModel();
+    const res = mockResponse();
+
+    await createController(model)[handler]({ query: { village: 'Cob' }, headers: {} }, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(model.countDocuments).not.toHaveBeenCalled();
+    expect(model.find).not.toHaveBeenCalled();
+  });
+});
+
+it('combines the listings village filter with the requested date overlap', async () => {
+  const model = makeModel();
+  const res = mockResponse();
+
+  await listingsController(model).getListings(
+    {
+      query: { village: String(village), availableFrom: '2026-11-01' },
+      headers: { availableto: '2026-11-08' },
+    },
+    res,
+  );
+
+  const query = {
+    village,
+    $and: [
+      { availableTo: { $gte: new Date('2026-11-01') } },
+      { availableFrom: { $lte: new Date('2026-11-08') } },
+    ],
+  };
+  expect(model.countDocuments).toHaveBeenCalledWith(query);
+  expect(model.find).toHaveBeenCalledWith(query);
+});
