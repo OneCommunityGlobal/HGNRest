@@ -12,13 +12,14 @@ const axios = require('axios');
 const mongoose = require('mongoose');
 const schedule = require('node-schedule');
 const ImgurPost = require('../models/imgurPosts');
+const logger = require('../startup/logger');
 const imgurPostController = require('./imgurPostController');
 
 const TEST_USER_ID = '507f1f77bcf86cd799439011';
 const TEST_POST_ID = '507f1f77bcf86cd799439012';
+const FOUR_POINT_FIVE_MB = Math.floor(4.5 * 1024 * 1024);
 
 const originalClientId = process.env.IMGUR_CLIENT_ID;
-const originalClientSecret = process.env.IMGUR_CLIENT_SECRET;
 const originalAccessToken = process.env.IMGUR_ACCESS_TOKEN;
 
 const makeRes = () => ({
@@ -37,7 +38,6 @@ describe('imgurPostController', () => {
     imgurPostController.clearScheduledJobs();
     process.env.IMGUR_CLIENT_ID = 'test-client-id';
     process.env.IMGUR_ACCESS_TOKEN = 'test-access-token';
-    delete process.env.IMGUR_CLIENT_SECRET;
 
     schedule.scheduleJob.mockReturnValue({
       cancel: jest.fn(),
@@ -45,15 +45,11 @@ describe('imgurPostController', () => {
   });
 
   afterAll(() => {
+    imgurPostController.clearScheduledJobs();
     if (originalClientId === undefined) {
       delete process.env.IMGUR_CLIENT_ID;
     } else {
       process.env.IMGUR_CLIENT_ID = originalClientId;
-    }
-    if (originalClientSecret === undefined) {
-      delete process.env.IMGUR_CLIENT_SECRET;
-    } else {
-      process.env.IMGUR_CLIENT_SECRET = originalClientSecret;
     }
     if (originalAccessToken === undefined) {
       delete process.env.IMGUR_ACCESS_TOKEN;
@@ -74,9 +70,10 @@ describe('imgurPostController', () => {
       await controller.postToImgur(req, res);
 
       expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Authentication required' }),
-      );
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Authentication required',
+      });
     });
 
     test('returns 400 when verified requestorId is not a valid ObjectId', async () => {
@@ -91,87 +88,84 @@ describe('imgurPostController', () => {
       await controller.postToImgur(req, res);
 
       expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Invalid user ID format' }),
-      );
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Invalid user ID format',
+      });
     });
 
     test('returns 400 when title is missing', async () => {
       const controller = imgurPostController();
-      const req = {
-        user: makeAuthUser(),
-        body: {},
-        files: [],
-      };
       const res = makeRes();
 
-      await controller.postToImgur(req, res);
+      await controller.postToImgur({ user: makeAuthUser(), body: {}, files: [] }, res);
 
       expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Title is required' }),
-      );
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Title is required',
+      });
     });
 
-    test('returns 400 when scheduleTime is invalid', async () => {
+    test('returns 400 when scheduleTime is invalid or in the past', async () => {
       const controller = imgurPostController();
+
+      const resInvalid = makeRes();
+      await controller.postToImgur(
+        {
+          user: makeAuthUser(),
+          body: { title: 'Test Album', scheduleTime: 'invalid-date' },
+          files: [],
+        },
+        resInvalid,
+      );
+      expect(resInvalid.status).toHaveBeenCalledWith(400);
+      expect(resInvalid.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Schedule time is invalid',
+      });
+
+      const resPast = makeRes();
+      await controller.postToImgur(
+        {
+          user: makeAuthUser(),
+          body: {
+            title: 'Test Album',
+            scheduleTime: new Date(Date.now() - 60000).toISOString(),
+          },
+          files: [],
+        },
+        resPast,
+      );
+      expect(resPast.status).toHaveBeenCalledWith(400);
+      expect(resPast.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Schedule time must be in the future',
+      });
+    });
+
+    test('supports frontend #5664 split scheduledDate + scheduledTime and singular req.files.image field', async () => {
+      const controller = imgurPostController();
+      ImgurPost.create.mockResolvedValue({ _id: TEST_POST_ID, title: 'Frontend Post' });
+
       const req = {
         user: makeAuthUser(),
         body: {
-          title: 'Test Album',
-          scheduleTime: 'invalid-date',
+          title: 'Frontend Post',
+          description: 'Scheduled from #5664',
+          scheduledDate: '2099-12-25',
+          scheduledTime: '14:30',
         },
-        files: [],
-      };
-      const res = makeRes();
-
-      await controller.postToImgur(req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Schedule time is invalid' }),
-      );
-    });
-
-    test('returns 400 when scheduleTime is in the past', async () => {
-      const controller = imgurPostController();
-      const pastDate = new Date(Date.now() - 60000).toISOString();
-      const req = {
-        user: makeAuthUser(),
-        body: {
-          title: 'Test Album',
-          scheduleTime: pastDate,
+        files: {
+          image: [
+            {
+              originalname: 'single.png',
+              mimetype: 'image/png',
+              size: 16,
+              buffer: Buffer.from('0123456789abcdef'),
+            },
+          ],
         },
-        files: [],
-      };
-      const res = makeRes();
-
-      await controller.postToImgur(req, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Schedule time must be in the future' }),
-      );
-    });
-
-    test('schedules post using req.body.requestor fallback when scheduleTime is in the future', async () => {
-      const controller = imgurPostController();
-      const futureDate = new Date(Date.now() + 3600000).toISOString();
-      const mockPostRecord = {
-        _id: TEST_POST_ID,
-        title: 'Test Album',
-      };
-
-      ImgurPost.create.mockResolvedValue(mockPostRecord);
-
-      const req = {
-        body: {
-          requestor: makeAuthUser(),
-          title: 'Test Album',
-          description: 'Test Description',
-          scheduleTime: futureDate,
-        },
-        files: [],
       };
       const res = makeRes();
 
@@ -179,49 +173,93 @@ describe('imgurPostController', () => {
 
       expect(ImgurPost.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          userId: expect.any(mongoose.Types.ObjectId),
-          title: 'Test Album',
-          description: 'Test Description',
+          title: 'Frontend Post',
           status: 'pending',
+          scheduledTime: new Date('2099-12-25T14:30'),
+          images: [
+            expect.objectContaining({
+              filename: 'single.png',
+              mimetype: 'image/png',
+              size: 16,
+              buffer: expect.any(Buffer),
+            }),
+          ],
         }),
       );
       expect(schedule.scheduleJob).toHaveBeenCalledTimes(1);
       expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-          message: 'Post scheduled successfully',
-        }),
-      );
     });
 
-    test('posts immediately when no scheduleTime is provided (including Client-ID auth header fallback)', async () => {
+    test('returns 400 when only scheduledDate or only scheduledTime is provided', async () => {
+      const controller = imgurPostController();
+      const res = makeRes();
+
+      await controller.postToImgur(
+        {
+          user: makeAuthUser(),
+          body: { title: 'Partial Schedule', scheduledDate: '2099-12-25' },
+          files: [],
+        },
+        res,
+      );
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Both scheduledDate and scheduledTime are required when scheduling',
+      });
+      expect(ImgurPost.create).not.toHaveBeenCalled();
+    });
+
+    test('rejects scheduled posts exceeding 15MB total size with 400 before MongoDB save', async () => {
+      const controller = imgurPostController();
+      const futureDate = new Date(Date.now() + 3600000).toISOString();
+      // 4 files x 4.5 MB = 18 MB (> 15 MB cap, previously caused MongoDB 16 MB BSON 500 error)
+      const fourLargeFiles = Array.from({ length: 4 }, (_, idx) => ({
+        originalname: `photo-${idx}.jpg`,
+        mimetype: 'image/jpeg',
+        size: FOUR_POINT_FIVE_MB,
+        buffer: Buffer.alloc(FOUR_POINT_FIVE_MB),
+      }));
+
+      const res = makeRes();
+      await controller.postToImgur(
+        {
+          user: makeAuthUser(),
+          body: { title: 'Big Scheduled Album', scheduleTime: futureDate },
+          files: { images: fourLargeFiles },
+        },
+        res,
+      );
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Total scheduled post size must not exceed 15MB',
+      });
+      expect(ImgurPost.create).not.toHaveBeenCalled();
+      expect(schedule.scheduleJob).not.toHaveBeenCalled();
+    });
+
+    test('posts immediately without storing raw image buffers in MongoDB', async () => {
       delete process.env.IMGUR_ACCESS_TOKEN;
       const controller = imgurPostController();
-      const mockPostRecord = {
-        _id: TEST_POST_ID,
-        title: 'Test Album',
-      };
+      ImgurPost.create.mockResolvedValue({ _id: TEST_POST_ID, title: 'Immediate Album' });
 
-      axios.post.mockResolvedValueOnce({ data: { success: true, data: { id: 'album123' } } });
-      axios.post.mockResolvedValueOnce({ data: { success: true, data: { id: 'image123' } } });
-      axios.post.mockResolvedValueOnce({ data: { success: true } });
-      ImgurPost.create.mockResolvedValue(mockPostRecord);
+      axios.post
+        .mockResolvedValueOnce({ data: { success: true, data: { id: 'album123' } } })
+        .mockResolvedValueOnce({ data: { success: true, data: { id: 'image123' } } })
+        .mockResolvedValueOnce({ data: { success: true } });
 
       const req = {
         user: makeAuthUser(),
-        body: {
-          title: 'Test Album',
-          description: 'Test Description',
+        body: { title: 'Immediate Album', description: 'Immediate Description' },
+        file: {
+          originalname: 'test.jpg',
+          mimetype: 'image/jpeg',
+          size: 15,
+          buffer: Buffer.from('test-image-data'),
         },
-        files: [
-          {
-            originalname: 'test.jpg',
-            mimetype: 'image/jpeg',
-            size: 1024,
-            buffer: Buffer.from('test-image-data'),
-          },
-        ],
       };
       const res = makeRes();
 
@@ -229,52 +267,65 @@ describe('imgurPostController', () => {
 
       expect(axios.post).toHaveBeenCalledTimes(3);
       expect(axios.post.mock.calls[0][2].headers.Authorization).toBe('Client-ID test-client-id');
-      expect(ImgurPost.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          status: 'posted',
-          albumId: 'album123',
-          imgurUrl: 'https://imgur.com/a/album123',
-        }),
-      );
+
+      const savedDoc = ImgurPost.create.mock.calls[0][0];
+      expect(savedDoc).toMatchObject({
+        status: 'posted',
+        albumId: 'album123',
+        imgurUrl: 'https://imgur.com/a/album123',
+        images: [{ filename: 'test.jpg', mimetype: 'image/jpeg', size: 15 }],
+      });
+      expect(savedDoc.images[0].buffer).toBeUndefined();
       expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-          albumId: 'album123',
-          imgurUrl: 'https://imgur.com/a/album123',
-        }),
-      );
     });
 
-    test('uses mock fallback when neither IMGUR_CLIENT_ID nor IMGUR_ACCESS_TOKEN is configured', async () => {
+    test('still returns 200 when Imgur publish succeeds even if history record write fails', async () => {
+      const controller = imgurPostController();
+      axios.post.mockResolvedValueOnce({ data: { success: true, data: { id: 'albumLive' } } });
+      ImgurPost.create.mockRejectedValueOnce(new Error('Transient Mongo failure'));
+      const res = makeRes();
+
+      await controller.postToImgur(
+        { user: makeAuthUser(), body: { title: 'Live Album' }, files: [] },
+        res,
+      );
+
+      expect(logger.logException).toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({
+        success: true,
+        message: 'Posted successfully to Imgur',
+        postId: null,
+        albumId: 'albumLive',
+        imgurUrl: 'https://imgur.com/a/albumLive',
+      });
+    });
+
+    test('fails closed with generic 500 error (no fake mock success) when Imgur credentials are missing', async () => {
       delete process.env.IMGUR_CLIENT_ID;
       delete process.env.IMGUR_ACCESS_TOKEN;
       const controller = imgurPostController();
-      ImgurPost.create.mockResolvedValue({ _id: TEST_POST_ID });
       const res = makeRes();
 
       await controller.postToImgur(
         {
           user: makeAuthUser(),
-          body: { title: 'Mock Album' },
-          files: [
-            { originalname: 'a.png', mimetype: 'image/png', size: 5, buffer: Buffer.from('a') },
-          ],
+          body: { title: 'Misconfigured Server Post' },
+          files: [],
         },
         res,
       );
 
       expect(axios.post).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-          albumId: expect.stringContaining('mock_album_'),
-        }),
-      );
+      expect(ImgurPost.create).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Failed to post to Imgur',
+      });
     });
 
-    test('returns 500 when Imgur returns an unsafe non-alphanumeric albumId', async () => {
+    test('returns generic 500 without leaking raw internal error text when Imgur API fails', async () => {
       const controller = imgurPostController();
       axios.post
         .mockResolvedValueOnce({ data: { success: true, data: { id: '../unsafe' } } })
@@ -293,10 +344,14 @@ describe('imgurPostController', () => {
       );
 
       expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Failed to post to Imgur',
+      });
       expect(ImgurPost.create).not.toHaveBeenCalled();
     });
 
-    test('returns 500 when album creation, image upload, or album image addition fails', async () => {
+    test('returns 500 when album creation, image upload, or album image addition reports API failure', async () => {
       const controller = imgurPostController();
 
       axios.post.mockResolvedValueOnce({
@@ -318,7 +373,7 @@ describe('imgurPostController', () => {
           user: makeAuthUser(),
           body: { title: 'Test Album' },
           files: [
-            { originalname: 'a.jpg', mimetype: 'image/jpeg', size: 10, buffer: Buffer.from('a') },
+            { originalname: 'a.jpg', mimetype: 'image/jpeg', size: 1, buffer: Buffer.from('a') },
           ],
         },
         resUpload,
@@ -335,7 +390,7 @@ describe('imgurPostController', () => {
           user: makeAuthUser(),
           body: { title: 'Test Album' },
           files: [
-            { originalname: 'a.jpg', mimetype: 'image/jpeg', size: 10, buffer: Buffer.from('a') },
+            { originalname: 'a.jpg', mimetype: 'image/jpeg', size: 1, buffer: Buffer.from('a') },
           ],
         },
         resAdd,
@@ -360,24 +415,32 @@ describe('imgurPostController', () => {
       );
     };
 
-    test('atomically claims a pending post and publishes it', async () => {
+    test('atomically claims a pending post, publishes it, and strips buffers from stored images', async () => {
       const controller = imgurPostController();
       const postRecord = {
         _id: TEST_POST_ID,
         title: 'Scheduled Album',
         description: 'Scheduled description',
-        images: [],
+        images: [
+          {
+            filename: 'queued.png',
+            mimetype: 'image/png',
+            size: 4,
+            buffer: Buffer.from('data'),
+          },
+        ],
         userId: TEST_USER_ID,
         status: 'publishing',
         attempts: 1,
         save: jest.fn().mockResolvedValue({}),
       };
       ImgurPost.findOneAndUpdate.mockResolvedValue(postRecord);
-      axios.post.mockResolvedValueOnce({
-        data: { success: true, data: { id: 'scheduled-album' } },
-      });
-      await schedulePost(controller, TEST_POST_ID);
+      axios.post
+        .mockResolvedValueOnce({ data: { success: true, data: { id: 'scheduledAlbum1' } } })
+        .mockResolvedValueOnce({ data: { success: true, data: { id: 'img1' } } })
+        .mockResolvedValueOnce({ data: { success: true } });
 
+      await schedulePost(controller, TEST_POST_ID);
       await schedule.scheduleJob.mock.calls[0][1]();
 
       expect(ImgurPost.findOneAndUpdate).toHaveBeenCalledWith(
@@ -389,9 +452,10 @@ describe('imgurPostController', () => {
         { new: true },
       );
       expect(postRecord.status).toBe('posted');
-      expect(postRecord.albumId).toBe('scheduled-album');
-      expect(postRecord.remotePostId).toBe('scheduled-album');
-      expect(postRecord.imgurUrl).toBe('https://imgur.com/a/scheduled-album');
+      expect(postRecord.images).toEqual([
+        { filename: 'queued.png', mimetype: 'image/png', size: 4 },
+      ]);
+      expect(postRecord.albumId).toBe('scheduledAlbum1');
       expect(postRecord.lockOwner).toBeNull();
       expect(postRecord.lockedUntil).toBeNull();
       expect(postRecord.save).toHaveBeenCalledTimes(1);
@@ -464,7 +528,7 @@ describe('imgurPostController', () => {
       };
       ImgurPost.findOneAndUpdate.mockResolvedValueOnce(overdueRecord);
       axios.post.mockResolvedValueOnce({
-        data: { success: true, data: { id: 'overdue-album' } },
+        data: { success: true, data: { id: 'overdueAlbum1' } },
       });
 
       const summary = await imgurPostController.reloadPendingImgurPosts();
@@ -477,14 +541,17 @@ describe('imgurPostController', () => {
         }),
       );
       expect(overdueRecord.status).toBe('posted');
-      expect(overdueRecord.albumId).toBe('overdue-album');
+      expect(overdueRecord.albumId).toBe('overdueAlbum1');
       expect(schedule.scheduleJob).toHaveBeenCalledWith(futureTime, expect.any(Function));
 
       // Verify deleting the reloaded future post cancels the boot-reloaded job from the shared registry
       const controller = imgurPostController();
       ImgurPost.deleteOne.mockResolvedValueOnce({ deletedCount: 1 });
       const res = makeRes();
-      await controller.deleteScheduledPost({ params: { postId: futurePostId } }, res);
+      await controller.deleteScheduledPost(
+        { user: makeAuthUser(), params: { postId: futurePostId } },
+        res,
+      );
 
       expect(reloadedFutureJob.cancel).toHaveBeenCalledTimes(1);
       expect(res.status).toHaveBeenCalledWith(200);
@@ -494,10 +561,9 @@ describe('imgurPostController', () => {
   describe('getScheduledPosts', () => {
     test('returns 401 when verified requestor is missing (even if query.userId is passed)', async () => {
       const controller = imgurPostController();
-      const req = { query: { userId: TEST_USER_ID } };
       const res = makeRes();
 
-      await controller.getScheduledPosts(req, res);
+      await controller.getScheduledPosts({ query: { userId: TEST_USER_ID } }, res);
 
       expect(res.status).toHaveBeenCalledWith(401);
       expect(ImgurPost.find).not.toHaveBeenCalled();
@@ -505,10 +571,7 @@ describe('imgurPostController', () => {
 
     test('returns scheduled posts scoped to verified req.user.requestorId and excludes image buffers', async () => {
       const controller = imgurPostController();
-      const mockPosts = [
-        { _id: TEST_POST_ID, title: 'Test Album 1', status: 'pending' },
-        { _id: '507f1f77bcf86cd799439013', title: 'Test Album 2', status: 'publishing' },
-      ];
+      const mockPosts = [{ _id: TEST_POST_ID, title: 'Test Album 1', status: 'pending' }];
 
       const mockQuery = {
         select: jest.fn().mockReturnThis(),
@@ -516,13 +579,8 @@ describe('imgurPostController', () => {
       };
       ImgurPost.find.mockReturnValue(mockQuery);
 
-      const req = {
-        user: makeAuthUser(),
-        query: {},
-      };
       const res = makeRes();
-
-      await controller.getScheduledPosts(req, res);
+      await controller.getScheduledPosts({ user: makeAuthUser(), query: {} }, res);
 
       expect(ImgurPost.find).toHaveBeenCalledWith({
         status: { $ne: 'posted' },
@@ -537,38 +595,42 @@ describe('imgurPostController', () => {
       });
     });
 
-    test('returns 500 when database query fails', async () => {
+    test('returns generic 500 without leaking raw error message when database query fails', async () => {
       const controller = imgurPostController();
       ImgurPost.find.mockReturnValue({
         select: jest.fn().mockReturnThis(),
-        sort: jest.fn().mockRejectedValue(new Error('Database error')),
+        sort: jest.fn().mockRejectedValue(new Error('Internal Mongo error details')),
       });
 
       const res = makeRes();
       await controller.getScheduledPosts({ user: makeAuthUser(), query: {} }, res);
 
       expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: false,
-          message: 'Failed to fetch scheduled posts',
-        }),
-      );
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Failed to fetch scheduled posts',
+      });
     });
   });
 
   describe('deleteScheduledPost', () => {
-    test('returns 400 when postId is invalid', async () => {
+    test('returns 401 without verified user and 400 when postId is invalid', async () => {
       const controller = imgurPostController();
-      const res = makeRes();
 
-      await controller.deleteScheduledPost({ params: { postId: 'not-an-id' } }, res);
+      const resUnauth = makeRes();
+      await controller.deleteScheduledPost({ params: { postId: TEST_POST_ID } }, resUnauth);
+      expect(resUnauth.status).toHaveBeenCalledWith(401);
 
-      expect(res.status).toHaveBeenCalledWith(400);
+      const resBadId = makeRes();
+      await controller.deleteScheduledPost(
+        { user: makeAuthUser(), params: { postId: 'not-an-id' } },
+        resBadId,
+      );
+      expect(resBadId.status).toHaveBeenCalledWith(400);
       expect(ImgurPost.deleteOne).not.toHaveBeenCalled();
     });
 
-    test('deletes a pending post and cancels its scheduled job', async () => {
+    test('scopes deletion to verified userId, allows pending or failed posts, and cancels scheduled job', async () => {
       const controller = imgurPostController();
       const job = { cancel: jest.fn() };
       schedule.scheduleJob.mockReturnValue(job);
@@ -588,60 +650,87 @@ describe('imgurPostController', () => {
       );
 
       const res = makeRes();
-      await controller.deleteScheduledPost({ params: { postId: TEST_POST_ID } }, res);
+      await controller.deleteScheduledPost(
+        { user: makeAuthUser(), params: { postId: TEST_POST_ID } },
+        res,
+      );
 
       expect(ImgurPost.deleteOne).toHaveBeenCalledWith({
-        _id: expect.any(mongoose.Types.ObjectId),
-        status: { $in: ['pending'] },
+        _id: new mongoose.Types.ObjectId(TEST_POST_ID),
+        userId: new mongoose.Types.ObjectId(TEST_USER_ID),
+        status: { $in: ['pending', 'failed'] },
       });
       expect(job.cancel).toHaveBeenCalledTimes(1);
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
-    test('returns 404 when post is not found or already being published', async () => {
+    test('returns 404 when post belongs to another user, is missing, or is publishing', async () => {
       const controller = imgurPostController();
       ImgurPost.deleteOne.mockResolvedValue({ deletedCount: 0 });
       const res = makeRes();
 
-      await controller.deleteScheduledPost({ params: { postId: TEST_POST_ID } }, res);
+      await controller.deleteScheduledPost(
+        { user: makeAuthUser(), params: { postId: TEST_POST_ID } },
+        res,
+      );
 
       expect(res.status).toHaveBeenCalledWith(404);
     });
 
-    test('returns 500 when deletion fails', async () => {
+    test('returns generic 500 when deletion fails', async () => {
       const controller = imgurPostController();
-      ImgurPost.deleteOne.mockRejectedValue(new Error('Deletion failed'));
+      ImgurPost.deleteOne.mockRejectedValue(new Error('Sensitive DB error'));
       const res = makeRes();
 
-      await controller.deleteScheduledPost({ params: { postId: TEST_POST_ID } }, res);
+      await controller.deleteScheduledPost(
+        { user: makeAuthUser(), params: { postId: TEST_POST_ID } },
+        res,
+      );
 
       expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Failed to delete scheduled post',
+      });
     });
   });
 
   describe('updateScheduledPost', () => {
-    test('returns 400 when postId is invalid', async () => {
+    test('returns 401 without verified user and 400 when postId is invalid', async () => {
       const controller = imgurPostController();
-      const res = makeRes();
 
-      await controller.updateScheduledPost({ params: { postId: 'bad-id' }, body: {} }, res);
+      const resUnauth = makeRes();
+      await controller.updateScheduledPost(
+        { params: { postId: TEST_POST_ID }, body: {} },
+        resUnauth,
+      );
+      expect(resUnauth.status).toHaveBeenCalledWith(401);
 
-      expect(res.status).toHaveBeenCalledWith(400);
+      const resBadId = makeRes();
+      await controller.updateScheduledPost(
+        { user: makeAuthUser(), params: { postId: 'bad-id' }, body: {} },
+        resBadId,
+      );
+      expect(resBadId.status).toHaveBeenCalledWith(400);
     });
 
-    test('cancels the previous job and schedules the updated time and files', async () => {
+    test('scopes lookup to verified userId, persists post.save() BEFORE registering new job, and cancels old job', async () => {
       const controller = imgurPostController();
       const oldJob = { cancel: jest.fn() };
       const newJob = { cancel: jest.fn() };
-      schedule.scheduleJob.mockReturnValueOnce(oldJob).mockReturnValueOnce(newJob);
+      schedule.scheduleJob.mockReturnValueOnce(oldJob);
 
+      const callOrder = [];
       const mockPost = {
         _id: TEST_POST_ID,
         title: 'Original Title',
         description: 'Original Description',
         images: [],
         status: 'pending',
-        save: jest.fn().mockResolvedValue({}),
+        save: jest.fn(async () => {
+          callOrder.push('save');
+          return mockPost;
+        }),
       };
       ImgurPost.create.mockResolvedValue({ _id: TEST_POST_ID });
       ImgurPost.findOne.mockResolvedValue(mockPost);
@@ -658,144 +747,142 @@ describe('imgurPostController', () => {
         makeRes(),
       );
 
+      schedule.scheduleJob.mockImplementationOnce((time, cb) => {
+        callOrder.push('scheduleJob');
+        return newJob || cb;
+      });
+
       const newScheduleTime = new Date(Date.now() + 7200000).toISOString();
       const res = makeRes();
       await controller.updateScheduledPost(
         {
+          user: makeAuthUser(),
           params: { postId: TEST_POST_ID },
           body: {
             title: 'Updated Title',
             description: 'Updated Description',
             scheduleTime: newScheduleTime,
           },
-          files: [
-            { originalname: 'u.png', mimetype: 'image/png', size: 12, buffer: Buffer.from('u') },
-          ],
+          files: {
+            image: [
+              { originalname: 'u.png', mimetype: 'image/png', size: 1, buffer: Buffer.from('u') },
+            ],
+          },
         },
         res,
       );
 
+      expect(ImgurPost.findOne).toHaveBeenCalledWith({
+        _id: new mongoose.Types.ObjectId(TEST_POST_ID),
+        userId: new mongoose.Types.ObjectId(TEST_USER_ID),
+        status: 'pending',
+      });
+      expect(callOrder).toEqual(['save', 'scheduleJob']);
       expect(oldJob.cancel).toHaveBeenCalledTimes(1);
-      expect(schedule.scheduleJob).toHaveBeenCalledTimes(2);
-      expect(schedule.scheduleJob.mock.calls[1][0]).toEqual(new Date(newScheduleTime));
       expect(mockPost.title).toBe('Updated Title');
       expect(mockPost.description).toBe('Updated Description');
       expect(mockPost.images).toHaveLength(1);
-      expect(mockPost.save).toHaveBeenCalledTimes(1);
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
-    test('returns 404 when post is not found', async () => {
+    test('does NOT register a new scheduled job if post.save() fails', async () => {
       const controller = imgurPostController();
-      ImgurPost.findOne.mockResolvedValue(null);
-      const res = makeRes();
+      const mockPost = {
+        _id: TEST_POST_ID,
+        title: 'Original Title',
+        images: [],
+        status: 'pending',
+        save: jest.fn().mockRejectedValue(new Error('Disk write failed')),
+      };
+      ImgurPost.findOne.mockResolvedValue(mockPost);
 
+      const res = makeRes();
       await controller.updateScheduledPost(
-        { params: { postId: TEST_POST_ID }, body: { title: 'Updated' }, files: [] },
-        res,
-      );
-
-      expect(res.status).toHaveBeenCalledWith(404);
-    });
-
-    test('returns 400 when new scheduleTime is invalid', async () => {
-      const controller = imgurPostController();
-      ImgurPost.findOne.mockResolvedValue({ _id: TEST_POST_ID, status: 'pending' });
-      const res = makeRes();
-
-      await controller.updateScheduledPost(
-        { params: { postId: TEST_POST_ID }, body: { scheduleTime: 'not-a-date' }, files: [] },
-        res,
-      );
-
-      expect(res.status).toHaveBeenCalledWith(400);
-    });
-
-    test('returns 500 when update fails', async () => {
-      const controller = imgurPostController();
-      ImgurPost.findOne.mockRejectedValue(new Error('Update failed'));
-      const res = makeRes();
-
-      await controller.updateScheduledPost(
-        { params: { postId: TEST_POST_ID }, body: { title: 'Updated' }, files: [] },
-        res,
-      );
-
-      expect(res.status).toHaveBeenCalledWith(500);
-    });
-  });
-
-  describe('authorizeImgur', () => {
-    test('returns 400 when authorization code is missing', async () => {
-      const controller = imgurPostController();
-      const res = makeRes();
-
-      await controller.authorizeImgur({ body: {} }, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Authorization code is required' }),
-      );
-    });
-
-    test('returns 500 when Imgur OAuth credentials are not configured', async () => {
-      delete process.env.IMGUR_CLIENT_ID;
-      delete process.env.IMGUR_CLIENT_SECRET;
-      const controller = imgurPostController();
-      const res = makeRes();
-
-      await controller.authorizeImgur({ body: { code: 'auth-code-123' } }, res);
-
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Imgur OAuth not configured on server' }),
-      );
-    });
-
-    test('handles successful token exchange when credentials are configured', async () => {
-      process.env.IMGUR_CLIENT_SECRET = 'test-client-secret';
-      const controller = imgurPostController();
-      axios.post.mockResolvedValueOnce({
-        data: {
-          access_token: 'new-access-token',
-          refresh_token: 'new-refresh-token',
-          expires_in: 3600,
+        {
+          user: makeAuthUser(),
+          params: { postId: TEST_POST_ID },
+          body: {
+            title: 'Unsaved Change',
+            scheduleTime: new Date(Date.now() + 7200000).toISOString(),
+          },
+          files: [],
         },
+        res,
+      );
+
+      expect(schedule.scheduleJob).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Failed to update scheduled post',
       });
-      const res = makeRes();
-
-      await controller.authorizeImgur({ body: { code: 'auth-code-123' } }, res);
-
-      expect(axios.post).toHaveBeenCalledWith(
-        'https://api.imgur.com/oauth2/token',
-        expect.objectContaining({ code: 'auth-code-123' }),
-      );
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(
-        expect.objectContaining({
-          success: true,
-          accessToken: 'new-access-token',
-          refreshToken: 'new-refresh-token',
-          expiresIn: 3600,
-        }),
-      );
     });
 
-    test('returns 500 when OAuth token exchange fails or omits access_token', async () => {
-      process.env.IMGUR_CLIENT_SECRET = 'test-client-secret';
+    test('rejects updates whose total image payload exceeds 15MB with 400 before post.save()', async () => {
       const controller = imgurPostController();
-      const error = new Error('Token exchange failed');
-      error.response = { data: { error: 'invalid_grant' } };
-      axios.post.mockRejectedValueOnce(error);
+      const saveSpy = jest.fn();
+      ImgurPost.findOne.mockResolvedValue({
+        _id: TEST_POST_ID,
+        title: 'Pending',
+        images: [],
+        status: 'pending',
+        save: saveSpy,
+      });
 
-      const resFail = makeRes();
-      await controller.authorizeImgur({ body: { code: 'invalid-code' } }, resFail);
-      expect(resFail.status).toHaveBeenCalledWith(500);
+      const fourLargeFiles = Array.from({ length: 4 }, (_, idx) => ({
+        originalname: `large-${idx}.png`,
+        mimetype: 'image/png',
+        size: FOUR_POINT_FIVE_MB,
+        buffer: Buffer.alloc(FOUR_POINT_FIVE_MB),
+      }));
 
-      axios.post.mockResolvedValueOnce({ data: { refresh_token: 'refresh-only' } });
-      const resNoToken = makeRes();
-      await controller.authorizeImgur({ body: { code: 'code-123' } }, resNoToken);
-      expect(resNoToken.status).toHaveBeenCalledWith(500);
+      const res = makeRes();
+      await controller.updateScheduledPost(
+        {
+          user: makeAuthUser(),
+          params: { postId: TEST_POST_ID },
+          body: { title: 'Too Big Update' },
+          files: { images: fourLargeFiles },
+        },
+        res,
+      );
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Total scheduled post size must not exceed 15MB',
+      });
+      expect(saveSpy).not.toHaveBeenCalled();
+    });
+
+    test('returns 404 when post is not found or owned by another user, and 400 on invalid scheduleTime', async () => {
+      const controller = imgurPostController();
+
+      ImgurPost.findOne.mockResolvedValueOnce(null);
+      const resNotFound = makeRes();
+      await controller.updateScheduledPost(
+        {
+          user: makeAuthUser(),
+          params: { postId: TEST_POST_ID },
+          body: { title: 'Updated' },
+          files: [],
+        },
+        resNotFound,
+      );
+      expect(resNotFound.status).toHaveBeenCalledWith(404);
+
+      ImgurPost.findOne.mockResolvedValueOnce({ _id: TEST_POST_ID, images: [], status: 'pending' });
+      const resBadTime = makeRes();
+      await controller.updateScheduledPost(
+        {
+          user: makeAuthUser(),
+          params: { postId: TEST_POST_ID },
+          body: { scheduleTime: 'not-a-date' },
+          files: [],
+        },
+        resBadTime,
+      );
+      expect(resBadTime.status).toHaveBeenCalledWith(400);
     });
   });
 });

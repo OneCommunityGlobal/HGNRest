@@ -11,7 +11,6 @@ jest.mock('../controllers/imgurPostController', () =>
     getScheduledPosts: jest.fn((_req, res) => res.status(200).json({ success: true, posts: [] })),
     deleteScheduledPost: jest.fn((_req, res) => res.status(200).json({ success: true })),
     updateScheduledPost: jest.fn((_req, res) => res.status(200).json({ success: true })),
-    authorizeImgur: jest.fn((_req, res) => res.status(200).json({ success: true })),
   })),
 );
 
@@ -44,13 +43,12 @@ describe('imgurPostRouter', () => {
     jest.clearAllMocks();
   });
 
-  describe('Route protection and pre-multer middleware order', () => {
+  describe('Route protection, field compatibility, and pre-multer middleware order', () => {
     const protectedRoutes = [
       'POST /imgur/post',
       'GET /imgur/posts',
       'DELETE /imgur/posts/:postId',
       'PUT /imgur/posts/:postId',
-      'POST /imgur/authorize',
     ];
 
     test.each(protectedRoutes)(
@@ -64,6 +62,20 @@ describe('imgurPostRouter', () => {
         expect(handlers[0]).toBe(imgurPostRouter.requireImgurPostingPermission);
       },
     );
+
+    test('does not expose unused POST /imgur/authorize token-echo endpoint', () => {
+      const router = imgurPostRouter();
+      const routeMap = getRouteHandlers(router);
+
+      expect(routeMap['POST /imgur/authorize']).toBeUndefined();
+    });
+
+    test('accepts both plural "images" and singular "image" multipart upload fields', () => {
+      expect(imgurPostRouter.IMAGE_UPLOAD_FIELDS).toEqual([
+        { name: 'images', maxCount: 10 },
+        { name: 'image', maxCount: 10 },
+      ]);
+    });
 
     test('POST /imgur/post and PUT /imgur/posts/:postId place handleMulterErrors after upload middleware', () => {
       const router = imgurPostRouter();

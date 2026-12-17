@@ -7,8 +7,13 @@ const ImgurPost = require('../models/imgurPosts');
 const logger = require('../startup/logger');
 
 const IMGUR_API_ENDPOINT = 'https://api.imgur.com/3';
-const IMGUR_TOKEN_ENDPOINT = 'https://api.imgur.com/oauth2/token';
 const ALPHANUMERIC_ALBUM_ID_REGEX = /^[a-zA-Z0-9]+$/;
+
+const BYTES_PER_KIBIBYTE = 1024;
+const BYTES_PER_MEBIBYTE = BYTES_PER_KIBIBYTE * BYTES_PER_KIBIBYTE;
+// Keep scheduled document payload safely below MongoDB's 16 MiB BSON document limit
+const MAX_SCHEDULED_TOTAL_MB = 15;
+const MAX_SCHEDULED_TOTAL_BYTES = MAX_SCHEDULED_TOTAL_MB * BYTES_PER_MEBIBYTE;
 
 const CLAIM_LEASE_MINUTES = 10;
 const SECONDS_PER_MINUTE = 60;
@@ -18,6 +23,7 @@ const WORKER_ID = `${os.hostname()}:${process.pid}:${crypto.randomUUID()}`;
 
 // Module-scoped map so boot-reloaded jobs and HTTP-created jobs share one registry
 const scheduledJobs = new Map();
+let staleLeaseTimer = null;
 
 /**
  * Sanitize log input to prevent Log Injection (S5145) by removing control characters.
@@ -28,13 +34,53 @@ const sanitizeLog = (data) => {
   return str.replace(/[\r\n]/g, '_');
 };
 
-const normalizeMediaFiles = (mediaFiles = []) =>
+/**
+ * Extracts uploaded files from multer whether populated by upload.fields ({ images, image }),
+ * upload.array ([...]), or upload.single (req.file).
+ */
+const extractUploadedFiles = (req) => {
+  if (Array.isArray(req.files)) {
+    return req.files;
+  }
+  if (req.files && typeof req.files === 'object') {
+    return [...(req.files.images || []), ...(req.files.image || [])];
+  }
+  if (req.file) {
+    return [req.file];
+  }
+  return [];
+};
+
+const getFileByteLength = (file) =>
+  Buffer.isBuffer(file?.buffer) ? file.buffer.length : Number(file?.size) || 0;
+
+/**
+ * Full media representation (including buffer) used only while a post is pending delivery.
+ */
+const normalizeScheduledMediaFiles = (mediaFiles = []) =>
   mediaFiles.map((file) => ({
-    filename: file.originalname,
+    filename: file.originalname || file.filename,
     mimetype: file.mimetype,
-    size: file.size,
+    size: getFileByteLength(file),
     buffer: file.buffer,
   }));
+
+/**
+ * Metadata-only media summary (omitting raw buffers) stored once an album is published to Imgur.
+ */
+const summarizeMediaMetadata = (mediaFiles = []) =>
+  mediaFiles.map((file) => ({
+    filename: file.originalname || file.filename,
+    mimetype: file.mimetype,
+    size: getFileByteLength(file),
+  }));
+
+const exceedsScheduledPayloadLimit = (mediaFiles = [], description = '') => {
+  const totalMediaBytes = mediaFiles.reduce((sum, file) => sum + getFileByteLength(file), 0);
+  const descriptionBytes =
+    typeof description === 'string' ? Buffer.byteLength(description, 'utf8') : 0;
+  return totalMediaBytes + descriptionBytes > MAX_SCHEDULED_TOTAL_BYTES;
+};
 
 const validateScheduleTime = (scheduleTime) => {
   if (!scheduleTime) {
@@ -53,18 +99,47 @@ const validateScheduleTime = (scheduleTime) => {
   return { scheduledDateTime };
 };
 
+/**
+ * Accepts either a single ISO `scheduleTime` field or split `scheduledDate` + `scheduledTime`
+ * fields (as sent by paired frontend PR #5664).
+ */
+const resolveScheduleInput = (body = {}) => {
+  const directSchedule =
+    typeof body.scheduleTime === 'string' ? body.scheduleTime.trim() : body.scheduleTime;
+  if (directSchedule) {
+    return validateScheduleTime(directSchedule);
+  }
+
+  const rawDate = typeof body.scheduledDate === 'string' ? body.scheduledDate.trim() : '';
+  const rawTime = typeof body.scheduledTime === 'string' ? body.scheduledTime.trim() : '';
+
+  if (!rawDate && !rawTime) {
+    return { scheduledDateTime: null };
+  }
+
+  if (!rawDate || !rawTime) {
+    return { error: 'Both scheduledDate and scheduledTime are required when scheduling' };
+  }
+
+  let candidate = rawDate.includes('T') ? rawDate : `${rawDate}T${rawTime}`;
+  if (Number.isNaN(new Date(candidate).getTime())) {
+    candidate = `${rawDate} ${rawTime}`;
+  }
+
+  return validateScheduleTime(candidate);
+};
+
 const parseVerifiedUserId = (req) => {
   const rawUserId = req.user?.requestorId || req.body?.requestor?.requestorId;
-  if (!rawUserId) {
+  if (!rawUserId || typeof rawUserId !== 'string') {
     return { errorStatus: 401, errorMessage: 'Authentication required' };
   }
 
-  const userIdStr = typeof rawUserId === 'string' ? rawUserId : String(rawUserId);
-  if (!mongoose.isValidObjectId(userIdStr)) {
+  if (!mongoose.isValidObjectId(rawUserId)) {
     return { errorStatus: 400, errorMessage: 'Invalid user ID format' };
   }
 
-  return { userId: new mongoose.Types.ObjectId(userIdStr) };
+  return { userId: new mongoose.Types.ObjectId(rawUserId) };
 };
 
 const parseValidPostId = (postId) => {
@@ -175,22 +250,6 @@ const addImagesToAlbum = async (albumId, imageIds) => {
 
 const publishToImgur = async (title, description, mediaFiles) => {
   try {
-    if (!process.env.IMGUR_CLIENT_ID && !process.env.IMGUR_ACCESS_TOKEN) {
-      logger.logInfo(
-        '[Mock Fallback] No Imgur credentials configured; returning mock publish result',
-      );
-      const nowTs = Date.now();
-      const mockAlbumId = `mock_album_${nowTs}`;
-      const mockImageIds = (mediaFiles || []).map((_, index) => `mock_img_${index}_${nowTs}`);
-
-      return {
-        success: true,
-        albumId: mockAlbumId,
-        imgurUrl: `https://imgur.com/a/${mockAlbumId}`,
-        imageIds: mockImageIds,
-      };
-    }
-
     const albumId = await createImgurAlbum(title, description);
     const uploadedImageIds = [];
 
@@ -256,6 +315,7 @@ const executeScheduledPost = async (postId) => {
     );
 
     postRecord.status = 'posted';
+    postRecord.images = summarizeMediaMetadata(postRecord.images);
     postRecord.remotePostId = result.albumId;
     postRecord.albumId = result.albumId;
     postRecord.imgurUrl = result.imgurUrl;
@@ -301,17 +361,9 @@ const registerScheduledJob = (postId, scheduledDateTime, title = '') => {
   return job;
 };
 
-/**
- * Reloads pending scheduled Imgur posts from MongoDB on server startup:
- * - Marks expired 'publishing' locks as failed so interrupted deliveries do not hang.
- * - Immediately executes pending posts whose scheduledTime elapsed while offline.
- * - Re-registers future pending posts in node-schedule so they survive restarts/deploys.
- */
-const reloadPendingImgurPosts = async () => {
-  const now = new Date();
-
+const expireStalePublishingClaims = async (referenceDate = new Date()) => {
   await ImgurPost.updateMany(
-    { status: 'publishing', lockedUntil: { $lt: now } },
+    { status: 'publishing', lockedUntil: { $lt: referenceDate } },
     {
       $set: {
         status: 'failed',
@@ -321,6 +373,30 @@ const reloadPendingImgurPosts = async () => {
       },
     },
   );
+};
+
+/**
+ * Reloads pending scheduled Imgur posts from MongoDB on server startup:
+ * - Marks expired 'publishing' locks as failed (plus schedules a follow-up sweep after one lease
+ *   interval to catch claims acquired right before a fast restart).
+ * - Immediately executes pending posts whose scheduledTime elapsed while offline.
+ * - Re-registers future pending posts in node-schedule so they survive restarts/deploys.
+ */
+const reloadPendingImgurPosts = async () => {
+  const now = new Date();
+  await expireStalePublishingClaims(now);
+
+  if (staleLeaseTimer) {
+    clearTimeout(staleLeaseTimer);
+  }
+  staleLeaseTimer = setTimeout(() => {
+    expireStalePublishingClaims(new Date()).catch((err) => {
+      logger.logException(err, 'Deferred Imgur stale-claim sweep failed');
+    });
+  }, CLAIM_LEASE_MS + MS_PER_SECOND);
+  if (typeof staleLeaseTimer.unref === 'function') {
+    staleLeaseTimer.unref();
+  }
 
   const pendingPosts = await ImgurPost.find({ status: 'pending' })
     .select('_id title scheduledTime')
@@ -351,6 +427,10 @@ const reloadPendingImgurPosts = async () => {
 };
 
 const clearScheduledJobs = () => {
+  if (staleLeaseTimer) {
+    clearTimeout(staleLeaseTimer);
+    staleLeaseTimer = null;
+  }
   scheduledJobs.forEach((entry) => {
     if (entry?.job) {
       entry.job.cancel();
@@ -361,7 +441,8 @@ const clearScheduledJobs = () => {
 
 const postToImgur = async (req, res) => {
   try {
-    const { title, description, scheduleTime } = req.body || {};
+    const body = req.body || {};
+    const { title, description } = body;
     const { userId, errorStatus, errorMessage } = parseVerifiedUserId(req);
 
     if (errorStatus) {
@@ -378,8 +459,8 @@ const postToImgur = async (req, res) => {
       });
     }
 
-    const mediaFiles = normalizeMediaFiles(req.files || []);
-    const { scheduledDateTime, error: timeError } = validateScheduleTime(scheduleTime);
+    const uploadedFiles = extractUploadedFiles(req);
+    const { scheduledDateTime, error: timeError } = resolveScheduleInput(body);
     if (timeError) {
       return res.status(400).json({
         success: false,
@@ -388,11 +469,18 @@ const postToImgur = async (req, res) => {
     }
 
     if (scheduledDateTime) {
+      if (exceedsScheduledPayloadLimit(uploadedFiles, description)) {
+        return res.status(400).json({
+          success: false,
+          message: `Total scheduled post size must not exceed ${MAX_SCHEDULED_TOTAL_MB}MB`,
+        });
+      }
+
       const postRecord = await ImgurPost.create({
         userId,
         title,
         description,
-        images: mediaFiles,
+        images: normalizeScheduledMediaFiles(uploadedFiles),
         scheduledTime: scheduledDateTime,
         status: 'pending',
       });
@@ -407,25 +495,39 @@ const postToImgur = async (req, res) => {
       });
     }
 
-    const result = await publishToImgur(title, description, mediaFiles);
-
-    const postRecord = await ImgurPost.create({
-      userId,
+    const result = await publishToImgur(
       title,
       description,
-      images: mediaFiles,
-      scheduledTime: new Date(),
-      status: 'posted',
-      remotePostId: result.albumId,
-      albumId: result.albumId,
-      imgurUrl: result.imgurUrl,
-      postedAt: new Date(),
-    });
+      normalizeScheduledMediaFiles(uploadedFiles),
+    );
+
+    // Store metadata only (no image buffers) for immediate posts; do not fail the response
+    // if the album is already live on Imgur and only the history record write hiccups.
+    let postRecord = null;
+    try {
+      postRecord = await ImgurPost.create({
+        userId,
+        title,
+        description,
+        images: summarizeMediaMetadata(uploadedFiles),
+        scheduledTime: new Date(),
+        status: 'posted',
+        remotePostId: result.albumId,
+        albumId: result.albumId,
+        imgurUrl: result.imgurUrl,
+        postedAt: new Date(),
+      });
+    } catch (recordErr) {
+      logger.logException(
+        recordErr,
+        `Published Imgur album ${sanitizeLog(result.albumId)} but failed to save history record`,
+      );
+    }
 
     return res.status(200).json({
       success: true,
       message: 'Posted successfully to Imgur',
-      postId: postRecord._id,
+      postId: postRecord?._id || null,
       albumId: result.albumId,
       imgurUrl: result.imgurUrl,
     });
@@ -433,7 +535,7 @@ const postToImgur = async (req, res) => {
     logger.logException(err, `Imgur post error: ${sanitizeLog(err.message)}`);
     return res.status(500).json({
       success: false,
-      message: err.message || 'Failed to post to Imgur',
+      message: 'Failed to post to Imgur',
     });
   }
 };
@@ -464,13 +566,20 @@ const getScheduledPosts = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to fetch scheduled posts',
-      error: err.message,
     });
   }
 };
 
 const deleteScheduledPost = async (req, res) => {
   try {
+    const { userId, errorStatus, errorMessage } = parseVerifiedUserId(req);
+    if (errorStatus) {
+      return res.status(errorStatus).json({
+        success: false,
+        message: errorMessage,
+      });
+    }
+
     const { postId } = req.params;
     const sanitizedPostId = parseValidPostId(postId);
     if (!sanitizedPostId) {
@@ -482,7 +591,8 @@ const deleteScheduledPost = async (req, res) => {
 
     const result = await ImgurPost.deleteOne({
       _id: sanitizedPostId,
-      status: { $in: ['pending'] },
+      userId,
+      status: { $in: ['pending', 'failed'] },
     });
 
     if (!result.deletedCount) {
@@ -503,13 +613,28 @@ const deleteScheduledPost = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to delete scheduled post',
-      error: err.message,
     });
+  }
+};
+
+const applyScheduledPostUpdates = (post, { title, description, uploadedFiles }) => {
+  if (title) post.title = title;
+  if (description !== undefined) post.description = description;
+  if (uploadedFiles.length > 0) {
+    post.images = normalizeScheduledMediaFiles(uploadedFiles);
   }
 };
 
 const updateScheduledPost = async (req, res) => {
   try {
+    const { userId, errorStatus, errorMessage } = parseVerifiedUserId(req);
+    if (errorStatus) {
+      return res.status(errorStatus).json({
+        success: false,
+        message: errorMessage,
+      });
+    }
+
     const { postId } = req.params;
     const sanitizedPostId = parseValidPostId(postId);
     if (!sanitizedPostId) {
@@ -519,11 +644,13 @@ const updateScheduledPost = async (req, res) => {
       });
     }
 
-    const { title, description, scheduleTime } = req.body || {};
-    const mediaFiles = normalizeMediaFiles(req.files || []);
+    const body = req.body || {};
+    const { title, description } = body;
+    const uploadedFiles = extractUploadedFiles(req);
 
     const post = await ImgurPost.findOne({
       _id: sanitizedPostId,
+      userId,
       status: 'pending',
     });
 
@@ -534,24 +661,34 @@ const updateScheduledPost = async (req, res) => {
       });
     }
 
-    if (title) post.title = title;
-    if (description) post.description = description;
-    if (mediaFiles.length > 0) post.images = mediaFiles;
-
-    if (scheduleTime) {
-      const { scheduledDateTime, error: timeError } = validateScheduleTime(scheduleTime);
-      if (timeError) {
-        return res.status(400).json({
-          success: false,
-          message: timeError,
-        });
-      }
-
-      post.scheduledTime = scheduledDateTime;
-      registerScheduledJob(postId, scheduledDateTime, post.title);
+    const effectiveFiles = uploadedFiles.length > 0 ? uploadedFiles : post.images || [];
+    const effectiveDescription = description !== undefined ? description : post.description;
+    if (exceedsScheduledPayloadLimit(effectiveFiles, effectiveDescription)) {
+      return res.status(400).json({
+        success: false,
+        message: `Total scheduled post size must not exceed ${MAX_SCHEDULED_TOTAL_MB}MB`,
+      });
     }
 
+    const { scheduledDateTime, error: timeError } = resolveScheduleInput(body);
+    if (timeError) {
+      return res.status(400).json({
+        success: false,
+        message: timeError,
+      });
+    }
+
+    applyScheduledPostUpdates(post, { title, description, uploadedFiles });
+    if (scheduledDateTime) {
+      post.scheduledTime = scheduledDateTime;
+    }
+
+    // Persist changes to MongoDB BEFORE updating the in-memory scheduled job
     await post.save();
+
+    if (scheduledDateTime) {
+      registerScheduledJob(postId, scheduledDateTime, post.title);
+    }
 
     return res.status(200).json({
       success: true,
@@ -563,58 +700,6 @@ const updateScheduledPost = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to update scheduled post',
-      error: err.message,
-    });
-  }
-};
-
-const authorizeImgur = async (req, res) => {
-  try {
-    const { code } = req.body || {};
-
-    if (!code) {
-      return res.status(400).json({
-        success: false,
-        message: 'Authorization code is required',
-      });
-    }
-
-    if (!process.env.IMGUR_CLIENT_ID || !process.env.IMGUR_CLIENT_SECRET) {
-      return res.status(500).json({
-        success: false,
-        message: 'Imgur OAuth not configured on server',
-      });
-    }
-
-    const response = await axios.post(IMGUR_TOKEN_ENDPOINT, {
-      client_id: process.env.IMGUR_CLIENT_ID,
-      client_secret: process.env.IMGUR_CLIENT_SECRET,
-      grant_type: 'authorization_code',
-      code,
-    });
-
-    if (!response.data?.access_token) {
-      throw new Error('Failed to obtain access token from Imgur');
-    }
-
-    logger.logInfo('Imgur OAuth authorization successful');
-
-    return res.status(200).json({
-      success: true,
-      message: 'Authorization successful',
-      accessToken: response.data.access_token,
-      refreshToken: response.data.refresh_token,
-      expiresIn: response.data.expires_in,
-    });
-  } catch (err) {
-    logger.logException(
-      err,
-      `Imgur authorization failed: ${sanitizeLog(err.response?.data || err.message)}`,
-    );
-    return res.status(500).json({
-      success: false,
-      message: 'Authorization failed',
-      error: err.message,
     });
   }
 };
@@ -624,11 +709,12 @@ const imgurPostController = () => ({
   getScheduledPosts,
   deleteScheduledPost,
   updateScheduledPost,
-  authorizeImgur,
 });
 
 imgurPostController.reloadPendingImgurPosts = reloadPendingImgurPosts;
+imgurPostController.expireStalePublishingClaims = expireStalePublishingClaims;
 imgurPostController.executeScheduledPost = executeScheduledPost;
 imgurPostController.clearScheduledJobs = clearScheduledJobs;
+imgurPostController.MAX_SCHEDULED_TOTAL_BYTES = MAX_SCHEDULED_TOTAL_BYTES;
 
 module.exports = imgurPostController;

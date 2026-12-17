@@ -10,6 +10,12 @@ const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * BYTES_PER_KIBIBYTE * BYTES_PER_KI
 const MAX_FILES_PER_POST = 10;
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 
+// Accept both 'images' (plural) and 'image' (singular, sent by frontend PR #5664)
+const IMAGE_UPLOAD_FIELDS = [
+  { name: 'images', maxCount: MAX_FILES_PER_POST },
+  { name: 'image', maxCount: MAX_FILES_PER_POST },
+];
+
 const getAuthenticatedRequestor = (req) => {
   if (req.user?.requestorId) {
     return req.user;
@@ -100,7 +106,7 @@ const routes = () => {
   imgurRouter.post(
     '/imgur/post',
     requireImgurPostingPermission,
-    upload.array('images', MAX_FILES_PER_POST),
+    upload.fields(IMAGE_UPLOAD_FIELDS),
     handleMulterErrors,
     controller.postToImgur,
   );
@@ -116,12 +122,10 @@ const routes = () => {
   imgurRouter.put(
     '/imgur/posts/:postId',
     requireImgurPostingPermission,
-    upload.array('images', MAX_FILES_PER_POST),
+    upload.fields(IMAGE_UPLOAD_FIELDS),
     handleMulterErrors,
     controller.updateScheduledPost,
   );
-
-  imgurRouter.post('/imgur/authorize', requireImgurPostingPermission, controller.authorizeImgur);
 
   return imgurRouter;
 };
@@ -130,5 +134,6 @@ routes.requireImgurPostingPermission = requireImgurPostingPermission;
 routes.handleMulterErrors = handleMulterErrors;
 routes.fileFilter = fileFilter;
 routes.IMGUR_POSTING_PERMISSION = IMGUR_POSTING_PERMISSION;
+routes.IMAGE_UPLOAD_FIELDS = IMAGE_UPLOAD_FIELDS;
 
 module.exports = routes;
