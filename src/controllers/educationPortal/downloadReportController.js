@@ -6,6 +6,8 @@ const { Parser } = require('json2csv');
 const mongoose = require('mongoose');
 const EducationTask = require('../../models/educationTask');
 const UserProfile = require('../../models/userProfile');
+const StudentGroup = require('../../models/studentGroup');
+const StudentGroupMember = require('../../models/studentGroupMember');
 
 const REPORT_TYPES = ['student', 'class'];
 const REPORT_FORMATS = ['pdf', 'csv'];
@@ -59,15 +61,8 @@ function validateReportRequest(query) {
   return errors;
 }
 
-function buildTaskQuery(type, params) {
-  const { studentId, classId, startDate, endDate } = params;
-  const query = {};
-
-  if (type === 'student') {
-    query.studentId = new mongoose.Types.ObjectId(studentId);
-  } else {
-    query.lessonPlanId = new mongoose.Types.ObjectId(classId);
-  }
+function buildTaskQuery(baseFilter, { startDate, endDate }) {
+  const query = { ...baseFilter };
 
   if (startDate || endDate) {
     query.assignedAt = {};
@@ -76,6 +71,67 @@ function buildTaskQuery(type, params) {
   }
 
   return query;
+}
+
+// A class on the Reports page is a student group. Export its members' tasks;
+// if classId is not a group, fall back to treating it as a lesson plan id.
+async function resolveClassFilter(classId) {
+  const group = await StudentGroup.findById(classId).select('_id').lean();
+
+  if (!group) {
+    return { lessonPlanId: new mongoose.Types.ObjectId(classId) };
+  }
+
+  const members = await StudentGroupMember.find({ group_id: group._id })
+    .select('student_id')
+    .lean();
+
+  return { studentId: { $in: members.map((m) => m.student_id) } };
+}
+
+// Stored statuses are mixed case (e.g. "Assigned" and "assigned").
+function normalizeStatus(status) {
+  return typeof status === 'string' ? status.trim().toLowerCase() : '';
+}
+
+function countByStatus(taskList) {
+  const counts = { completed: 0, inProgress: 0, graded: 0, assigned: 0 };
+
+  taskList.forEach((task) => {
+    const status = normalizeStatus(task.status);
+    if (status === 'completed') counts.completed += 1;
+    else if (status === 'in_progress') counts.inProgress += 1;
+    else if (status === 'graded') counts.graded += 1;
+    else if (status === 'assigned') counts.assigned += 1;
+  });
+
+  return counts;
+}
+
+function getLessonTitle(task) {
+  return task.lessonPlanId?.title || '';
+}
+
+// Many legacy tasks have no name or type; fall back to the lesson plan title.
+function getTaskLabel(task) {
+  return task.name || getLessonTitle(task) || 'Untitled task';
+}
+
+// One row per lesson + status, so long task lists stay short in the PDF.
+function buildLessonBreakdown(taskData) {
+  const rows = {};
+
+  taskData.forEach((task) => {
+    const key = `${task.lessonTitle}\u0000${task.status}`;
+    if (!rows[key]) {
+      rows[key] = { lesson: task.lessonTitle, status: task.status || 'unknown', count: 0 };
+    }
+    rows[key].count += 1;
+  });
+
+  return Object.values(rows).sort(
+    (a, b) => a.lesson.localeCompare(b.lesson) || a.status.localeCompare(b.status),
+  );
 }
 
 function calculateAverageGrade(taskList) {
@@ -96,13 +152,16 @@ function calculateAverageGrade(taskList) {
 }
 
 async function fetchStudentReport(studentId, startDate, endDate) {
-  const query = buildTaskQuery('student', { studentId, startDate, endDate });
+  const query = buildTaskQuery(
+    { studentId: new mongoose.Types.ObjectId(studentId) },
+    { startDate, endDate },
+  );
 
   const [tasks, student] = await Promise.all([
     EducationTask.find(query)
-      .populate('studentId', 'firstName lastName email')
+      .populate('lessonPlanId', 'title')
       .select(
-        'type status grade dueAt completedAt feedback suggestedTotalHours loggedHours assignedAt',
+        'name type status grade dueAt completedAt feedback suggestedTotalHours loggedHours assignedAt lessonPlanId',
       )
       .sort({ assignedAt: -1 })
       .limit(MAX_RECORDS_PER_REPORT)
@@ -119,9 +178,10 @@ async function fetchStudentReport(studentId, startDate, endDate) {
   }
 
   const taskData = tasks.map((task) => ({
-    taskName: task.type || 'N/A',
-    type: task.type,
-    status: task.status,
+    taskName: getTaskLabel(task),
+    type: task.type || '',
+    lessonTitle: getLessonTitle(task) || 'No lesson plan',
+    status: normalizeStatus(task.status),
     dueDate: task.dueAt,
     completedDate: task.completedAt,
     grade: task.grade || 'pending',
@@ -131,11 +191,6 @@ async function fetchStudentReport(studentId, startDate, endDate) {
     assignedAt: task.assignedAt,
   }));
 
-  const completed = tasks.filter((t) => t.status === 'completed').length;
-  const inProgress = tasks.filter((t) => t.status === 'in_progress').length;
-  const graded = tasks.filter((t) => t.status === 'graded').length;
-  const assigned = tasks.filter((t) => t.status === 'assigned').length;
-
   return {
     student: {
       id: student._id,
@@ -143,19 +198,17 @@ async function fetchStudentReport(studentId, startDate, endDate) {
       email: student.email,
     },
     tasks: taskData,
+    lessonBreakdown: buildLessonBreakdown(taskData),
     summary: {
       totalTasks: tasks.length,
-      completed,
-      inProgress,
-      graded,
-      assigned,
+      ...countByStatus(tasks),
       averageGrade: calculateAverageGrade(tasks),
     },
   };
 }
 
 async function fetchClassReport(classId, startDate, endDate) {
-  const query = buildTaskQuery('class', { classId, startDate, endDate });
+  const query = buildTaskQuery(await resolveClassFilter(classId), { startDate, endDate });
 
   const tasks = await EducationTask.find(query)
     .populate('studentId', 'firstName lastName email')
@@ -174,44 +227,22 @@ async function fetchClassReport(classId, startDate, endDate) {
     const studentIdStr = task.studentId._id.toString();
 
     if (!acc[studentIdStr]) {
-      acc[studentIdStr] = {
-        student: task.studentId,
-        taskList: [],
-        completed: 0,
-        inProgress: 0,
-        graded: 0,
-        assigned: 0,
-      };
+      acc[studentIdStr] = { student: task.studentId, taskList: [] };
     }
 
     acc[studentIdStr].taskList.push(task);
 
-    if (task.status === 'completed') {
-      acc[studentIdStr].completed += 1;
-    } else if (task.status === 'in_progress') {
-      acc[studentIdStr].inProgress += 1;
-    } else if (task.status === 'graded') {
-      acc[studentIdStr].graded += 1;
-    } else if (task.status === 'assigned') {
-      acc[studentIdStr].assigned += 1;
-    }
-
     return acc;
   }, {});
 
-  const students = Object.values(studentData).map(
-    ({ student, taskList, completed, inProgress, graded, assigned }) => ({
-      id: student._id,
-      name: `${student.firstName} ${student.lastName}`,
-      email: student.email,
-      totalTasks: taskList.length,
-      completed,
-      inProgress,
-      graded,
-      assigned,
-      averageGrade: calculateAverageGrade(taskList),
-    }),
-  );
+  const students = Object.values(studentData).map(({ student, taskList }) => ({
+    id: student._id,
+    name: `${student.firstName} ${student.lastName}`,
+    email: student.email,
+    totalTasks: taskList.length,
+    ...countByStatus(taskList),
+    averageGrade: calculateAverageGrade(taskList),
+  }));
 
   const totalCompleted = students.reduce((sum, s) => sum + s.completed, 0);
   const totalGrades = students.reduce((sum, s) => {
@@ -237,7 +268,7 @@ async function fetchClassReport(classId, startDate, endDate) {
 
 /* istanbul ignore next */
 function generateStudentPDFContent(doc, reportData) {
-  const { student, tasks, summary } = reportData;
+  const { student, lessonBreakdown, summary } = reportData;
 
   doc.fontSize(FONT_SIZE_SECTION_HEADER).font('Helvetica-Bold').text('Student Information');
   doc.fontSize(FONT_SIZE_BODY).font('Helvetica');
@@ -255,26 +286,17 @@ function generateStudentPDFContent(doc, reportData) {
   doc.text(`Average Grade: ${summary.averageGrade}`);
   doc.moveDown();
 
-  doc.fontSize(FONT_SIZE_SUBSECTION).font('Helvetica-Bold').text('Task Details');
+  // Summarised by lesson and status; per-task rows are available in the CSV export.
+  doc.fontSize(FONT_SIZE_SUBSECTION).font('Helvetica-Bold').text('Tasks by Lesson and Status');
   doc.moveDown(0.5);
+  doc.fontSize(FONT_SIZE_BODY).font('Helvetica');
 
-  tasks.forEach((task, index) => {
+  lessonBreakdown.forEach(({ lesson, status, count }) => {
     if (doc.y > PAGE_BREAK_THRESHOLD) {
       doc.addPage();
     }
 
-    doc.fontSize(FONT_SIZE_BODY).font('Helvetica-Bold');
-    doc.text(`${index + 1}. ${task.taskName} (${task.type})`);
-    doc.fontSize(FONT_SIZE_DETAIL).font('Helvetica');
-    doc.text(`   Status: ${task.status} | Grade: ${task.grade}`);
-    doc.text(
-      `   Due: ${task.dueDate ? new Date(task.dueDate).toLocaleDateString() : 'N/A'} | Completed: ${task.completedDate ? new Date(task.completedDate).toLocaleDateString() : 'N/A'}`,
-    );
-    doc.text(`   Hours: ${task.loggedHours}/${task.suggestedHours}`);
-    if (task.feedback) {
-      doc.text(`   Feedback: ${task.feedback}`);
-    }
-    doc.moveDown(0.5);
+    doc.text(`${lesson} - ${status}: ${count}`);
   });
 }
 
@@ -367,7 +389,9 @@ function generateCSVReport(res, reportData, metadata, type) {
 
   if (type === 'student') {
     fields = [
-      { label: 'Task Type', value: 'taskName' },
+      { label: 'Task', value: 'taskName' },
+      { label: 'Type', value: 'type' },
+      { label: 'Lesson', value: 'lessonTitle' },
       { label: 'Status', value: 'status' },
       { label: 'Grade', value: 'grade' },
       { label: 'Due Date', value: 'dueDate' },
@@ -379,6 +403,8 @@ function generateCSVReport(res, reportData, metadata, type) {
 
     data = reportData.tasks.map((task) => ({
       taskName: task.taskName,
+      type: task.type,
+      lessonTitle: task.lessonTitle,
       status: task.status,
       grade: task.grade,
       dueDate: task.dueDate ? new Date(task.dueDate).toLocaleDateString() : 'N/A',
