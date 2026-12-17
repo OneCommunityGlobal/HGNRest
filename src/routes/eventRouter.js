@@ -2,6 +2,7 @@ const express = require('express');
 const eventsController = require('../controllers/eventController');
 const {
   requireCommunityEventAccess,
+  requireOwnEventLeave,
   requireOwnEventRegistration,
 } = require('../middleware/communityEventAccess');
 
@@ -45,6 +46,7 @@ eventRouter.delete(
 eventRouter.post(
   '/events/:eventId/leave',
   requireCommunityEventAccess,
+  requireOwnEventLeave,
   eventsController.leaveEvent,
 );
 

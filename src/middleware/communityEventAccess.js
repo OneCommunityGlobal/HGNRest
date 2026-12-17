@@ -13,12 +13,20 @@ const requireCommunityEventAccess = (req, res, next) => {
   next();
 };
 
-const requireOwnEventRegistration = (req, res, next) => {
-  const userId = req.params.userId ?? req.body.userId;
-  if (!req.communityPortalUserId || userId !== req.communityPortalUserId) {
-    return res.status(403).json({ error: 'You can only change your own event registration' });
-  }
-  next();
-};
+const requireRegistrationOwner =
+  (allowImplicitOwner = false) =>
+  (req, res, next) => {
+    const suppliedId = req.params.userId ?? req.body?.userId;
+    const userId =
+      allowImplicitOwner && suppliedId === undefined ? req.communityPortalUserId : suppliedId;
+    if (!req.communityPortalUserId || userId !== req.communityPortalUserId) {
+      return res.status(403).json({ error: 'You can only change your own event registration' });
+    }
+    next();
+  };
 
-module.exports = { requireCommunityEventAccess, requireOwnEventRegistration };
+module.exports = {
+  requireCommunityEventAccess,
+  requireOwnEventRegistration: requireRegistrationOwner(),
+  requireOwnEventLeave: requireRegistrationOwner(true),
+};
