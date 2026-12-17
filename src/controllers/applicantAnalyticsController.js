@@ -379,7 +379,6 @@ const analyticsController = function (
     }
   };
 
-
   // Get device-specific engagement breakdown (sessions, bounce rate, avg
   // engagement time per device type), for the Job Analytics device chart.
   // Admin/owner only.
@@ -449,9 +448,9 @@ const analyticsController = function (
 
       const DEVICE_TYPES = ['desktop', 'mobile', 'tablet'];
 
-      const toMap = stats => {
+      const toMap = (stats) => {
         const map = {};
-        stats.forEach(row => {
+        stats.forEach((row) => {
           map[row._id] = row;
         });
         return map;
@@ -463,9 +462,17 @@ const analyticsController = function (
       const currentTotalSessions = currentStats.reduce((sum, row) => sum + row.sessions, 0);
       const previousTotalSessions = previousStats.reduce((sum, row) => sum + row.sessions, 0);
 
-      const deviceBreakdown = DEVICE_TYPES.map(device => {
-        const current = currentMap[device] || { sessions: 0, bouncedSessions: 0, avgEngagementTime: 0 };
-        const previous = previousMap[device] || { sessions: 0, bouncedSessions: 0, avgEngagementTime: 0 };
+      const deviceBreakdown = DEVICE_TYPES.map((device) => {
+        const current = currentMap[device] || {
+          sessions: 0,
+          bouncedSessions: 0,
+          avgEngagementTime: 0,
+        };
+        const previous = previousMap[device] || {
+          sessions: 0,
+          bouncedSessions: 0,
+          avgEngagementTime: 0,
+        };
 
         const value =
           currentTotalSessions > 0
