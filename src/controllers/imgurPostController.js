@@ -8,6 +8,8 @@ const logger = require('../startup/logger');
 
 const IMGUR_API_ENDPOINT = 'https://api.imgur.com/3';
 const ALPHANUMERIC_ALBUM_ID_REGEX = /^[a-zA-Z0-9]+$/;
+const HAS_TIMEZONE_OFFSET_REGEX = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+const ISO_DATE_PREFIX_LENGTH = 10;
 
 const BYTES_PER_KIBIBYTE = 1024;
 const BYTES_PER_MEBIBYTE = BYTES_PER_KIBIBYTE * BYTES_PER_KIBIBYTE;
@@ -87,9 +89,20 @@ const validateScheduleTime = (scheduleTime) => {
     return { scheduledDateTime: null };
   }
 
-  const scheduledDateTime = new Date(scheduleTime);
+  if (typeof scheduleTime !== 'string') {
+    return { error: 'Schedule time is invalid' };
+  }
+
+  const trimmed = scheduleTime.trim();
+  const scheduledDateTime = new Date(trimmed);
   if (Number.isNaN(scheduledDateTime.getTime())) {
     return { error: 'Schedule time is invalid' };
+  }
+
+  if (!HAS_TIMEZONE_OFFSET_REGEX.test(trimmed)) {
+    return {
+      error: 'Schedule time must include a timezone offset (e.g. ISO 8601 with Z or +/-HH:MM)',
+    };
   }
 
   if (scheduledDateTime <= new Date()) {
@@ -148,6 +161,9 @@ const parseValidPostId = (postId) => {
   }
   return new mongoose.Types.ObjectId(postId);
 };
+
+const hasImgurCredentials = () =>
+  Boolean(process.env.IMGUR_ACCESS_TOKEN || process.env.IMGUR_CLIENT_ID);
 
 const getAuthHeaders = (accessToken = process.env.IMGUR_ACCESS_TOKEN) => {
   const clientId = process.env.IMGUR_CLIENT_ID;
@@ -383,6 +399,12 @@ const expireStalePublishingClaims = async (referenceDate = new Date()) => {
  * - Re-registers future pending posts in node-schedule so they survive restarts/deploys.
  */
 const reloadPendingImgurPosts = async () => {
+  if (!hasImgurCredentials()) {
+    logger.logInfo(
+      'Imgur credentials (IMGUR_CLIENT_ID / IMGUR_ACCESS_TOKEN) are not configured; Imgur publishing will fail until configured',
+    );
+  }
+
   const now = new Date();
   await expireStalePublishingClaims(now);
 
@@ -468,6 +490,10 @@ const postToImgur = async (req, res) => {
       });
     }
 
+    if (!hasImgurCredentials()) {
+      throw new Error('Imgur authorization credentials not configured');
+    }
+
     if (scheduledDateTime) {
       if (exceedsScheduledPayloadLimit(uploadedFiles, description)) {
         return res.status(400).json({
@@ -540,6 +566,19 @@ const postToImgur = async (req, res) => {
   }
 };
 
+const formatScheduledPostForResponse = (doc) => {
+  const raw = typeof doc?.toObject === 'function' ? doc.toObject() : { ...doc };
+  if (raw.scheduledTime) {
+    const parsed = new Date(raw.scheduledTime);
+    if (!Number.isNaN(parsed.getTime())) {
+      const iso = parsed.toISOString();
+      raw.scheduledDate = raw.scheduledDate || iso.slice(0, ISO_DATE_PREFIX_LENGTH);
+      raw.scheduledTime = iso;
+    }
+  }
+  return raw;
+};
+
 const getScheduledPosts = async (req, res) => {
   try {
     const { userId, errorStatus, errorMessage } = parseVerifiedUserId(req);
@@ -556,10 +595,12 @@ const getScheduledPosts = async (req, res) => {
     };
 
     const posts = await ImgurPost.find(filter).select('-images.buffer').sort({ scheduledTime: 1 });
+    const formattedPosts = posts.map(formatScheduledPostForResponse);
 
     return res.status(200).json({
       success: true,
-      posts,
+      posts: formattedPosts,
+      scheduledPosts: formattedPosts,
     });
   } catch (err) {
     logger.logException(err, `Error fetching scheduled Imgur posts: ${sanitizeLog(err.message)}`);

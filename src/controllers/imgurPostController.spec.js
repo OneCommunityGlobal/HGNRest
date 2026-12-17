@@ -144,7 +144,7 @@ describe('imgurPostController', () => {
       });
     });
 
-    test('supports frontend #5664 split scheduledDate + scheduledTime and singular req.files.image field', async () => {
+    test('supports split scheduledDate + scheduledTime with explicit offset and singular req.files.image field', async () => {
       const controller = imgurPostController();
       ImgurPost.create.mockResolvedValue({ _id: TEST_POST_ID, title: 'Frontend Post' });
 
@@ -152,9 +152,9 @@ describe('imgurPostController', () => {
         user: makeAuthUser(),
         body: {
           title: 'Frontend Post',
-          description: 'Scheduled from #5664',
+          description: 'Scheduled from #5664 with explicit offset',
           scheduledDate: '2099-12-25',
-          scheduledTime: '14:30',
+          scheduledTime: '14:30:00-08:00',
         },
         files: {
           image: [
@@ -175,7 +175,7 @@ describe('imgurPostController', () => {
         expect.objectContaining({
           title: 'Frontend Post',
           status: 'pending',
-          scheduledTime: new Date('2099-12-25T14:30'),
+          scheduledTime: new Date('2099-12-25T22:30:00.000Z'),
           images: [
             expect.objectContaining({
               filename: 'single.png',
@@ -188,6 +188,48 @@ describe('imgurPostController', () => {
       );
       expect(schedule.scheduleJob).toHaveBeenCalledTimes(1);
       expect(res.status).toHaveBeenCalledWith(200);
+    });
+
+    test('rejects offset-less local date/time strings with 400 so scheduling never depends on server TZ', async () => {
+      const controller = imgurPostController();
+
+      const resSplitNoOffset = makeRes();
+      await controller.postToImgur(
+        {
+          user: makeAuthUser(),
+          body: {
+            title: 'Naive Local Schedule',
+            scheduledDate: '2099-12-25',
+            scheduledTime: '14:30',
+          },
+          files: [],
+        },
+        resSplitNoOffset,
+      );
+      expect(resSplitNoOffset.status).toHaveBeenCalledWith(400);
+      expect(resSplitNoOffset.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Schedule time must include a timezone offset (e.g. ISO 8601 with Z or +/-HH:MM)',
+      });
+
+      const resDirectNoOffset = makeRes();
+      await controller.postToImgur(
+        {
+          user: makeAuthUser(),
+          body: {
+            title: 'Naive Direct Schedule',
+            scheduleTime: '2099-12-25T14:30:00',
+          },
+          files: [],
+        },
+        resDirectNoOffset,
+      );
+      expect(resDirectNoOffset.status).toHaveBeenCalledWith(400);
+      expect(resDirectNoOffset.json).toHaveBeenCalledWith({
+        success: false,
+        message: 'Schedule time must include a timezone offset (e.g. ISO 8601 with Z or +/-HH:MM)',
+      });
+      expect(ImgurPost.create).not.toHaveBeenCalled();
     });
 
     test('returns 400 when only scheduledDate or only scheduledTime is provided', async () => {
@@ -555,6 +597,23 @@ describe('imgurPostController', () => {
 
       expect(reloadedFutureJob.cancel).toHaveBeenCalledTimes(1);
       expect(res.status).toHaveBeenCalledWith(200);
+
+      // Also logs startup notice when Imgur credentials are absent
+      delete process.env.IMGUR_CLIENT_ID;
+      delete process.env.IMGUR_ACCESS_TOKEN;
+      ImgurPost.find.mockReturnValueOnce({
+        select: jest.fn().mockReturnValue({
+          sort: jest.fn().mockReturnValue({
+            lean: jest.fn().mockResolvedValue([]),
+          }),
+        }),
+      });
+      await imgurPostController.reloadPendingImgurPosts();
+      expect(logger.logInfo).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Imgur credentials (IMGUR_CLIENT_ID / IMGUR_ACCESS_TOKEN) are not configured',
+        ),
+      );
     });
   });
 
@@ -569,9 +628,19 @@ describe('imgurPostController', () => {
       expect(ImgurPost.find).not.toHaveBeenCalled();
     });
 
-    test('returns scheduled posts scoped to verified req.user.requestorId and excludes image buffers', async () => {
+    test('returns both posts and scheduledPosts with ISO scheduledTime and scheduledDate fields', async () => {
       const controller = imgurPostController();
-      const mockPosts = [{ _id: TEST_POST_ID, title: 'Test Album 1', status: 'pending' }];
+      const scheduledAt = new Date('2099-12-25T22:30:00.000Z');
+      const mockPosts = [
+        {
+          toObject: () => ({
+            _id: TEST_POST_ID,
+            title: 'Test Album 1',
+            status: 'pending',
+            scheduledTime: scheduledAt,
+          }),
+        },
+      ];
 
       const mockQuery = {
         select: jest.fn().mockReturnThis(),
@@ -588,10 +657,20 @@ describe('imgurPostController', () => {
       });
       expect(mockQuery.select).toHaveBeenCalledWith('-images.buffer');
       expect(mockQuery.sort).toHaveBeenCalledWith({ scheduledTime: 1 });
+      const expectedList = [
+        {
+          _id: TEST_POST_ID,
+          title: 'Test Album 1',
+          status: 'pending',
+          scheduledDate: '2099-12-25',
+          scheduledTime: '2099-12-25T22:30:00.000Z',
+        },
+      ];
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({
         success: true,
-        posts: mockPosts,
+        posts: expectedList,
+        scheduledPosts: expectedList,
       });
     });
 
