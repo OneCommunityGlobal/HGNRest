@@ -12,7 +12,8 @@ async function processDuePins() {
     const scheduledPin = await pinterestSchedule.findOneAndUpdate(
       {
         scheduledTime: { $lte: now },
-        status: { $in: [undefined, null, 'pending'] },
+        $or: [{ retryAt: null }, { retryAt: { $lte: now } }],
+        status: { $in: [null, 'pending'] },
       },
       { $set: { status: 'processing', processingStartedAt: new Date() } },
       { sort: { scheduledTime: 1 }, new: true },
@@ -23,22 +24,29 @@ async function processDuePins() {
     try {
       const postData = JSON.parse(scheduledPin.postData);
       await postPinImmediately(postData);
-      await pinterestSchedule.deleteOne({ _id: scheduledPin._id });
     } catch (err) {
-      console.error(`Failed to post scheduled pin ${scheduledPin._id}:`, err);
+      console.error(`Failed to post scheduled pin ${scheduledPin._id}`);
 
+      // A lost response may mean Pinterest created the pin. Require manual verification.
+      const uncertain = Boolean(err?.request && !err.response) || err?.response?.status >= 500;
       const attempts = (scheduledPin.attempts || 0) + 1;
       await pinterestSchedule.updateOne(
         { _id: scheduledPin._id },
         {
           $set: {
-            status: attempts >= MAX_ATTEMPTS ? 'failed' : 'pending',
+            status: uncertain || attempts >= MAX_ATTEMPTS ? 'failed' : 'pending',
             attempts,
-            lastError: String(err.message || err),
+            lastError: uncertain
+              ? 'Check Pinterest before retrying'
+              : 'Pinterest publishing failed',
+            retryAt: new Date(Date.now() + 60000),
           },
         },
       );
+      continue;
     }
+    // Never retry a successful post if database cleanup fails.
+    await pinterestSchedule.deleteOne({ _id: scheduledPin._id });
   }
 }
 

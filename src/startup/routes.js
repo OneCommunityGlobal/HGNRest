@@ -766,9 +766,8 @@ module.exports = function (app) {
 
   app.use('/api/analytics', analyticsRouter);
 
-  //social media routes
-  app.use('/api/social', socialMediaRouter); // keep existing
-  app.use('/social', socialMediaRouter); // add this for Vite proxy
+  app.use('/api/social', socialMediaRouter);
+
   // Kitchen and Inventory - Garden Management
   app.use('/api/kitchenandinventory/gardenmanagement/calendar', gardenCalendarRouter);
   app.use('/api/kitchenandinventory/gardenmanagement/seeds', seedInventoryRouter);

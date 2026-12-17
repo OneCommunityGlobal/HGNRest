@@ -17,7 +17,15 @@ require('./cronjobs/userProfileJobs')();
 require('./cronjobs/pullRequestReviewJobs')();
 require('./jobs/analyticsAggregation').scheduleDaily();
 require('./cronjobs/bidWinnerJobs')();
-require('./cronjobs/pinterestScheduleJob')();
+const pinterestConfigured =
+  process.env.PINTEREST_SANDBOX_API === 'true'
+    ? process.env.PINTEREST_SANDBOX_API_TOKEN
+    : process.env.PINTEREST_APP_ID &&
+      process.env.PINTEREST_APP_SECRET &&
+      (process.env.NODE_ENV !== 'production' || process.env.PINTEREST_TOKEN_SECRET_ID);
+if (pinterestConfigured) {
+  require('./cronjobs/pinterestScheduleJob')();
+}
 require('./cronjobs/mastodonScheduleJob').startMastodonScheduleJob();
 
 // Process pending and stuck emails on startup (only after DB is connected)

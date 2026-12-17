@@ -4,7 +4,7 @@ const path = require('path');
 
 jest.mock('axios', () => ({ get: jest.fn(), post: jest.fn() }));
 jest.mock('../../models/pinterestSchedule', () =>
-  Object.assign(jest.fn(), { find: jest.fn(), deleteOne: jest.fn() }),
+  Object.assign(jest.fn(), { findOneAndUpdate: jest.fn(), find: jest.fn(), deleteOne: jest.fn() }),
 );
 
 const PROD = 'https://api.pinterest.com/v5';
@@ -34,7 +34,7 @@ const load = () => {
 };
 
 const mockRes = () => {
-  const res = { redirect: jest.fn() };
+  const res = { sendStatus: jest.fn() };
   ['status', 'json', 'send'].forEach((k) => {
     res[k] = jest.fn().mockReturnValue(res);
   });
@@ -69,6 +69,7 @@ describe('socialMediaControllers (Pinterest)', () => {
       PINTEREST_REDIRECT_URI: 'https://example.com/cb',
     };
     delete process.env.PINTEREST_SANDBOX_API;
+    delete process.env.PINTEREST_TOKEN_SECRET_ID;
     ({ c, axios, Model } = load());
     setToken(HOUR); // default: valid token on disk
     errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -81,17 +82,97 @@ describe('socialMediaControllers (Pinterest)', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('refreshes rotated credentials in the configured AWS secret', async () => {
+    process.env.PINTEREST_TOKEN_SECRET_ID = 'pinterest-test';
+    const getSecretValue = jest.fn(() => ({
+      promise: async () => ({
+        SecretString: JSON.stringify({ refreshToken: 'old', expireTime: 0 }),
+      }),
+    }));
+    const putSecretValue = jest.fn(() => ({ promise: async () => ({}) }));
+    jest.doMock('aws-sdk/clients/secretsmanager', () =>
+      jest.fn(() => ({ getSecretValue, putSecretValue })),
+    );
+    const loaded = load();
+    loaded.axios.post.mockResolvedValue({
+      data: { access_token: 'access', refresh_token: 'rotated', expires_in: 3600 },
+    });
+    loaded.axios.get.mockResolvedValue(BOARDS);
+    await loaded.c.fetchBoardList();
+    expect(getSecretValue).toHaveBeenCalledWith({ SecretId: 'pinterest-test' });
+    expect(JSON.parse(putSecretValue.mock.calls[0][0].SecretString)).toMatchObject({
+      accessToken: 'access',
+      refreshToken: 'rotated',
+    });
+    expect(readToken().accessToken).toBe('tok');
+  });
+
+  it('does not start production OAuth without secure token storage', () => {
+    process.env.NODE_ENV = 'production';
+    const res = mockRes();
+    c.initiatePinterestAuth({}, res);
+    expect(res.sendStatus).toHaveBeenCalledWith(503);
+    expect(res.json).not.toHaveBeenCalled();
+  });
+
+  function state() {
+    const res = mockRes();
+    c.initiatePinterestAuth({}, res);
+    return new URL(res.json.mock.calls[0][0].url).searchParams.get('state');
+  }
+  it('rejects a forged callback', async () => {
+    state();
+    const res = mockRes();
+    await c.handlePinterestCallback({ query: { code: 'abc', state: 'wrong' } }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+  it('updates the existing schedule with all pin fields', async () => {
+    axios.get.mockResolvedValue({ data: { items: [{ id: '42', name: 'Garden' }] } });
+    Model.findOneAndUpdate.mockResolvedValue({});
+    await c.schedulePin(
+      {
+        params: { id: 'abc' },
+        body: {
+          ...URL_BODY,
+          boardName: 'Garden',
+          altCaption: 'Rose',
+          pinTag: 'Flowers',
+          destinationLink: 'https://example.org',
+          scheduledTime: new Date(Date.now() + HOUR).toISOString(),
+        },
+      },
+      mockRes(),
+    );
+    const [filter, change] = Model.findOneAndUpdate.mock.calls[0];
+    expect(filter._id).toBe('abc');
+    expect(JSON.parse(change.$set.postData)).toMatchObject({
+      board_id: '42',
+      alt_text: 'Rose',
+      description: 'desc Flowers',
+      link: 'https://example.org',
+    });
+    expect(Model).not.toHaveBeenCalled();
+  });
+  it('does not publish an already claimed pin', async () => {
+    Model.findOneAndUpdate.mockResolvedValue(null);
+    const res = mockRes();
+    await c.publishScheduledPin({ params: { id: 'abc' } }, res);
+    expect(res.sendStatus).toHaveBeenCalledWith(409);
+    expect(axios.post).not.toHaveBeenCalled();
+  });
   it('initiatePinterestAuth redirects to Pinterest with the right params', () => {
     const res = mockRes();
     c.initiatePinterestAuth({}, res);
 
-    const url = new URL(res.redirect.mock.calls[0][0]);
+    const url = new URL(res.json.mock.calls[0][0].url);
     expect(url.origin + url.pathname).toBe('https://www.pinterest.com/oauth/');
     expect(Object.fromEntries(url.searchParams)).toEqual({
       client_id: 'app-id',
       redirect_uri: 'https://example.com/cb',
       response_type: 'code',
-      scope: 'pins:read,pins:write,boards:read,boards:write,users:read',
+      scope: 'pins:write,boards:read,boards:write',
+      state: expect.any(String),
     });
   });
 
@@ -111,7 +192,7 @@ describe('socialMediaControllers (Pinterest)', () => {
       const res = mockRes();
       const before = Date.now();
 
-      await c.handlePinterestCallback({ query: { code: 'xyz' } }, res);
+      await c.handlePinterestCallback({ query: { state: state(), code: 'xyz' } }, res);
 
       const [url, body, { headers }] = axios.post.mock.calls[0];
       expect(url).toBe(`${PROD}/oauth/token`);
@@ -131,10 +212,10 @@ describe('socialMediaControllers (Pinterest)', () => {
     it('returns 500 when the exchange fails', async () => {
       axios.post.mockRejectedValue(new Error('invalid_grant'));
       const res = mockRes();
-      await c.handlePinterestCallback({ query: { code: 'bad' } }, res);
+      await c.handlePinterestCallback({ query: { state: state(), code: 'bad' } }, res);
 
       expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({ error: 'invalid_grant' });
+      expect(res.json).toHaveBeenCalledWith({ error: 'Pinterest authorization failed.' });
     });
   });
 
@@ -208,7 +289,7 @@ describe('socialMediaControllers (Pinterest)', () => {
     expect(axios.post).toHaveBeenCalledWith(
       `${PROD}/pins`,
       { title: 'T' },
-      { headers: { Authorization: 'Bearer tok' }, responseType: 'json' },
+      { timeout: 30000, headers: { Authorization: 'Bearer tok' }, responseType: 'json' },
     );
   });
 
@@ -280,9 +361,11 @@ describe('socialMediaControllers (Pinterest)', () => {
 
       await c.createPin({ body: URL_BODY }, res);
 
-      expect(errorSpy).toHaveBeenCalledWith('Error creating Pinterest pin:', logged);
+      expect(errorSpy).toHaveBeenCalledWith('Pinterest request failed:', status);
       expect(res.status).toHaveBeenCalledWith(status);
-      expect(res.json).toHaveBeenCalledWith({ error: message });
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Pinterest request failed. Check the connection and pin details.',
+      });
     });
   });
 
@@ -320,7 +403,7 @@ describe('socialMediaControllers (Pinterest)', () => {
 
       await c.schedulePin({ body }, res);
 
-      expect(errorSpy).toHaveBeenCalledWith('Error scheduling Pinterest pin:', err);
+      expect(errorSpy).toHaveBeenCalledWith('Pinterest request failed:', 500);
       expect(res.status).toHaveBeenCalledWith(500);
     });
   });
@@ -336,11 +419,14 @@ describe('socialMediaControllers (Pinterest)', () => {
     });
 
     it('deletedScheduledPin deletes by id', async () => {
-      Model.deleteOne.mockResolvedValue({});
+      Model.deleteOne.mockResolvedValue({ deletedCount: 1 });
       const res = mockRes();
       await c.deletedScheduledPin({ params: { id: 'abc' } }, res);
 
-      expect(Model.deleteOne).toHaveBeenCalledWith({ _id: 'abc' });
+      expect(Model.deleteOne).toHaveBeenCalledWith({
+        _id: 'abc',
+        status: { $in: [null, 'pending', 'failed'] },
+      });
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
@@ -357,7 +443,7 @@ describe('socialMediaControllers (Pinterest)', () => {
         'deleteOne',
         { params: { id: 'abc' } },
         'Error deleting scheduled pin:',
-        'Failed to deleted scheduled pin post!',
+        'Failed to delete scheduled pin post!',
       ],
     ])('%s returns 500 and logs on failure', async (fn, modelMethod, req, logMsg, sendMsg) => {
       const err = new Error('db error');
@@ -366,7 +452,7 @@ describe('socialMediaControllers (Pinterest)', () => {
 
       await c[fn](req, res);
 
-      expect(errorSpy).toHaveBeenCalledWith(logMsg, err);
+      expect(errorSpy).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.send).toHaveBeenCalledWith(sendMsg);
     });

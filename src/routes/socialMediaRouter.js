@@ -1,26 +1,25 @@
 const express = require('express');
-const {
-  createPin,
-  schedulePin,
-  fetchScheduledPin,
-  deletedScheduledPin,
-} = require('../controllers/socialMediaControllers');
-const {
-  initiatePinterestAuth,
-  handlePinterestCallback,
-} = require('../controllers/socialMediaControllers');
+const { hasPermission } = require('../utilities/permissions');
+const controller = require('../controllers/socialMediaControllers');
 
-const socialMediaRouter = express.Router();
-
-// social media routes
-socialMediaRouter.route('/pinterest/createPin').post(createPin);
-// Step 1 — redirects user to Pinterest login
-socialMediaRouter.route('/pinterest/auth').get(initiatePinterestAuth);
-
-// Step 2 — Pinterest redirects back here with ?code=
-socialMediaRouter.route('/pinterest/auth/callback').get(handlePinterestCallback);
-socialMediaRouter.route('/pinterest/schedule').post(schedulePin);
-socialMediaRouter.route('/pinterest/schedule').get(fetchScheduledPin);
-socialMediaRouter.route('/pinterest/schedule/:id').delete(deletedScheduledPin);
-
-module.exports = socialMediaRouter;
+const router = express.Router();
+router.get('/pinterest/auth/callback', controller.handlePinterestCallback);
+router.use('/pinterest', async (req, res, next) => {
+  try {
+    if (!req.user || !(await hasPermission(req.user, 'sendEmails'))) return res.sendStatus(403);
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+});
+router.post('/pinterest/auth', (req, res) => {
+  if (req.user.role !== 'Owner') return res.sendStatus(403);
+  return controller.initiatePinterestAuth(req, res);
+});
+router.post('/pinterest/createPin', controller.createPin);
+router.post('/pinterest/schedule', controller.schedulePin);
+router.get('/pinterest/schedule', controller.fetchScheduledPin);
+router.put('/pinterest/schedule/:id', controller.schedulePin);
+router.post('/pinterest/schedule/:id/publish', controller.publishScheduledPin);
+router.delete('/pinterest/schedule/:id', controller.deletedScheduledPin);
+module.exports = router;

@@ -102,7 +102,7 @@ describe('pinterestScheduleJob', () => {
 
       expect(filter.scheduledTime.$lte).toBeInstanceOf(Date);
       expect(filter.scheduledTime.$lte.getTime()).toBeGreaterThanOrEqual(before);
-      expect(filter.status).toEqual({ $in: [undefined, null, 'pending'] });
+      expect(filter.status).toEqual({ $in: [null, 'pending'] });
 
       expect(update.$set.status).toBe('processing');
       expect(update.$set.processingStartedAt).toBeInstanceOf(Date);
@@ -165,12 +165,16 @@ describe('pinterestScheduleJob', () => {
       expect(pinterestSchedule.deleteOne).not.toHaveBeenCalled();
       expect(pinterestSchedule.updateOne).toHaveBeenCalledWith(
         { _id: 'x' },
-        { $set: { status: 'pending', attempts: 1, lastError: 'Pinterest API down' } },
+        {
+          $set: {
+            status: 'pending',
+            attempts: 1,
+            lastError: 'Pinterest publishing failed',
+            retryAt: expect.any(Date),
+          },
+        },
       );
-      expect(consoleErrorSpy).toHaveBeenCalledWith(
-        'Failed to post scheduled pin x:',
-        expect.any(Error),
-      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith('Failed to post scheduled pin x');
     });
 
     it('treats a missing attempts field as zero', async () => {
@@ -207,7 +211,18 @@ describe('pinterestScheduleJob', () => {
       expect(update.$set).toEqual({
         status: 'failed',
         attempts: 3,
-        lastError: 'still broken',
+        lastError: 'Pinterest publishing failed',
+        retryAt: expect.any(Date),
+      });
+    });
+
+    it('does not replay a pin when Pinterest may have received the request', async () => {
+      postPinImmediately.mockRejectedValueOnce({ request: {}, code: 'ECONNABORTED' });
+      queuePins(makePin());
+      await getTick()();
+      expect(pinterestSchedule.updateOne.mock.calls[0][1].$set).toMatchObject({
+        status: 'failed',
+        lastError: 'Check Pinterest before retrying',
       });
     });
 
@@ -223,10 +238,10 @@ describe('pinterestScheduleJob', () => {
       const [filter, update] = pinterestSchedule.updateOne.mock.calls[0];
       expect(filter).toEqual({ _id: 'pin-1' });
       expect(update.$set.status).toBe('pending');
-      expect(update.$set.lastError).toMatch(/JSON/i);
+      expect(update.$set.lastError).toBe('Pinterest publishing failed');
     });
 
-    it('stringifies non-Error rejections for lastError', async () => {
+    it('redacts non-Error rejections for lastError', async () => {
       postPinImmediately.mockRejectedValueOnce('plain string failure');
       queuePins(makePin());
       const tick = getTick();
@@ -234,21 +249,15 @@ describe('pinterestScheduleJob', () => {
       await tick();
 
       const [, update] = pinterestSchedule.updateOne.mock.calls[0];
-      expect(update.$set.lastError).toBe('plain string failure');
+      expect(update.$set.lastError).toBe('Pinterest publishing failed');
     });
 
-    it('treats a failed delete as a failure and records it', async () => {
-      pinterestSchedule.deleteOne.mockRejectedValueOnce(new Error('DB delete failed'));
-      queuePins(makePin({ _id: 'd1' }));
-      const tick = getTick();
-
-      await tick();
-
+    it('does not requeue a published pin after a failed delete', async () => {
+      pinterestSchedule.deleteOne.mockRejectedValueOnce(new Error('cleanup'));
+      queuePins(makePin());
+      await getTick()();
       expect(postPinImmediately).toHaveBeenCalledTimes(1);
-      expect(pinterestSchedule.updateOne).toHaveBeenCalledWith(
-        { _id: 'd1' },
-        { $set: { status: 'pending', attempts: 1, lastError: 'DB delete failed' } },
-      );
+      expect(pinterestSchedule.updateOne).not.toHaveBeenCalled();
     });
 
     it('does not let one failing pin block the pins after it', async () => {
