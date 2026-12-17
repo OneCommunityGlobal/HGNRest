@@ -8,7 +8,7 @@ const BYTES_PER_KIBIBYTE = 1024;
 const MAX_FILE_SIZE_MB = 5;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * BYTES_PER_KIBIBYTE * BYTES_PER_KIBIBYTE;
 const MAX_FILES_PER_POST = 10;
-const ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 
 const getAuthenticatedRequestor = (req) => {
   if (req.user?.requestorId) {
@@ -53,7 +53,7 @@ async function requireImgurPostingPermission(req, res, next) {
 }
 
 function fileFilter(_req, file, cb) {
-  if (ALLOWED_IMAGE_MIMES.includes(file.mimetype)) {
+  if (ALLOWED_IMAGE_MIMES.has(file.mimetype)) {
     cb(null, true);
   } else {
     cb(new Error(`Invalid file type: ${file.mimetype}. Only images are allowed.`));
