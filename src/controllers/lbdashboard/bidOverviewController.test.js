@@ -11,18 +11,18 @@ jest.mock('../../models/lbdashboard/bidoverview/Notification', () => ({
 }));
 
 const mockBidSave = jest.fn();
-const mockBidSort = jest.fn();
-const mockBidFindOne = jest.fn(() => ({ sort: mockBidSort }));
+const mockBidAggregate = jest.fn();
 
 jest.mock('../../models/lbdashboard/bidoverview/Bid', () => {
   const FakeBid = jest.fn().mockImplementation(function bid(data) {
     Object.assign(this, data);
     this.save = mockBidSave;
   });
-  FakeBid.findOne = (...args) => mockBidFindOne(...args);
+  FakeBid.aggregate = (...args) => mockBidAggregate(...args);
   return FakeBid;
 });
 
+const mongoose = require('mongoose');
 const Listing = require('../../models/lbdashboard/listings');
 const Village = require('../../models/lbdashboard/villages');
 const Notification = require('../../models/lbdashboard/bidoverview/Notification');
@@ -30,6 +30,7 @@ const { getBidOverview, placeBid } = require('./bidOverviewController');
 
 const VALID_LISTING_ID = '507f1f77bcf86cd799439011';
 const VALID_USER_ID = '507f1f77bcf86cd799439012';
+const VALID_VILLAGE_ID = new mongoose.Types.ObjectId();
 const OTHER_USER_ID = '507f1f77bcf86cd799439013';
 
 const createMockRes = () => {
@@ -44,7 +45,7 @@ describe('bidOverviewController', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockBidSort.mockReset();
+    mockBidAggregate.mockReset().mockResolvedValue([]);
     res = createMockRes();
   });
 
@@ -123,11 +124,22 @@ describe('bidOverviewController', () => {
       );
     });
 
+    it('returns the highest bid as bidAmount when the listing has bids', async () => {
+      Listing.findById.mockResolvedValue({ _id: VALID_LISTING_ID, title: 'Cabin', price: 50 });
+      mockBidAggregate.mockResolvedValue([{ amount: 1000, user_id: OTHER_USER_ID }]);
+
+      await getBidOverview({ params: { id: VALID_LISTING_ID } }, res);
+
+      expect(res.json).toHaveBeenCalledWith({
+        listingDetail: expect.objectContaining({ bidAmount: 1000 }),
+      });
+    });
+
     it('includes village amenities when the village has an amenities array', async () => {
       const listing = {
         _id: VALID_LISTING_ID,
         title: 'Cabin',
-        village: 'Willow Village',
+        village: VALID_VILLAGE_ID,
         price: 50,
       };
       Listing.findById.mockResolvedValue(listing);
@@ -136,7 +148,7 @@ describe('bidOverviewController', () => {
 
       await getBidOverview(req, res);
 
-      expect(Village.findOne).toHaveBeenCalledWith({ name: 'Willow Village' });
+      expect(Village.findOne).toHaveBeenCalledWith({ _id: VALID_VILLAGE_ID });
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
           listingDetail: expect.objectContaining({ villageAmenities: ['pool', 'gym'] }),
@@ -144,11 +156,23 @@ describe('bidOverviewController', () => {
       );
     });
 
+    it('looks the village up by name for older listings that store the name', async () => {
+      Listing.findById.mockResolvedValue({ _id: VALID_LISTING_ID, village: 'Willow', price: 50 });
+      Village.findOne.mockResolvedValue({ name: 'Willow', amenities: ['pool'] });
+
+      await getBidOverview({ params: { id: VALID_LISTING_ID } }, res);
+
+      expect(Village.findOne).toHaveBeenCalledWith({ name: 'Willow' });
+      expect(res.json).toHaveBeenCalledWith({
+        listingDetail: expect.objectContaining({ villageAmenities: ['pool'] }),
+      });
+    });
+
     it('falls back to empty village amenities when the village is not found', async () => {
       const listing = {
         _id: VALID_LISTING_ID,
         title: 'Cabin',
-        village: 'Unknown Village',
+        village: VALID_VILLAGE_ID,
         price: 50,
       };
       Listing.findById.mockResolvedValue(listing);
@@ -177,9 +201,9 @@ describe('bidOverviewController', () => {
 
   describe('placeBid', () => {
     const buildReq = (overrides = {}) => ({
+      params: { id: VALID_LISTING_ID },
       body: {
-        user_id: VALID_USER_ID,
-        property_id: VALID_LISTING_ID,
+        requestor: { requestorId: VALID_USER_ID },
         bid_amount: 150,
         start_date: '2026-01-01',
         end_date: '2026-02-01',
@@ -187,14 +211,62 @@ describe('bidOverviewController', () => {
       },
     });
 
-    it('returns 400 when the user id or property id is invalid', async () => {
-      const req = buildReq({ user_id: 'bad-id' });
+    it('returns 401 when there is no logged-in user', async () => {
+      await placeBid(buildReq({ requestor: undefined, user_id: VALID_USER_ID }), res);
 
-      await placeBid(req, res);
+      expect(mockBidSave).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
+    });
+
+    it('returns 400 when the property id in the URL is invalid', async () => {
+      await placeBid({ ...buildReq(), params: { id: 'bad-id' } }, res);
 
       expect(Listing.findById).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith({ message: 'Invalid user or property id' });
+      expect(res.json).toHaveBeenCalledWith({ message: 'Invalid property id' });
+    });
+
+    it('bids as the logged-in user and ignores ids sent in the body', async () => {
+      Listing.findById.mockResolvedValue({ title: 'Cabin', price: 100 });
+
+      await placeBid(buildReq({ user_id: OTHER_USER_ID, property_id: OTHER_USER_ID }), res);
+
+      expect(Listing.findById).toHaveBeenCalledWith(VALID_LISTING_ID);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          bid: expect.objectContaining({
+            user_id: VALID_USER_ID,
+            property_id: VALID_LISTING_ID,
+            bid_amount: 150,
+            start_date: '2026-01-01',
+            end_date: '2026-02-01',
+          }),
+        }),
+      );
+    });
+
+    it.each([
+      ['a non-numeric amount', { bid_amount: 'abc' }, 'Bid amount must be a number greater than 0'],
+      ['a missing amount', { bid_amount: undefined }, 'Bid amount must be a number greater than 0'],
+      ['a zero amount', { bid_amount: 0 }, 'Bid amount must be a number greater than 0'],
+      ['a missing end date', { end_date: undefined }, 'Valid start and end dates are required'],
+      ['an invalid start date', { start_date: 'soon' }, 'Valid start and end dates are required'],
+      [
+        'an end date before the start',
+        { end_date: '2025-12-01' },
+        'End date must be after start date',
+      ],
+      [
+        'an end date equal to the start',
+        { end_date: '2026-01-01' },
+        'End date must be after start date',
+      ],
+    ])('returns 400 for %s', async (_name, overrides, message) => {
+      await placeBid(buildReq(overrides), res);
+
+      expect(mockBidSave).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ message });
     });
 
     it('returns 404 when the property does not exist', async () => {
@@ -222,14 +294,16 @@ describe('bidOverviewController', () => {
 
     it('places a bid and notifies the bidder when there is no existing highest bid', async () => {
       Listing.findById.mockResolvedValue({ title: 'Cabin', price: 100 });
-      mockBidSort.mockResolvedValue(null);
+      mockBidAggregate.mockResolvedValue([]);
       mockBidSave.mockResolvedValue(true);
       Notification.create.mockResolvedValue({ message: 'notified' });
       const req = buildReq({ bid_amount: 150 });
 
       await placeBid(req, res);
 
-      expect(mockBidFindOne).toHaveBeenCalledWith({ property_id: VALID_LISTING_ID });
+      expect(mockBidAggregate.mock.calls[0][0][0]).toEqual({
+        $match: { property_id: VALID_LISTING_ID },
+      });
       expect(mockBidSave).toHaveBeenCalled();
       expect(Notification.create).toHaveBeenCalledTimes(2);
       expect(res.status).toHaveBeenCalledWith(201);
@@ -243,7 +317,7 @@ describe('bidOverviewController', () => {
 
     it('only sends the bid-placed notification when the bid is not the new highest', async () => {
       Listing.findById.mockResolvedValue({ title: 'Cabin', price: 100 });
-      mockBidSort.mockResolvedValue({ bid_amount: 500, user_id: OTHER_USER_ID });
+      mockBidAggregate.mockResolvedValue([{ amount: 500, user_id: OTHER_USER_ID }]);
       mockBidSave.mockResolvedValue(true);
       Notification.create.mockResolvedValue({ message: 'notified' });
       const req = buildReq({ bid_amount: 150 });
@@ -256,7 +330,7 @@ describe('bidOverviewController', () => {
 
     it('notifies the previous highest bidder when they are outbid by a different user', async () => {
       Listing.findById.mockResolvedValue({ title: 'Cabin', price: 100 });
-      mockBidSort.mockResolvedValue({ bid_amount: 120, user_id: OTHER_USER_ID });
+      mockBidAggregate.mockResolvedValue([{ amount: 120, user_id: OTHER_USER_ID }]);
       mockBidSave.mockResolvedValue(true);
       Notification.create.mockResolvedValue({ message: 'notified' });
       const req = buildReq({ bid_amount: 150 });
@@ -274,7 +348,7 @@ describe('bidOverviewController', () => {
 
     it('does not send an outbid notification when the same user already held the highest bid', async () => {
       Listing.findById.mockResolvedValue({ title: 'Cabin', price: 100 });
-      mockBidSort.mockResolvedValue({ bid_amount: 120, user_id: VALID_USER_ID });
+      mockBidAggregate.mockResolvedValue([{ amount: 120, user_id: VALID_USER_ID }]);
       mockBidSave.mockResolvedValue(true);
       Notification.create.mockResolvedValue({ message: 'notified' });
       const req = buildReq({ bid_amount: 150 });
@@ -286,7 +360,7 @@ describe('bidOverviewController', () => {
 
     it('returns 500 when saving the bid fails', async () => {
       Listing.findById.mockResolvedValue({ title: 'Cabin', price: 100 });
-      mockBidSort.mockResolvedValue(null);
+      mockBidAggregate.mockResolvedValue([]);
       mockBidSave.mockRejectedValue(new Error('save failed'));
       const req = buildReq({ bid_amount: 150 });
 

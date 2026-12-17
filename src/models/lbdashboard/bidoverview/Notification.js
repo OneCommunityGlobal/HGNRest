@@ -6,9 +6,9 @@ const notificationSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    // not required: /api/lb/bids creates notifications without it
     property_id: {
       type: String,
-      required: true,
     },
     message: {
       type: String,
@@ -20,12 +20,6 @@ const notificationSchema = new mongoose.Schema(
     },
   },
   { timestamps: true },
-);
-
-module.exports = mongoose.model(
-  'bidoverview_Notification',
-  notificationSchema,
-  'bidoverview_Notifications',
 );
 
 module.exports = mongoose.model(

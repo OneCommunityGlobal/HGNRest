@@ -705,7 +705,6 @@ module.exports = function (app) {
 
   app.use('/api/education', browsableLessonPlanRouter);
 
-  app.use('/api/educator/reports', downloadReportRouter);
   app.use('/api/lb/bidoverview', bidOverviewRouter);
   app.use('/api/educator/reportdownload', downloadReportRouter);
 
