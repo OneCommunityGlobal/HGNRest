@@ -20,6 +20,7 @@ const emailSender = require('../utilities/emailSender');
 
 // MongoDB Model imports
 const Task = require('../models/task');
+const TaskChangeLog = require('../models/taskChangeLog');
 const Project = require('../models/project');
 const UserProfile = require('../models/userProfile');
 const TaskChangeTracker = require('../middleware/taskChangeTracker');
@@ -79,6 +80,9 @@ const makeSut = () => {
     sendReviewReq,
     getTasksForTeamsByUser,
     updateTaskStatus,
+    getResolvedTasks,
+    getTaskChangeLogs,
+    getUserTaskChangeLogs,
   } = taskController(Task);
 
   return {
@@ -99,6 +103,9 @@ const makeSut = () => {
     sendReviewReq,
     getTasksForTeamsByUser,
     updateTaskStatus,
+    getResolvedTasks,
+    getTaskChangeLogs,
+    getUserTaskChangeLogs,
   };
 };
 
@@ -319,7 +326,257 @@ describe('Unit Tests for taskController.js', () => {
 
       assertResMock(400, error, response, mockRes);
     });
+    test('Return 201 on successful task creation', async () => {
+      const { postTask } = makeSut();
+      const originalBody = { ...mockReq.body };
 
+      hasPermission.mockResolvedValueOnce(true);
+
+      mockReq.params.id = 'wbs123';
+      mockReq.body = {
+        ...mockReq.body,
+        taskName: 'Test Task',
+        isActive: true,
+        category: 'General',
+        requestor: {
+          requestorId: 'user123',
+        },
+      };
+
+      const savedTask = {
+        _id: 'task123',
+      };
+
+      const populatedTask = {
+        _id: 'task123',
+        taskName: 'Test Task',
+        createdBy: {
+          firstName: 'Test',
+          lastName: 'User',
+          email: 'test@example.com',
+        },
+      };
+
+      jest.spyOn(Task, 'find').mockResolvedValueOnce([]);
+
+      jest.spyOn(Task.prototype, 'save').mockResolvedValueOnce(savedTask);
+
+      const mockWbs = {
+        projectId: 'project123',
+        modifiedDatetime: null,
+        save: jest.fn().mockResolvedValue(true),
+      };
+
+      const mockProject = {
+        category: 'General',
+        modifiedDatetime: null,
+        save: jest.fn().mockResolvedValue(true),
+      };
+
+      const wbsFindByIdSpy = jest.spyOn(WBS, 'findById').mockResolvedValue(mockWbs);
+      const projectFindByIdSpy = jest.spyOn(Project, 'findById').mockResolvedValue(mockProject);
+
+      const taskFindByIdChain = {
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue(populatedTask),
+      };
+
+      jest.spyOn(Task, 'findById').mockReturnValue(taskFindByIdChain);
+
+      await postTask(mockReq, mockRes);
+      await flushPromises();
+
+      expect(WBS.findById).toHaveBeenCalledWith('wbs123');
+      expect(Project.findById).toHaveBeenCalledWith('project123');
+      expect(mockWbs.save).toHaveBeenCalled();
+      expect(mockProject.save).toHaveBeenCalled();
+      expect(mockRes.status).toHaveBeenCalledWith(201);
+      expect(mockRes.send).toHaveBeenCalledWith(populatedTask);
+      wbsFindByIdSpy.mockRestore();
+      projectFindByIdSpy.mockRestore();
+      mockReq.body = originalBody;
+    });
+    test('Return 400 when parent task does not exist', async () => {
+      const { postTask } = makeSut();
+      const originalBody = { ...mockReq.body };
+
+      hasPermission.mockResolvedValueOnce(true);
+
+      mockReq.params.id = 'wbs123';
+      mockReq.body = {
+        ...mockReq.body,
+        taskName: 'Child Task',
+        isActive: true,
+        mother: 'parent123',
+        requestor: {
+          requestorId: 'user123',
+        },
+      };
+
+      const taskFindByIdSpy = jest.spyOn(Task, 'findById').mockResolvedValueOnce(null);
+
+      await postTask(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        error: 'Invalid parent task ID provided.',
+      });
+
+      mockReq.body = originalBody;
+      taskFindByIdSpy.mockRestore();
+    });
+    test('Return 201 when creating child task with existing siblings', async () => {
+      const { postTask } = makeSut();
+      const originalBody = { ...mockReq.body };
+
+      hasPermission.mockResolvedValueOnce(true);
+
+      mockReq.params.id = 'wbs123';
+      mockReq.body = {
+        ...mockReq.body,
+        taskName: 'Child Task',
+        isActive: true,
+        mother: 'parent123',
+        category: 'General',
+        requestor: {
+          requestorId: 'user123',
+        },
+      };
+
+      const parentTask = {
+        _id: 'parent123',
+        level: 1,
+        num: '1',
+      };
+
+      const siblings = [{ num: '1.1' }, { num: '1.2' }];
+
+      const savedTask = {
+        _id: 'task123',
+      };
+
+      const populatedTask = {
+        _id: 'task123',
+        taskName: 'Child Task',
+      };
+
+      const taskFindByIdChain = {
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue(populatedTask),
+      };
+
+      const taskFindByIdSpy = jest
+        .spyOn(Task, 'findById')
+        .mockResolvedValueOnce(parentTask)
+        .mockReturnValueOnce(taskFindByIdChain);
+
+      const taskFindSpy = jest.spyOn(Task, 'find').mockResolvedValueOnce(siblings);
+      const taskSaveSpy = jest.spyOn(Task.prototype, 'save').mockResolvedValueOnce(savedTask);
+
+      const mockWbs = {
+        projectId: 'project123',
+        modifiedDatetime: null,
+        save: jest.fn().mockResolvedValue(true),
+      };
+
+      const mockProject = {
+        category: 'General',
+        modifiedDatetime: null,
+        save: jest.fn().mockResolvedValue(true),
+      };
+
+      const wbsFindByIdSpy = jest.spyOn(WBS, 'findById').mockResolvedValue(mockWbs);
+      const projectFindByIdSpy = jest.spyOn(Project, 'findById').mockResolvedValue(mockProject);
+
+      await postTask(mockReq, mockRes);
+      await flushPromises();
+
+      expect(Task.find).toHaveBeenCalledWith({ mother: 'parent123' });
+      expect(mockRes.status).toHaveBeenCalledWith(201);
+      expect(mockRes.send).toHaveBeenCalledWith(populatedTask);
+
+      taskFindByIdSpy.mockRestore();
+      taskFindSpy.mockRestore();
+      taskSaveSpy.mockRestore();
+      wbsFindByIdSpy.mockRestore();
+      projectFindByIdSpy.mockRestore();
+      mockReq.body = originalBody;
+    });
+    test('Return 201 when creating first child task under a parent', async () => {
+      const { postTask } = makeSut();
+      const originalBody = { ...mockReq.body };
+
+      hasPermission.mockResolvedValueOnce(true);
+
+      mockReq.params.id = 'wbs123';
+      mockReq.body = {
+        ...mockReq.body,
+        taskName: 'First Child Task',
+        isActive: true,
+        mother: 'parent123',
+        category: 'General',
+        requestor: {
+          requestorId: 'user123',
+        },
+      };
+
+      const parentTask = {
+        _id: 'parent123',
+        level: 1,
+        num: '1',
+      };
+
+      const savedTask = {
+        _id: 'task123',
+      };
+
+      const populatedTask = {
+        _id: 'task123',
+        taskName: 'First Child Task',
+      };
+
+      const taskFindByIdChain = {
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue(populatedTask),
+      };
+
+      const taskFindByIdSpy = jest
+        .spyOn(Task, 'findById')
+        .mockResolvedValueOnce(parentTask)
+        .mockReturnValueOnce(taskFindByIdChain);
+
+      const taskFindSpy = jest.spyOn(Task, 'find').mockResolvedValueOnce([]);
+      const taskSaveSpy = jest.spyOn(Task.prototype, 'save').mockResolvedValueOnce(savedTask);
+
+      const mockWbs = {
+        projectId: 'project123',
+        modifiedDatetime: null,
+        save: jest.fn().mockResolvedValue(true),
+      };
+
+      const mockProject = {
+        category: 'General',
+        modifiedDatetime: null,
+        save: jest.fn().mockResolvedValue(true),
+      };
+
+      const wbsFindByIdSpy = jest.spyOn(WBS, 'findById').mockResolvedValue(mockWbs);
+      const projectFindByIdSpy = jest.spyOn(Project, 'findById').mockResolvedValue(mockProject);
+
+      await postTask(mockReq, mockRes);
+      await flushPromises();
+
+      expect(Task.find).toHaveBeenCalledWith({ mother: 'parent123' });
+      expect(mockRes.status).toHaveBeenCalledWith(201);
+      expect(mockRes.send).toHaveBeenCalledWith(populatedTask);
+
+      taskFindByIdSpy.mockRestore();
+      taskFindSpy.mockRestore();
+      taskSaveSpy.mockRestore();
+      wbsFindByIdSpy.mockRestore();
+      projectFindByIdSpy.mockRestore();
+      mockReq.body = originalBody;
+    });
     // TODO: Fix
     // ... (unchanged commented tests)
   });
@@ -790,6 +1047,114 @@ describe('Unit Tests for taskController.js', () => {
       expect(taskFindOneAndUpdateSpy).toHaveBeenCalled();
       expect(wbsFindByIdSpy).toHaveBeenCalled();
       expect(projectFindByIdSpy).toHaveBeenCalled();
+    });
+
+    describe('estimated hours change count (deadlineCount)', () => {
+      const runUpdate = async (oldEstimatedHours, body, oldDeadlineCount = 0) => {
+        const { updateTask } = makeSut();
+        hasPermission.mockResolvedValueOnce(true);
+        mockReq.params = { ...mockReq.params, taskId: 456 };
+        mockReq.body = { ...mockReq.body, ...body };
+        jest.spyOn(Task, 'findById').mockResolvedValue({
+          estimatedHours: oldEstimatedHours,
+          deadlineCount: oldDeadlineCount,
+          toObject: () => ({
+            ...mockedTask,
+            estimatedHours: oldEstimatedHours,
+            deadlineCount: oldDeadlineCount,
+          }),
+        });
+        const updateSpy = jest
+          .spyOn(Task, 'findOneAndUpdate')
+          .mockImplementationOnce((_, update) =>
+            Promise.resolve({ toObject: () => ({ ...mockedTask, ...update }) }),
+          );
+        jest.spyOn(WBS, 'findById').mockResolvedValue(mockedWBS);
+        jest.spyOn(Project, 'findById').mockResolvedValue(mockedProject);
+        jest.spyOn(UserProfile, 'findById').mockImplementation(() => ({
+          maxTimeMS: jest.fn().mockResolvedValue(null),
+        }));
+        jest.spyOn(TaskChangeTracker, 'logChanges').mockResolvedValue([]);
+        await updateTask(mockReq, mockRes);
+        await flushPromises();
+        return updateSpy.mock.calls[0][1];
+      };
+
+      let followUpUpdateSpy;
+      beforeEach(() => {
+        followUpUpdateSpy = jest.spyOn(FollowUp, 'updateMany').mockResolvedValue({});
+      });
+
+      afterEach(() => {
+        delete mockReq.body.estimatedHours;
+        delete mockReq.body.deadlineCount;
+        delete mockReq.body.hoursLogged;
+      });
+
+      test('increments deadlineCount when estimated hours increase', async () => {
+        const update = await runUpdate(10, { estimatedHours: 15 }, 2);
+        expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBe(3);
+        expect(update.estimatedHours).toBe(15);
+      });
+
+      // Some stored tasks have deadlineCount: null; $inc on null makes Mongo return 500.
+      test('sets deadlineCount to 1 when the stored count is null', async () => {
+        const update = await runUpdate(10, { estimatedHours: 15 }, null);
+        expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBe(1);
+      });
+
+      test('does not increment when estimated hours decrease', async () => {
+        const update = await runUpdate(10, { estimatedHours: 5 }, 2);
+        expect(update.$inc).toBeUndefined();
+        expect(update.deadlineCount).toBeUndefined();
+        expect(update.estimatedHours).toBe(5);
+      });
+
+      test('does not increment when estimated hours are sent unchanged', async () => {
+        const update = await runUpdate(10, { estimatedHours: '10' });
+        expect(update.$inc).toBeUndefined();
+      });
+
+      test('does not increment when estimated hours are not in the update', async () => {
+        const update = await runUpdate(10, {});
+        expect(update.$inc).toBeUndefined();
+      });
+
+      test('ignores a deadlineCount sent by the client', async () => {
+        const update = await runUpdate(10, { deadlineCount: 99 });
+        expect(update.deadlineCount).toBeUndefined();
+        expect(update.$inc).toBeUndefined();
+      });
+
+      // Jae 12/07: extra hours mean more work is coming, so a check mark (done) goes back to green.
+      test('clears the check mark on the task follow-ups when estimated hours increase', async () => {
+        await runUpdate(10, { estimatedHours: 20, hoursLogged: 15 });
+        expect(followUpUpdateSpy).toHaveBeenCalledWith(
+          { taskId: 456, markedComplete: true },
+          {
+            $set: {
+              markedComplete: false,
+              acknowledgedPercentage: null,
+              followUpPercentageDeadline: 75,
+            },
+          },
+        );
+        expect(mockRes.status).toHaveBeenCalledWith(201);
+      });
+
+      test('keeps the check mark when estimated hours do not increase', async () => {
+        await runUpdate(10, { estimatedHours: 5 });
+        await runUpdate(10, {});
+        expect(followUpUpdateSpy).not.toHaveBeenCalled();
+      });
+
+      test('still saves the task when clearing the check mark fails', async () => {
+        followUpUpdateSpy.mockRejectedValueOnce(new Error('db down'));
+        await runUpdate(10, { estimatedHours: 20 });
+        expect(mockRes.status).toHaveBeenCalledWith(201);
+      });
     });
 
     test('Return 404 on encountering error', async () => {
@@ -1452,7 +1817,7 @@ describe('Unit Tests for taskController.js', () => {
       save: jest.fn(),
     };
 
-    test('Returns 200 on success - updateTaskStatus', async () => {
+    test('Returns 201 on success - updateTaskStatus', async () => {
       const { updateTaskStatus } = makeSut();
 
       mockReq.params = {
@@ -1503,7 +1868,7 @@ describe('Unit Tests for taskController.js', () => {
       expect(taskFindOneAndUpdateSpy).toHaveBeenCalled();
     });
 
-    test('Returns 400 on error', async () => {
+    test('Returns 404 on error', async () => {
       const { updateTaskStatus } = makeSut();
       const error = new Error('some error');
 
@@ -1528,6 +1893,233 @@ describe('Unit Tests for taskController.js', () => {
       expect(taskFindOneAndUpdateSpy).toHaveBeenCalled();
       expect(wbsFindByIdSpy).toHaveBeenCalled();
       expect(projectFindByIdSpy).toHaveBeenCalled();
+    });
+  });
+  describe('getTaskChangeLogs function()', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    test('Uses default pagination when page and limit are missing', async () => {
+      const { getTaskChangeLogs } = makeSut();
+      const originalQuery = { ...mockReq.query };
+      const originalParams = { ...mockReq.params };
+
+      mockReq.params.taskId = 'task123';
+      mockReq.query = {};
+
+      const changeLogs = [];
+
+      const findChain = {
+        sort: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue(changeLogs),
+      };
+
+      const findSpy = jest.spyOn(TaskChangeLog, 'find').mockReturnValue(findChain);
+      const countSpy = jest.spyOn(TaskChangeLog, 'countDocuments').mockResolvedValue(0);
+
+      await getTaskChangeLogs(mockReq, mockRes);
+
+      expect(findSpy).toHaveBeenCalledWith({
+        taskId: 'task123',
+      });
+
+      expect(findChain.skip).toHaveBeenCalledWith(0);
+      expect(findChain.limit).toHaveBeenCalledWith(50);
+
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        changeLogs,
+        pagination: {
+          page: 1,
+          limit: 50,
+          total: 0,
+          pages: 0,
+        },
+      });
+
+      findSpy.mockRestore();
+      countSpy.mockRestore();
+      mockReq.query = originalQuery;
+      mockReq.params = originalParams;
+    });
+  });
+  describe('getUserTaskChangeLogs function()', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    test('Uses default pagination when page and limit are missing', async () => {
+      const { getUserTaskChangeLogs } = makeSut();
+      const originalQuery = { ...mockReq.query };
+      const originalParams = { ...mockReq.params };
+
+      mockReq.params.userId = 'user123';
+      mockReq.query = {};
+
+      const changeLogs = [];
+
+      const findChain = {
+        sort: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue(changeLogs),
+      };
+
+      const findSpy = jest.spyOn(TaskChangeLog, 'find').mockReturnValue(findChain);
+      const countSpy = jest.spyOn(TaskChangeLog, 'countDocuments').mockResolvedValue(0);
+
+      await getUserTaskChangeLogs(mockReq, mockRes);
+
+      expect(findSpy).toHaveBeenCalledWith({
+        userId: 'user123',
+      });
+
+      expect(findChain.skip).toHaveBeenCalledWith(0);
+      expect(findChain.limit).toHaveBeenCalledWith(50);
+
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        changeLogs,
+        pagination: {
+          page: 1,
+          limit: 50,
+          total: 0,
+          pages: 0,
+        },
+      });
+
+      findSpy.mockRestore();
+      countSpy.mockRestore();
+      mockReq.query = originalQuery;
+      mockReq.params = originalParams;
+    });
+  });
+  describe('getResolvedTasks function()', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    test('Returns resolved tasks with pagination', async () => {
+      const { getResolvedTasks } = makeSut();
+
+      mockReq.query = {
+        page: '2',
+        limit: '10',
+      };
+
+      const resolvedTasks = [
+        {
+          _id: 'log-1',
+          changeType: 'status_change',
+          newValue: 'Resolved',
+        },
+      ];
+
+      const findChain = {
+        sort: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue(resolvedTasks),
+      };
+
+      const findSpy = jest.spyOn(TaskChangeLog, 'find').mockReturnValue(findChain);
+      const countSpy = jest.spyOn(TaskChangeLog, 'countDocuments').mockResolvedValue(25);
+
+      await getResolvedTasks(mockReq, mockRes);
+
+      expect(findSpy).toHaveBeenCalledWith({
+        changeType: 'status_change',
+        newValue: { $in: ['Complete', 'Resolved', 'Closed'] },
+      });
+
+      expect(findChain.sort).toHaveBeenCalledWith({ timestamp: -1 });
+      expect(findChain.skip).toHaveBeenCalledWith(10);
+      expect(findChain.limit).toHaveBeenCalledWith(10);
+
+      expect(countSpy).toHaveBeenCalledWith({
+        changeType: 'status_change',
+        newValue: { $in: ['Complete', 'Resolved', 'Closed'] },
+      });
+
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        tasks: resolvedTasks,
+        pagination: {
+          page: 2,
+          limit: 10,
+          total: 25,
+          pages: 3,
+        },
+      });
+    });
+    test('Uses default pagination when page and limit are missing', async () => {
+      const { getResolvedTasks } = makeSut();
+      const originalQuery = { ...mockReq.query };
+
+      mockReq.query = {};
+
+      const findChain = {
+        sort: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockResolvedValue([]),
+      };
+
+      const findSpy = jest.spyOn(TaskChangeLog, 'find').mockReturnValue(findChain);
+      const countSpy = jest.spyOn(TaskChangeLog, 'countDocuments').mockResolvedValue(0);
+
+      await getResolvedTasks(mockReq, mockRes);
+
+      expect(findChain.skip).toHaveBeenCalledWith(0);
+      expect(findChain.limit).toHaveBeenCalledWith(50);
+
+      expect(mockRes.json).toHaveBeenCalledWith({
+        tasks: [],
+        pagination: {
+          page: 1,
+          limit: 50,
+          total: 0,
+          pages: 0,
+        },
+      });
+
+      findSpy.mockRestore();
+      countSpy.mockRestore();
+      mockReq.query = originalQuery;
+    });
+    test('Returns 500 when fetching resolved tasks fails', async () => {
+      const { getResolvedTasks } = makeSut();
+
+      mockReq.query = {
+        page: '1',
+        limit: '10',
+      };
+
+      const error = new Error('Database error');
+
+      const findChain = {
+        sort: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        populate: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockRejectedValue(error),
+      };
+
+      jest.spyOn(TaskChangeLog, 'find').mockReturnValue(findChain);
+
+      await getResolvedTasks(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(500);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        error: 'Database error',
+      });
     });
   });
 });
