@@ -37,6 +37,28 @@ const verifyToken = async (req) => {
   }
 };
 
+const buildAvailabilityFilter = (availableFrom, availableTo) => {
+  const conditions = [];
+
+  if (availableFrom) {
+    const from = new Date(availableFrom);
+    if (typeof availableFrom !== 'string' || Number.isNaN(from.getTime())) {
+      return { error: 'Invalid availableFrom date' };
+    }
+    conditions.push({ availableTo: { $gte: from } });
+  }
+
+  if (availableTo) {
+    const to = new Date(availableTo);
+    if (typeof availableTo !== 'string' || Number.isNaN(to.getTime())) {
+      return { error: 'Invalid availableTo date' };
+    }
+    conditions.push({ availableFrom: { $lte: to } });
+  }
+
+  return { conditions };
+};
+
 const listingsController = (ListingHome) => {
   const getListings = async (req, res) => {
     try {
@@ -66,23 +88,14 @@ const listingsController = (ListingHome) => {
         query = await buildVillageQuery(village);
       }
 
-      if (availableFrom || availableTo) {
-        query.$and = [];
-        if (availableFrom) {
-          const from = new Date(availableFrom);
-          if (typeof availableFrom !== 'string' || Number.isNaN(from.getTime())) {
-            return res.status(400).json({ error: 'Invalid availableFrom date' });
-          }
-          query.$and.push({ availableTo: { $gte: from } });
-        }
-        if (availableTo) {
-          const to = new Date(availableTo);
-          if (typeof availableTo !== 'string' || Number.isNaN(to.getTime())) {
-            return res.status(400).json({ error: 'Invalid availableTo date' });
-          }
-          query.$and.push({ availableFrom: { $lte: to } });
-        }
+      const { conditions, error: availabilityError } = buildAvailabilityFilter(
+        availableFrom,
+        availableTo,
+      );
+      if (availabilityError) {
+        return res.status(400).json({ error: availabilityError });
       }
+      if (conditions.length) query.$and = conditions;
 
       const total = await ListingHome.countDocuments(query);
       const totalPages = Math.ceil(total / sizeNum);

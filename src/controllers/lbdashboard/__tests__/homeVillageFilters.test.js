@@ -100,7 +100,7 @@ describe.each([
 
   it('includes legacy names with the ID before paging and excludes similar names', async () => {
     Village.findById.mockReturnValueOnce({
-      select: () => ({ lean: async () => ({ name: 'Cob (East) Village' }) }),
+      select: () => ({ lean: async () => ({ name: '  Cob (East)\tVillage\u00a0VILLAGE  ' }) }),
     });
     const model = makeModel([
       { _id: 'similar-name', village: 'Cob East Village' },
@@ -161,3 +161,21 @@ it('combines the listings village filter with the requested date overlap', async
   expect(model.countDocuments).toHaveBeenCalledWith(query);
   expect(model.find).toHaveBeenCalledWith(query);
 });
+
+it.each(['availableFrom', 'availableTo'])(
+  'rejects an invalid %s before querying listings',
+  async (parameter) => {
+    const model = makeModel();
+    const res = mockResponse();
+
+    await listingsController(model).getListings(
+      { query: { [parameter]: 'invalid-date' }, headers: {} },
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({ error: `Invalid ${parameter} date` });
+    expect(model.countDocuments).not.toHaveBeenCalled();
+    expect(model.find).not.toHaveBeenCalled();
+  },
+);
