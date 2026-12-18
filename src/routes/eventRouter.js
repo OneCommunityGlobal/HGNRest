@@ -1,5 +1,6 @@
 const express = require('express');
 const eventsController = require('../controllers/eventController');
+const eventCommentController = require('../controllers/eventCommentController');
 const {
   requireCommunityEventAccess,
   requireOwnEventRegistration,
@@ -46,6 +47,27 @@ eventRouter.post(
   '/events/:eventId/leave',
   requireCommunityEventAccess,
   eventsController.leaveEvent,
+);
+
+eventRouter.get(
+  '/events/:eventId/comments',
+  requireCommunityEventAccess,
+  eventCommentController.getEventComments,
+);
+eventRouter.post(
+  '/events/:eventId/comments',
+  requireCommunityEventAccess,
+  eventCommentController.createEventComment,
+);
+eventRouter.patch(
+  '/events/:eventId/comments/:commentId',
+  requireCommunityEventAccess,
+  eventCommentController.updateEventComment,
+);
+eventRouter.delete(
+  '/events/:eventId/comments/:commentId',
+  requireCommunityEventAccess,
+  eventCommentController.deleteEventComment,
 );
 
 module.exports = eventRouter;
