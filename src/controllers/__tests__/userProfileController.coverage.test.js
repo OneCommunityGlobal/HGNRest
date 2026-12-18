@@ -86,6 +86,7 @@ describe('userProfileController targeted coverage tests', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    MockUserProfile.findOne.mockReset();
 
     mockCache.getCache.mockReturnValue(null);
     mockCache.hasCache.mockReturnValue(false);
@@ -311,7 +312,32 @@ describe('userProfileController targeted coverage tests', () => {
     );
   });
 
-  test('postUserProfile blocks duplicate production identity linkage', async () => {
+  test('postUserProfile requires Production verification for Administrators too', async () => {
+    mockIsProdIdentityEnforced.mockReturnValue(true);
+    const req = {
+      ip: '127.0.0.1',
+      body: {
+        requestor: { requestorId: validUserId },
+        role: 'Administrator',
+        firstName: 'Dev',
+        lastName: 'Admin',
+        email: 'admin@example.com',
+        actualEmail: 'admin@example.com',
+        actualPassword: 'some-password',
+      },
+    };
+    const res = makeRes();
+
+    await controller.postUserProfile(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.send).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'production_verification' }),
+    );
+    expect(mockVerifyProdCredentials).not.toHaveBeenCalled();
+  });
+
+  test('postUserProfile blocks a duplicate Dev sign-in email after verification', async () => {
     mockIsProdIdentityEnforced.mockReturnValue(true);
     mockVerifyToken.mockReturnValue({
       ok: true,
@@ -329,27 +355,29 @@ describe('userProfileController targeted coverage tests', () => {
         role: 'Volunteer',
         firstName: 'Dev',
         lastName: 'User',
-        email: 'person@example.com',
+        email: 'Existing+Dev@example.com',
         productionVerificationToken: 'token',
       },
     };
     const res = makeRes();
 
-    MockUserProfile.findOne
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ _id: 'already-linked' });
+    MockUserProfile.findOne.mockResolvedValueOnce({ _id: 'existing-dev-account' });
 
     await controller.postUserProfile(req, res);
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.send).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: 'production_linkage',
+        type: 'email',
       }),
     );
+    expect(MockUserProfile.findOne).toHaveBeenCalledWith({
+      email: { $regex: '^existing\\+dev@example\\.com$', $options: 'i' },
+    });
+    expect(MockUserProfile).not.toHaveBeenCalled();
   });
 
-  test('postUserProfile applies verified production identity on successful creation', async () => {
+  test('postUserProfile creates two Dev accounts linked to the same verified identity', async () => {
     mockIsProdIdentityEnforced.mockReturnValue(true);
     mockVerifyToken.mockReturnValue({
       ok: true,
@@ -374,37 +402,114 @@ describe('userProfileController targeted coverage tests', () => {
         role: 'Volunteer',
         firstName: 'DevName',
         lastName: 'BeforeVerify',
-        email: 'verified@example.com',
+        email: 'verified+volunteer@example.com',
         password: 'Password@123',
         productionVerificationToken: 'token',
       },
     };
     const res = makeRes();
 
-    MockUserProfile.findOne
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(null);
+    MockUserProfile.findOne.mockResolvedValue(null);
 
     MockUserProfile.findById.mockReturnValue({
       select: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(requestor) }),
     });
 
     await controller.postUserProfile(req, res);
+    const ownerRes = makeRes();
+    await controller.postUserProfile(
+      {
+        body: {
+          ...req.body,
+          requestor: { requestorId: validUserId, role: 'Owner' },
+          role: 'Owner',
+          email: ' Verified+Owner@example.com ',
+          productionVerificationToken: 'second-token',
+        },
+      },
+      ownerRes,
+    );
 
     const createdUser = MockUserProfile.mock.instances[0];
     expect(createdUser.identityLocked).toBe(true);
     expect(createdUser.firstName).toBe('Verified');
     expect(createdUser.lastName).toBe('Identity');
-    expect(createdUser.email).toBe('verified@example.com');
+    expect(createdUser.email).toBe('verified+volunteer@example.com');
     expect(createdUser.linkedProdEmail).toBe('verified@example.com');
     expect(createdUser.productionUserId).toBe('98765');
     expect(createdUser.actualEmail).toBe('verified@example.com');
+    expect(MockUserProfile.mock.instances[1]).toMatchObject({
+      email: 'verified+owner@example.com',
+      role: 'Owner',
+      firstName: 'Verified',
+      lastName: 'Identity',
+      linkedProdEmail: 'verified@example.com',
+      productionUserId: '98765',
+      identityLocked: true,
+    });
+    expect(ownerRes.status).toHaveBeenCalledWith(200);
+    expect(MockUserProfile.findOne).toHaveBeenCalledTimes(2);
+    expect(mockVerifyToken).toHaveBeenNthCalledWith(1, 'token');
+    expect(mockVerifyToken).toHaveBeenNthCalledWith(2, 'second-token');
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.send).toHaveBeenCalledWith(
       expect.objectContaining({ _id: '507f191e810c19729de860ea' }),
     );
+  });
+
+  test('postUserProfile rejects Dev Owner creation by a non-Owner', async () => {
+    mockIsProdIdentityEnforced.mockReturnValue(true);
+    const res = makeRes();
+
+    await controller.postUserProfile(
+      { body: { requestor: { requestorId: validUserId, role: 'Administrator' }, role: 'Owner' } },
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(mockVerifyToken).not.toHaveBeenCalled();
+  });
+
+  test('postUserProfile rejects non-text names before querying for duplicates', async () => {
+    const res = makeRes();
+    await controller.postUserProfile(
+      { body: { firstName: { name: 'Dev' }, lastName: 'Person', email: 'dev@example.com' } },
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(MockUserProfile.findOne).not.toHaveBeenCalled();
+  });
+
+  test('postUserProfile still checks for duplicate names in the standard flow', async () => {
+    MockUserProfile.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: validUserId });
+    const res = makeRes();
+    await controller.postUserProfile(
+      { body: { firstName: 'Existing', lastName: 'Person', email: 'new@example.com' } },
+      res,
+    );
+
+    expect(MockUserProfile.findOne).toHaveBeenLastCalledWith({
+      firstName: { $regex: '^Existing$' },
+      lastName: { $regex: '^Person$' },
+    });
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'name' }));
+  });
+
+  test('postUserProfile requires a separate sign-in email after verification', async () => {
+    mockIsProdIdentityEnforced.mockReturnValue(true);
+    mockVerifyToken.mockReturnValue({ ok: true, identity: { email: 'verified@example.com' } });
+    const res = makeRes();
+    await controller.postUserProfile(
+      { body: { productionVerificationToken: 'token', email: ' ' } },
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'email' }));
+    expect(MockUserProfile.findOne).not.toHaveBeenCalled();
   });
 
   test('changeUserStatus blocks activation when user was deactivated by production sync', async () => {
