@@ -304,6 +304,7 @@ const bmToolStoppageReasonRouter = require('../routes/bmdashboard/bmToolStoppage
   buildingToolStoppageReason,
 );
 const bmActualVsPlannedCostRouter = require('../routes/bmdashboard/bmActualVsPlannedCostRouter');
+const bmPlannedVsActualCostRouter = require('../routes/bmdashboard/bmPlannedVsActualCostRouter');
 const bmRentalChart = require('../routes/bmdashboard/bmRentalChartRouter')();
 const bmToolsReturnedLateRouter = require('../routes/bmdashboard/bmToolsReturnedLateRouter')();
 const bmRentalActionsRouter = require('../routes/bmdashboard/bmRentalActionsRouter')(
@@ -662,6 +663,7 @@ module.exports = function (app) {
   app.use('/api/bm', bmIssueRouter);
   app.use('/api/bm', bmDashboardRouter);
   app.use('/api/bm', bmActualVsPlannedCostRouter);
+  app.use('/api/bm', bmPlannedVsActualCostRouter);
   app.use('/api/bm', bmTimeLoggerRouter);
   app.use('/api/bm/injuries', injuryCategoryRoutes);
   app.use('/api', projectCostTrackingRouter);

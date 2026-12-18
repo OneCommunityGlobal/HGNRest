@@ -1,6 +1,15 @@
 const mongoose = require('mongoose');
+const BuildingProject = require('../models/bmdashboard/buildingProject');
 
 const plannedCostController = (PlannedCost, Project) => {
+  // Planned costs can belong to an HGN project or a BM building project
+  const findProject = async (projectId) => {
+    const project = await Project.findById(projectId);
+    if (project) return { name: project.projectName };
+    const bmProject = await BuildingProject.findById(projectId, { name: 1 }).lean();
+    return bmProject ? { name: bmProject.name } : null;
+  };
+
   const getPlannedCostBreakdown = async (req, res) => {
     console.log('[Controller] GET /planned-cost-breakdown hit, projectId:', req.params.projectId);
 
@@ -12,9 +21,9 @@ const plannedCostController = (PlannedCost, Project) => {
         return res.status(400).send({ error: 'Invalid project ID' });
       }
 
-      const project = await Project.findById(projectId);
+      const project = await findProject(projectId);
       if (!project) return res.status(404).send({ error: 'Project not found' });
-      console.log('[Controller] Found project:', project.projectName);
+      console.log('[Controller] Found project:', project.name);
 
       console.log('[Controller] Querying PlannedCost with projectId:', projectId);
       console.log('[Controller] PlannedCost model collection name:', PlannedCost.collection.name);
@@ -88,7 +97,7 @@ const plannedCostController = (PlannedCost, Project) => {
         );
       }
 
-      res.status(200).send({ projectId, projectName: project.projectName, total, breakdown });
+      res.status(200).send({ projectId, projectName: project.name, total, breakdown });
     } catch (err) {
       console.error(err);
       res.status(500).send({ error: 'Internal server error' });
@@ -105,7 +114,7 @@ const plannedCostController = (PlannedCost, Project) => {
         return res.status(400).send({ error: 'Invalid project ID' });
       }
 
-      const project = await Project.findById(projectId);
+      const project = await findProject(projectId);
       if (!project) return res.status(404).send({ error: 'Project not found' });
 
       // Try to find planned costs with both ObjectId and string versions of projectId
@@ -131,7 +140,7 @@ const plannedCostController = (PlannedCost, Project) => {
 
       res.status(200).send({
         projectId,
-        projectName: project.projectName,
+        projectName: project.name,
         plannedCosts,
         groupedCosts,
       });
@@ -161,7 +170,7 @@ const plannedCostController = (PlannedCost, Project) => {
         return res.status(400).send({ error: 'Invalid category' });
       }
 
-      const project = await Project.findById(projectId);
+      const project = await findProject(projectId);
       if (!project) return res.status(404).send({ error: 'Project not found' });
 
       const result = await PlannedCost.findOneAndUpdate(
