@@ -43,11 +43,11 @@ const projectCost = require('../models/bmdashboard/projectCost');
 const userPreferences = require('../models/lbdashboard/userPreferences');
 const message = require('../models/lbdashboard/message');
 const helpCategory = require('../models/helpCategory');
-const wishlists = require('../models/lbdashboard/wishlists');
 const popularityTimelineRoutes = require('../routes/popularityTimeline');
 const pledgeAnalyticsRoutes = require('../routes/pledgeAnalytics');
 const injuryAnalyticsRoutes = require('../routes/injuryAnalytics');
 const popularityEnhancedRoutes = require('../routes/popularityEnhancedRoutes');
+const interactWithGPTRouter = require('../routes/interactWithGPTRouter');
 
 const PRReviewInsights = require('../models/prAnalytics/prReviewsInsights');
 const WeeklyGrading = require('../models/prAnalytics/weeklyGrading');
@@ -112,6 +112,7 @@ const buildingMaterialModel = require('../models/bmdashboard/buildingMaterial');
 const timeOffRequest = require('../models/timeOffRequest');
 const followUp = require('../models/followUp');
 const linkedinPostRouter = require('../routes/linkedinPostRoutes')();
+const imgurPostRouter = require('../routes/imgurPostRouter')();
 
 const supplierPerformance = require('../models/summaryDashboard/supplierPerformance');
 const costs = require('../models/costs');
@@ -160,6 +161,7 @@ const loginRouter = require('../routes/loginRouter')();
 const forgotPwdRouter = require('../routes/forgotPwdRouter')(userProfile);
 const forcePwdRouter = require('../routes/forcePwdRouter')(userProfile);
 const reportsRouter = require('../routes/reportsRouter')();
+const weeklyOrgSummaryRouter = require('../routes/weeklyOrgSummaryRouter')();
 const wbsRouter = require('../routes/wbsRouter')(wbs);
 const taskRouter = require('../routes/taskRouter')(task);
 const studentTaskRouter = require('../routes/studentTaskRouter')();
@@ -286,7 +288,7 @@ const knowledgeEvolutionRouter = require('../routes/bmdashboard/knowledgeEvoluti
 const lbRegisterRouter = require('../routes/lbdashboard/lbdashboardRoutes')();
 const lbListingsRouter = require('../routes/lbdashboard/listingsRouter')(listings);
 
-const lbWishlistsRouter = require('../routes/lbdashboard/wishlistsRouter')(wishlists);
+const lbWishlistsRouter = require('../routes/lbdashboard/wishlistsRouter');
 const biddingRouter = require('../routes/lbdashboard/biddingRouter')(biddingHome);
 const titleRouter = require('../routes/titleRouter')(title);
 const bmToolRouter = require('../routes/bmdashboard/bmToolRouter')(buildingTool, toolType);
@@ -304,6 +306,11 @@ const bmToolStoppageReasonRouter = require('../routes/bmdashboard/bmToolStoppage
 const bmActualVsPlannedCostRouter = require('../routes/bmdashboard/bmActualVsPlannedCostRouter');
 const bmRentalChart = require('../routes/bmdashboard/bmRentalChartRouter')();
 const bmToolsReturnedLateRouter = require('../routes/bmdashboard/bmToolsReturnedLateRouter')();
+const bmRentalActionsRouter = require('../routes/bmdashboard/bmRentalActionsRouter')(
+  buildingTool,
+  buildingEquipment,
+  userProfile,
+);
 const toolUtilizationRouter = require('../routes/bmdashboard/toolUtilizationRouter')(buildingTool);
 const bmToolsDowntimeRouter = require('../routes/bmdashboard/bmToolsDowntimeRouter');
 
@@ -318,9 +325,9 @@ const bmFinancialRouter = require('../routes/bmdashboard/bmFinancialRouter')(
   buildingToolModel,
 );
 const bookingRouter = require('../routes/lbdashboard/bookingsRouter');
-const toolAvailability = require('../models/bmdashboard/toolAvailability');
+// Same tool model as the Tools List (bmToolRouter), so the charts show the same tools.
 const toolAvailabilityRouter = require('../routes/bmdashboard/toolAvailabilityRouter')(
-  toolAvailability,
+  buildingTool,
 );
 
 const downloadReportRouter = require('../routes/educationPortal/downloadReportRouter');
@@ -443,6 +450,11 @@ const epBadge = require('../models/educationPortal/badgeModel');
 const studentBadges = require('../models/educationPortal/studentBadgesModel');
 const badgeSystemRouter = require('../routes/educationPortal/badgeSystemRouter');
 
+// kitchen inventory
+
+const kitchenSupplierRouter = require('../routes/kitchenInventory/kitchenSupplierRouter')();
+const kitchenOrderRouter = require('../routes/kitchenInventory/kitchenOrderRouter')();
+
 const promotionDetailsRouter = require('../routes/promotionDetailsRouter');
 
 const gardenRouter = require('../routes/kitchenInventory/gardenRouter')();
@@ -484,6 +496,7 @@ const seedOrderRouter = require('../routes/gardenManagement/seedOrderRouter');
 
 module.exports = function (app) {
   app.use('/api/project-status', projectStatusRouter);
+  app.use('/api', interactWithGPTRouter);
 
   app.use('/api/bm/summary-dashboard', summaryDashboardRouter);
   app.use('/api', forgotPwdRouter);
@@ -506,6 +519,7 @@ module.exports = function (app) {
   app.use('/api', notificationRouter);
   app.use('/api', announcementRouter);
   app.use('/api', reportsRouter);
+  app.use('/api', weeklyOrgSummaryRouter);
   app.use('/api', wbsRouter);
   app.use('/api', taskRouter);
   app.use('/api', educationTaskRouter);
@@ -545,6 +559,7 @@ module.exports = function (app) {
   app.use('/api', timeOffRequestRouter);
   app.use('/api', followUpRouter);
   app.use('/api', linkedinPostRouter);
+  app.use('/api', imgurPostRouter);
   app.use('/api', blueSquareEmailAssignmentRouter);
   app.use('/api', weeklySummaryEmailAssignmentRouter);
   app.use('/api', materialUtilizationRouter);
@@ -612,6 +627,7 @@ module.exports = function (app) {
   app.use('/api/bm', bmNewLessonRouter);
   app.use('/api/bm', bmInventoryTypeRouter);
   app.use('/api/bm', bmToolsReturnedLateRouter);
+  app.use('/api/bm', bmRentalActionsRouter);
   app.use('/api/bm', bmRentalChart);
   app.use('/api/bm', bmToolRouter);
   app.use('/api/bm', bmEquipmentRouter);
@@ -718,8 +734,6 @@ module.exports = function (app) {
   app.use('/api', prGradingConfigRouter);
   app.use('/api/analytics', githubAnalyticsRouter);
   app.use('/api', projectMaterialRouter);
-
-  app.use('/api/lb', lbWishlistsRouter);
   app.use('/api/lb', listingAvailablityRouter);
   // lb dashboard
   app.use('/api/lb', bidTermsRouter);
@@ -753,6 +767,8 @@ module.exports = function (app) {
 
   // Kitchen and Inventory portal routes
   app.use('/api/kitchenandinventory/inventory', kitchenInventoryRouter);
+  app.use('/api/kitchenandinventory', kitchenSupplierRouter);
+  app.use('/api/kitchenandinventory', kitchenOrderRouter);
   app.use('/api/kitchenandinventory/garden', gardenRouter);
 
   // Education Portal
