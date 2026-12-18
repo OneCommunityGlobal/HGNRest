@@ -124,6 +124,8 @@ const permissionsRoles = [
       'listingAndBiddingAdvancedAccess',
       // Announcements: YouTube Auto-Poster OAuth connection and video uploads
       'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
   {
@@ -328,6 +330,8 @@ const permissionsRoles = [
       'listingAndBiddingAdvancedAccess',
       // Announcements: YouTube Auto-Poster OAuth connection and video uploads
       'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
 ];
