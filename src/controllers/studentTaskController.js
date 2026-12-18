@@ -1,6 +1,10 @@
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const EducationTask = require('../models/educationTask');
+// Registered here so populate() works regardless of which router loaded first
+require('../models/lessonPlan');
+require('../models/atom');
+require('../models/subject');
 const { uploadFileToAzureBlobStorage } = require('../utilities/AzureBlobImages');
 const config = require('../config');
 
@@ -243,6 +247,57 @@ const studentTaskController = function () {
     }
   };
 
+  /**
+   * GET /student/tasks/:taskId
+   * Returns one of the requestor's tasks with its lesson plan, atoms and sibling tasks.
+   */
+  const getStudentTaskById = async (req, res) => {
+    try {
+      const { taskId } = req.params;
+      const studentId = req.user?.requestorId;
+
+      if (!studentId || !mongoose.Types.ObjectId.isValid(studentId)) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      if (!mongoose.Types.ObjectId.isValid(taskId)) {
+        return res.status(400).json({ error: 'Invalid Task ID' });
+      }
+
+      const ownerId = mongoose.Types.ObjectId(studentId);
+      const task = await EducationTask.findOne({
+        _id: mongoose.Types.ObjectId(taskId),
+        studentId: ownerId,
+      })
+        .populate('lessonPlanId', 'title theme description')
+        .populate({
+          path: 'atomIds',
+          select: 'name description difficulty subjectId',
+          populate: { path: 'subjectId', select: 'name' },
+        })
+        .lean();
+
+      if (!task) {
+        return res.status(404).json({ error: 'Task not found' });
+      }
+
+      const { lessonPlanId: lessonPlan, atomIds: atoms, ...fields } = task;
+      const lessonPlanTasks = lessonPlan
+        ? await EducationTask.find({ lessonPlanId: lessonPlan._id, studentId: ownerId })
+            .select('name type status dueAt')
+            .sort({ dueAt: 1 })
+            .lean()
+        : [];
+
+      return res.status(200).json({
+        task: { ...fields, lessonPlan, atoms: atoms || [] },
+        lessonPlanTasks,
+      });
+    } catch (error) {
+      console.error('Error fetching student task:', error);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  };
+
   const isValidURL = (url) => {
     try {
       // eslint-disable-next-line no-new
@@ -424,6 +479,7 @@ const studentTaskController = function () {
 
   return {
     getStudentTasks,
+    getStudentTaskById,
     uploadFile,
     logHours,
   };
