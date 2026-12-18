@@ -122,6 +122,8 @@ const permissionsRoles = [
       'interactWithPauseUserButton',
       // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
       'listingAndBiddingAdvancedAccess',
+      // Announcements: YouTube Auto-Poster OAuth connection and video uploads
+      'postYoutubeContent',
     ],
   },
   {
@@ -324,6 +326,8 @@ const permissionsRoles = [
       'interactWithPauseUserButton',
       // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
       'listingAndBiddingAdvancedAccess',
+      // Announcements: YouTube Auto-Poster OAuth connection and video uploads
+      'postYoutubeContent',
     ],
   },
 ];
