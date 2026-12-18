@@ -9,6 +9,7 @@ const userProfile = require('../../models/userProfile');
 const config = require('../../config');
 const Role = require('../../models/role');
 const Village = require('../../models/lbdashboard/villages');
+const buildPagedVillageQuery = require('./pagedVillageQuery');
 
 const verifyToken = async (req) => {
   const token = req.headers.authorization;
@@ -36,37 +37,45 @@ const verifyToken = async (req) => {
   }
 };
 
+const buildAvailabilityFilter = (availableFrom, availableTo) => {
+  const conditions = [];
+
+  if (availableFrom) {
+    const from = new Date(availableFrom);
+    if (typeof availableFrom !== 'string' || Number.isNaN(from.getTime())) {
+      return { error: 'Invalid availableFrom date' };
+    }
+    conditions.push({ availableTo: { $gte: from } });
+  }
+
+  if (availableTo) {
+    const to = new Date(availableTo);
+    if (typeof availableTo !== 'string' || Number.isNaN(to.getTime())) {
+      return { error: 'Invalid availableTo date' };
+    }
+    conditions.push({ availableFrom: { $lte: to } });
+  }
+
+  return { conditions };
+};
+
 const listingsController = (ListingHome) => {
   const getListings = async (req, res) => {
     try {
-      const page = req.headers.page || 1;
-      const size = req.headers.size || 10;
-      const { village } = req.headers;
-      const availableFrom = req.headers.availablefrom;
-      const availableTo = req.headers.availableto;
+      const availableFrom = req.query?.availableFrom ?? req.headers.availablefrom;
+      const availableTo = req.query?.availableTo ?? req.headers.availableto;
 
-      const pageNum = parseInt(page, 10);
-      const sizeNum = parseInt(size, 10);
+      const { pageNum, sizeNum, skip, query, error: queryError } = await buildPagedVillageQuery(req);
+      if (queryError) return res.status(400).json({ error: queryError });
 
-      if (Number.isNaN(pageNum)) return res.status(400).json({ error: 'Invalid page number' });
-      if (Number.isNaN(sizeNum) || sizeNum < 1 || sizeNum > 100) {
-        return res.status(400).json({ error: 'Invalid page size (1-100)' });
+      const { conditions, error: availabilityError } = buildAvailabilityFilter(
+        availableFrom,
+        availableTo,
+      );
+      if (availabilityError) {
+        return res.status(400).json({ error: availabilityError });
       }
-
-      const skip = (pageNum - 1) * sizeNum;
-
-      const query = {};
-      if (village) query.village = village;
-
-      if (availableFrom || availableTo) {
-        query.$and = [];
-        if (availableFrom) {
-          query.$and.push({ availableTo: { $gte: new Date(availableFrom) } });
-        }
-        if (availableTo) {
-          query.$and.push({ availableFrom: { $lte: new Date(availableTo) } });
-        }
-      }
+      if (conditions.length) query.$and = conditions;
 
       const total = await ListingHome.countDocuments(query);
       const totalPages = Math.ceil(total / sizeNum);
