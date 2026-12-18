@@ -151,8 +151,9 @@ const listingsController = (ListingHome) => {
   const getListingById = async (req, res) => {
     try {
       await verifyToken(req);
-      const { id } = req.body;
-      if (!id) return res.status(400).json({ error: 'Missing listing id in body' });
+      // GET cannot carry a body from a browser, so read the id from the query first
+      const id = req.query?.id || req.body?.id;
+      if (!id) return res.status(400).json({ error: 'Missing listing id (query or body)' });
 
       const listing = await ListingHome.findById(id)
         .populate([
