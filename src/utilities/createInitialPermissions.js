@@ -134,6 +134,12 @@ const permissionsRoles = [
       'interactWithPauseUserButton',
       // Community Portal (Phase 3)
       ...communityPortalAdminPermissions,
+      // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
+      'listingAndBiddingAdvancedAccess',
+      // Announcements: YouTube Auto-Poster OAuth connection and video uploads
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
   {
@@ -249,6 +255,7 @@ const permissionsRoles = [
       'postProject',
       'putProject',
       'assignProjectToUsers',
+      'deleteArchivedProject',
       'importTask',
       'postTask',
       'viewTaskExtensionCount', // to view task extension count
@@ -335,6 +342,12 @@ const permissionsRoles = [
       'interactWithPauseUserButton',
       // Community Portal (Phase 3)
       ...communityPortalAdminPermissions,
+      // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
+      'listingAndBiddingAdvancedAccess',
+      // Announcements: YouTube Auto-Poster OAuth connection and video uploads
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
   // Community Portal (Phase 3) roles. Community Members are ordinary HGN accounts signed in to
@@ -435,7 +448,9 @@ const createInitialPermissions = async () => {
     const defaultName = 'hard-coded default';
 
     const presetDataBase = allPresets.find(
-      (preset) => preset.roleName === roleName && preset.presetName === defaultName,
+      (preset) =>
+        preset.roleName?.trim().toLowerCase() === roleName.toLowerCase() &&
+        preset.presetName === defaultName,
     );
 
     // If role does not exist in db, create it

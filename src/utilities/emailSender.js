@@ -9,6 +9,7 @@ const EmailThread = require('../models/emailThread');
 
 const config = {
   email: process.env.REACT_APP_EMAIL || process.env.SMTPUser,
+  fromName: process.env.REACT_APP_EMAIL_FROM_NAME || 'One Community',
   clientId: process.env.REACT_APP_EMAIL_CLIENT_ID,
   clientSecret: process.env.REACT_APP_EMAIL_CLIENT_SECRET,
   redirectUri: process.env.REACT_APP_EMAIL_CLIENT_REDIRECT_URI,
@@ -17,6 +18,8 @@ const config = {
   concurrency: 3,
   rateLimitDelay: 1000,
 };
+
+const defaultFrom = { name: config.fromName, address: config.email };
 
 const hasOAuthEmailConfig = Boolean(
   config.email && config.clientId && config.clientSecret && config.refreshToken,
@@ -114,7 +117,7 @@ const sendEmail = async (mailOptions) => {
     }
 
     if (!mailOptions.from) {
-      mailOptions.from = config.email;
+      mailOptions.from = defaultFrom;
     }
 
     attachThreadingHeaders(mailOptions);
@@ -362,7 +365,7 @@ const emailSender = (
     const to = Array.isArray(recipients) ? recipients.join(',') : recipients;
 
     return sendEmail({
-      from: config.email,
+      from: defaultFrom,
       to,
       bcc: emailBccs ? emailBccs.join(',') : '',
       subject,
@@ -489,7 +492,7 @@ const emailSender = (
             // push batch with threading metadata AND promise callbacks for downstream steps
             queue.push({
               batch: {
-                from: config.email,
+                from: defaultFrom,
                 to: batchRecipients.length ? batchRecipients.join(',') : '',
                 bcc: emailBccs ? emailBccs.join(',') : '',
                 subject,
@@ -558,7 +561,7 @@ const sendSummaryNotification = async (recipientEmail, summary) => {
 
   try {
     await sendEmail({
-      from: config.email,
+      from: defaultFrom,
       to: recipientEmail,
       subject: `Unread Messages Summary`,
       html: emailContent,

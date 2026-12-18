@@ -240,6 +240,15 @@ const updateEvent = async (req, res) => {
   try {
     const event = req.communityEvent;
     const updates = pickFields(req.body, EDITABLE_EVENT_FIELDS);
+    if (updates.maxAttendees !== undefined) {
+      const maxAttendees = Number(updates.maxAttendees);
+      const currentAttendees = event.currentAttendees || 0;
+      if (Number.isFinite(maxAttendees) && maxAttendees < currentAttendees) {
+        return res.status(400).json({
+          error: `maxAttendees cannot be less than the ${currentAttendees} attendee(s) already registered`,
+        });
+      }
+    }
     Object.assign(event, updates);
     const savedEvent = await event.save();
     return res.status(200).json(savedEvent);

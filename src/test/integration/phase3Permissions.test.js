@@ -17,6 +17,7 @@ const Event = require('../../models/event');
 const FAQ = require('../../models/faqs');
 const AttendanceLog = require('../../models/attendanceLog');
 const RescheduleEvent = require('../../models/rescheduleEvent');
+const RolePreset = require('../../models/rolePreset');
 const createInitialPermissions = require('../../utilities/createInitialPermissions');
 const rolesController = require('../../controllers/rolesController');
 const {
@@ -159,6 +160,26 @@ describe('Phase 3 roles', () => {
     await seedRoles();
   });
 
+  it('seeding reuses an existing default preset with different casing', async () => {
+    await Role.deleteMany({});
+    await RolePreset.deleteMany({});
+    await Role.create({ roleName: 'visitor', permissions: [] });
+    await RolePreset.create({
+      roleName: 'visitor',
+      presetName: 'hard-coded default',
+      permissions: ['stalePermission'],
+    });
+    await createInitialPermissions();
+    const presets = await RolePreset.find({
+      roleName: /^visitor$/i,
+      presetName: 'hard-coded default',
+    });
+    expect(presets).toHaveLength(1);
+    expect([...presets[0].permissions]).toEqual([]);
+    await RolePreset.deleteMany({});
+    await seedRoles();
+  });
+
   it('POST role rejects a duplicate role name (case-insensitive) with 409', async () => {
     const { createNewRole } = rolesController(Role);
     const res = { status: jest.fn().mockReturnThis(), send: jest.fn().mockReturnThis() };
@@ -294,6 +315,23 @@ describe('Activity Organizer permissions', () => {
       .set(as('Admin'))
       .send({ title: 'By admin' });
     expect(admin.status).toBe(200);
+  });
+
+  it('cannot set maxAttendees below the number already registered', async () => {
+    const event = await createEventAs('OrganizerA');
+    await Event.updateOne({ _id: event._id }, { currentAttendees: 5 });
+    const below = await request(app)
+      .put(`/api/events/${event._id}`)
+      .set(as('OrganizerA'))
+      .send({ maxAttendees: 4 });
+    expect(below.status).toBe(400);
+    expect((await Event.findById(event._id)).maxAttendees).toBe(20);
+    const equal = await request(app)
+      .put(`/api/events/${event._id}`)
+      .set(as('OrganizerA'))
+      .send({ maxAttendees: 5 });
+    expect(equal.status).toBe(200);
+    expect(equal.body.maxAttendees).toBe(5);
   });
 
   it('cannot manage an event without createdBy (legacy) unless they manage all events', async () => {

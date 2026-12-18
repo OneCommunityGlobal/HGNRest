@@ -225,6 +225,48 @@ async function getFolderDetails(req, res) {
   }
 }
 
+async function checkDropboxAccess(req, res) {
+  const requestorId = req.user?.requestorId;
+
+  if (!requestorId) {
+    return res.status(401).json({
+      message: 'User not authenticated',
+    });
+  }
+
+  const userId = req.query.userId || requestorId;
+
+  if (typeof userId !== 'string') {
+    return res.status(400).json({
+      message: 'Invalid user ID',
+    });
+  }
+
+  if (userId !== requestorId) {
+    return res.status(403).json({
+      message: 'Not authorized to check this user Dropbox access',
+    });
+  }
+
+  try {
+    const appAccess = await appAccessService.getAppAccess(requestorId, 'dropbox');
+
+    const eligible = ['active', 'invited'].includes(appAccess?.status);
+
+    return res.status(200).json({
+      eligible,
+      status: appAccess?.status || 'none',
+    });
+  } catch (error) {
+    console.error('Failed to check Dropbox access:', error);
+
+    return res.status(200).json({
+      eligible: false,
+      status: 'none',
+    });
+  }
+}
+
 module.exports = {
   createFolder,
   createFolderAndInvite,
@@ -232,4 +274,5 @@ module.exports = {
   deleteFolder,
   getTeamFolders,
   getFolderDetails,
+  checkDropboxAccess,
 };
