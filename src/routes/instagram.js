@@ -11,40 +11,17 @@ const {
   retryScheduledPost,
 } = require('../controllers/instagramController');
 
-router.post(
-  '/post',
-  // auth,
-  createPost,
-);
+router.use(require('../middleware/requireSocialPublishingPermission'));
+router.post('/post', createPost);
 
-router.post(
-  '/schedule',
-  // auth,
-  schedulePost,
-);
+router.post('/schedule', schedulePost);
 
-router.get(
-  '/schedule',
-  // auth,
-  getScheduledPosts,
-);
+router.get('/schedule', getScheduledPosts);
 
-router.delete(
-  '/schedule/:id',
-  // auth,
-  deleteScheduledPost,
-);
+router.delete('/schedule/:id', deleteScheduledPost);
 
-router.post(
-  '/schedule/:id/retry',
-  // auth,
-  retryScheduledPost,
-);
+router.post('/schedule/:id/retry', retryScheduledPost);
 
-router.get(
-  '/history',
-  // auth,
-  getHistory,
-);
+router.get('/history', getHistory);
 
 module.exports = router;

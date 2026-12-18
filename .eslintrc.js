@@ -149,6 +149,16 @@ module.exports = {
         'prefer-promise-reject-errors': 'off',
         'no-console': 'off',
         'import/no-extraneous-dependencies': 'off',
+        // A committed .only makes CI skip every other test in the file while still passing
+        'no-restricted-properties': [
+          'error',
+          ...['describe', 'it', 'test'].map((object) => ({
+            object,
+            property: 'only',
+            message:
+              'Remove .only before committing. It makes CI skip the other tests in this file.',
+          })),
+        ],
       },
     },
 
