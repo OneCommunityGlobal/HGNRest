@@ -341,3 +341,81 @@ test('editing and deleting a fractional split entry preserve the remaining exact
   expect((await invoke(initial)).status).toBe(200);
   expect(await TimeEntry.countDocuments()).toBe(1);
 });
+
+describe('project rows for users without assigned tasks', () => {
+  let otherProject;
+  const projectPayload = () => ({
+    ...payload,
+    allocations: [project, otherProject].map((id, i) => ({
+      projectId: String(id),
+      minutes: i ? 120 : 180,
+      notes,
+    })),
+  });
+
+  beforeEach(async () => {
+    otherProject = new mongoose.Types.ObjectId();
+    await Project.collection.insertOne({
+      _id: otherProject,
+      projectName: 'Second project',
+      category: 'Food',
+      isActive: true,
+    });
+    await UserProfile.updateOne({ _id: user }, { $set: { projects: [project, otherProject] } });
+  });
+
+  test('saves one project-only tangible entry per row and leaves tasks untouched', async () => {
+    const taskUpdate = jest.spyOn(Task, 'findOneAndUpdate');
+    const response = await invoke(projectPayload());
+    expect(response.status).toBe(200);
+    const entries = await TimeEntry.find().sort({ totalSeconds: -1 }).lean();
+    expect(entries.map((e) => [String(e.projectId), e.taskId, e.wbsId])).toEqual([
+      [String(project), null, null],
+      [String(otherProject), null, null],
+    ]);
+    expect(entries.every((e) => e.isTangible && e.entryType === 'default')).toBe(true);
+    const profile = await UserProfile.findById(user);
+    expect(profile.totalTangibleHrs).toBe(5);
+    expect(profile.hoursByCategory.housing).toBe(3);
+    expect(profile.hoursByCategory.food).toBe(2);
+    expect(taskUpdate).not.toHaveBeenCalled();
+    expect((await Task.find()).map((t) => t.hoursLogged)).toEqual([0, 0]);
+    expect(response.result.allocations.map((row) => row.projectId)).toEqual([
+      String(project),
+      String(otherProject),
+    ]);
+  });
+
+  test('saves a mixed split of task and project rows', async () => {
+    const response = await invoke({
+      ...payload,
+      allocations: [
+        { taskId: String(tasks[0]), minutes: 180, notes },
+        { projectId: String(otherProject), minutes: 120, notes },
+      ],
+    });
+    expect(response.status).toBe(200);
+    expect(await TimeEntry.countDocuments({ taskId: tasks[0] })).toBe(1);
+    expect(await TimeEntry.countDocuments({ projectId: otherProject, taskId: null })).toBe(1);
+    expect((await Task.findById(tasks[0])).hoursLogged).toBe(3);
+  });
+
+  test.each(['inactiveProject', 'projectNotInProfile', 'missingProject'])(
+    'rejects %s with 403 without writing',
+    async (condition) => {
+      if (condition === 'inactiveProject')
+        await Project.updateOne({ _id: otherProject }, { $set: { isActive: false } });
+      if (condition === 'projectNotInProfile')
+        await UserProfile.updateOne({ _id: user }, { $set: { projects: [project] } });
+      const body = projectPayload();
+      if (condition === 'missingProject')
+        body.allocations[1].projectId = String(new mongoose.Types.ObjectId());
+      const response = await invoke(body);
+      expect(response.status).toBe(403);
+      expect(response.result.error).toBe('Every project must be one of your active projects.');
+      expect(await TimeEntry.countDocuments()).toBe(0);
+      expect(await Batch.countDocuments()).toBe(0);
+      expect((await UserProfile.findById(user)).totalTangibleHrs).toBe(0);
+    },
+  );
+});

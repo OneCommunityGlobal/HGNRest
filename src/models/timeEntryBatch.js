@@ -9,7 +9,9 @@ const schema = new mongoose.Schema({
   entryIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'timeEntry' }],
   allocations: [
     {
-      taskId: { type: mongoose.Schema.Types.ObjectId, required: true },
+      // Exactly one of taskId/projectId is set; validation enforces it before saving.
+      taskId: { type: mongoose.Schema.Types.ObjectId },
+      projectId: { type: mongoose.Schema.Types.ObjectId },
       minutes: { type: Number, required: true },
       notes: { type: String, required: true },
     },
