@@ -1,33 +1,13 @@
 const mongoose = require('mongoose');
-const buildVillageQuery = require('./villageQuery');
+const buildPagedVillageQuery = require('./pagedVillageQuery');
 // const { fetchImagesFromAzureBlobStorage, saveImagestoAzureBlobStorage } = require('../../utilities/AzureBlobImages');
 // const userProfile = require('../../models/userProfile');
 
 const biddingController = (Bidding) => {
   const getBidListings = async (req, res) => {
     try {
-      const page = req.query?.page ?? req.headers.page ?? '1';
-      const size = req.query?.size ?? req.headers.size ?? '10';
-      const village = req.query?.village ?? req.headers.village;
-
-      const pageNum = Number(page);
-      const sizeNum = Number(size);
-
-      if (typeof page !== 'string' || !Number.isSafeInteger(pageNum) || pageNum < 1) {
-        return res.status(400).json({ error: 'Invalid page number' });
-      }
-      if (typeof size !== 'string' || !Number.isInteger(sizeNum) || sizeNum < 1 || sizeNum > 100) {
-        return res.status(400).json({ error: 'Invalid page size (1-100)' });
-      }
-
-      const skip = (pageNum - 1) * sizeNum;
-      let query = {};
-      if (village !== undefined) {
-        if (typeof village !== 'string' || !/^[a-f\d]{24}$/i.test(village)) {
-          return res.status(400).json({ error: 'Invalid village id' });
-        }
-        query = await buildVillageQuery(village);
-      }
+      const { pageNum, sizeNum, skip, query, error: queryError } = await buildPagedVillageQuery(req);
+      if (queryError) return res.status(400).json({ error: queryError });
 
       const total = await Bidding.countDocuments(query);
       const totalPages = Math.ceil(total / sizeNum);

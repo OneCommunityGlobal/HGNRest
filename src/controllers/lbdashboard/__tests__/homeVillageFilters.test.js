@@ -127,6 +127,21 @@ describe.each([
     );
   });
 
+  it.each([
+    ['page', '0', 'Invalid page number'],
+    ['size', '101', 'Invalid page size (1-100)'],
+  ])('rejects an invalid %s before querying the database', async (parameter, value, error) => {
+    const model = makeModel();
+    const res = mockResponse();
+
+    await createController(model)[handler]({ query: { [parameter]: value }, headers: {} }, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({ error });
+    expect(model.countDocuments).not.toHaveBeenCalled();
+    expect(model.find).not.toHaveBeenCalled();
+  });
+
   it('rejects an invalid village ID before querying the database', async () => {
     const model = makeModel();
     const res = mockResponse();
