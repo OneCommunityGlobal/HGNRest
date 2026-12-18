@@ -162,6 +162,8 @@ const parseValidPostId = (postId) => {
   return new mongoose.Types.ObjectId(postId);
 };
 
+const HTTP_SERVICE_UNAVAILABLE = 503;
+
 const hasImgurCredentials = () =>
   Boolean(process.env.IMGUR_ACCESS_TOKEN || process.env.IMGUR_CLIENT_ID);
 
@@ -490,10 +492,6 @@ const postToImgur = async (req, res) => {
       });
     }
 
-    if (!hasImgurCredentials()) {
-      throw new Error('Imgur authorization credentials not configured');
-    }
-
     if (scheduledDateTime) {
       if (exceedsScheduledPayloadLimit(uploadedFiles, description)) {
         return res.status(400).json({
@@ -518,6 +516,15 @@ const postToImgur = async (req, res) => {
         message: 'Post scheduled successfully',
         postId: postRecord._id,
         scheduledTime: scheduledDateTime,
+      });
+    }
+
+    // Credentials are only required to publish now; scheduled posts publish later and
+    // will record a failure at run time if the server is still unconfigured.
+    if (!hasImgurCredentials()) {
+      return res.status(HTTP_SERVICE_UNAVAILABLE).json({
+        success: false,
+        message: 'Imgur is not configured on this server',
       });
     }
 

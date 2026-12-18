@@ -343,7 +343,7 @@ describe('imgurPostController', () => {
       });
     });
 
-    test('fails closed with generic 500 error (no fake mock success) when Imgur credentials are missing', async () => {
+    test('returns 503 (no fake mock success) for immediate posts when Imgur credentials are missing', async () => {
       delete process.env.IMGUR_CLIENT_ID;
       delete process.env.IMGUR_ACCESS_TOKEN;
       const controller = imgurPostController();
@@ -360,11 +360,39 @@ describe('imgurPostController', () => {
 
       expect(axios.post).not.toHaveBeenCalled();
       expect(ImgurPost.create).not.toHaveBeenCalled();
-      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.status).toHaveBeenCalledWith(503);
       expect(res.json).toHaveBeenCalledWith({
         success: false,
-        message: 'Failed to post to Imgur',
+        message: 'Imgur is not configured on this server',
       });
+    });
+
+    test('still accepts scheduled posts when Imgur credentials are missing (publishing happens later)', async () => {
+      delete process.env.IMGUR_CLIENT_ID;
+      delete process.env.IMGUR_ACCESS_TOKEN;
+      const controller = imgurPostController();
+      ImgurPost.create.mockResolvedValue({ _id: TEST_POST_ID, title: 'Scheduled Unconfigured' });
+      const futureDate = new Date(Date.now() + 3600000).toISOString();
+      const res = makeRes();
+
+      await controller.postToImgur(
+        {
+          user: makeAuthUser(),
+          body: { title: 'Scheduled Unconfigured', scheduleTime: futureDate },
+          files: [],
+        },
+        res,
+      );
+
+      expect(axios.post).not.toHaveBeenCalled();
+      expect(ImgurPost.create).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Scheduled Unconfigured', status: 'pending' }),
+      );
+      expect(schedule.scheduleJob).toHaveBeenCalledTimes(1);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: true, message: 'Post scheduled successfully' }),
+      );
     });
 
     test('returns generic 500 without leaking raw internal error text when Imgur API fails', async () => {
