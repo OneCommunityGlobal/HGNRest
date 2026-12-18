@@ -7,6 +7,7 @@ const Cost = require('../../models/costs');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const BuildingIssue = require('../../models/bmdashboard/buildingIssue');
 const { getProjectRegion } = require('../../utilities/projectRegion');
+const logger = require('../../startup/logger');
 
 const EDITABLE_STATUSES = new Set(['active', 'delayed', 'completed']);
 const PROJECT_ADMIN_ROLES = new Set(['Owner', 'Administrator']);
@@ -16,7 +17,9 @@ const PROJECT_COST_CATEGORIES = {
 };
 
 const normalizeStatus = (status) => {
-  const normalized = String(status || '').trim().toLowerCase();
+  const normalized = String(status || '')
+    .trim()
+    .toLowerCase();
   return EDITABLE_STATUSES.has(normalized) ? normalized : null;
 };
 
@@ -357,6 +360,7 @@ const bmMProjectController = function () {
         data: projects.map(mapProjectLocation),
       });
     } catch (error) {
+      logger.logException(error, 'bmProjectController.fetchProjectsWithLocation');
       return res.status(500).json({ message: 'Failed to retrieve projects with location' });
     }
   };
@@ -375,6 +379,7 @@ const bmMProjectController = function () {
       const project = await BuildingProject.create(projectData);
       return res.status(201).json(project);
     } catch (error) {
+      logger.logException(error, 'bmProjectController.createProject');
       return res.status(500).json({ message: 'Failed to create project' });
     }
   };
@@ -393,6 +398,7 @@ const bmMProjectController = function () {
       await project.save();
       return res.status(200).json(project);
     } catch (error) {
+      logger.logException(error, 'bmProjectController.updateProject');
       return res.status(500).json({ message: 'Failed to update project' });
     }
   };
