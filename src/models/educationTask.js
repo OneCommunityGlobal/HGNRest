@@ -97,6 +97,18 @@ const educationTaskSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    timeLogEntries: {
+      type: [
+        new mongoose.Schema(
+          {
+            hours: { type: Number, required: true, min: 0 },
+            loggedAt: { type: Date, required: true, default: Date.now },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     loggedHours: {
       type: Number,
       default: 0,

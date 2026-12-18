@@ -4,6 +4,17 @@ const EducationTask = require('../models/educationTask');
 const { uploadFileToAzureBlobStorage } = require('../utilities/AzureBlobImages');
 const config = require('../config');
 
+/** Returns why a task cannot accept logged hours, or null if it is eligible. */
+const getHoursLoggingEligibilityError = (task) => {
+  if (!['read', 'write'].includes(task.type)) {
+    return 'Only read and write tasks support hours logging';
+  }
+  if (!['assigned', 'in_progress'].includes(task.status)) {
+    return 'Cannot log hours for a task with this status';
+  }
+  return null;
+};
+
 const validateUploadFile = (file) => {
   const MAX_SIZE = 10 * 1024 * 1024;
   if (file.size > MAX_SIZE) {
@@ -191,6 +202,7 @@ const studentTaskController = function () {
             feedback: 1,
             suggestedTotalHours: { $ifNull: ['$suggestedTotalHours', 0] },
             loggedHours: { $ifNull: ['$loggedHours', 0] },
+            timeLogEntries: { $ifNull: ['$timeLogEntries', []] },
             lessonPlan: {
               _id: '$lessonPlan._id',
               title: '$lessonPlan.title',
@@ -364,16 +376,26 @@ const studentTaskController = function () {
         return res.status(404).json({ error: 'Task not found or does not belong to you' });
       }
 
-      if (!['read', 'write'].includes(task.type)) {
-        return res.status(400).json({ error: 'Only read and write tasks support hours logging' });
-      }
-      if (!['assigned', 'in_progress'].includes(task.status)) {
-        return res.status(400).json({ error: 'Cannot log hours for a task with this status' });
+      const eligibilityError = getHoursLoggingEligibilityError(task);
+      if (eligibilityError) {
+        return res.status(400).json({ error: eligibilityError });
       }
 
-      // Calculate from the stored value atomically and recheck eligibility at write time.
-      const totalHours = { $add: [{ $ifNull: ['$loggedHours', 0] }, hours] };
+      // Calculate from stored values atomically and recheck eligibility at write time.
       const suggestedHours = { $ifNull: ['$suggestedTotalHours', 0] };
+      // Expressions use the stored pre-update values, including under concurrent requests.
+      const acceptedHours = {
+        $cond: [
+          { $gt: [suggestedHours, 0] },
+          {
+            $min: [
+              hours,
+              { $max: [0, { $subtract: [suggestedHours, { $ifNull: ['$loggedHours', 0] }] }] },
+            ],
+          },
+          hours,
+        ],
+      };
       const updated = await EducationTask.findOneAndUpdate(
         {
           _id: mongoose.Types.ObjectId(taskId),
@@ -384,11 +406,17 @@ const studentTaskController = function () {
         [
           {
             $set: {
-              loggedHours: {
-                $cond: [
-                  { $gt: [suggestedHours, 0] },
-                  { $min: [totalHours, suggestedHours] },
-                  totalHours,
+              loggedHours: { $add: [{ $ifNull: ['$loggedHours', 0] }, acceptedHours] },
+              timeLogEntries: {
+                $concatArrays: [
+                  { $ifNull: ['$timeLogEntries', []] },
+                  {
+                    $cond: [
+                      { $gt: [acceptedHours, 0] },
+                      [{ hours: acceptedHours, loggedAt: '$$NOW' }],
+                      [],
+                    ],
+                  },
                 ],
               },
               status: 'in_progress',
@@ -412,6 +440,7 @@ const studentTaskController = function () {
       return res.status(200).json({
         message: 'Hours logged successfully',
         loggedHours: updated.loggedHours,
+        timeLogEntries: updated.timeLogEntries || [],
         suggestedTotalHours: updated.suggestedTotalHours,
         status: updated.status,
         canMarkDone,
