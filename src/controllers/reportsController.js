@@ -6,6 +6,7 @@ const mongoose = require('mongoose');
 const reporthelperClosure = require('../helpers/reporthelper');
 const overviewReportHelperClosure = require('../helpers/overviewReportHelper');
 const { hasPermission } = require('../utilities/permissions');
+const { isQualifiedForBio } = require('../utilities/bioEligibility');
 const UserProfile = require('../models/userProfile');
 const emailSender = require('../utilities/emailSender');
 const cacheModule = require('../utilities/nodeCache');
@@ -411,6 +412,40 @@ const reportsController = function () {
       res.status(200).send(summaries);
     } catch (error) {
       res.status(404).send(error);
+    }
+  };
+
+  /** Bio-eligible people for one week, with only their id, name and bio status. */
+  const getWeeklySummariesBio = async function (req, res) {
+    try {
+      const requestor = safeRequestorFromReq(req);
+      if (!(await hasPermission(requestor, 'requestBio'))) {
+        return res.status(403).send({ error: 'You are not authorized to view the bio list' });
+      }
+
+      const { week } = req.query;
+      if (!['0', '1', '2', '3'].includes(week)) {
+        return res.status(400).send({ error: 'week must be 0, 1, 2 or 3' });
+      }
+
+      const weekIndex = Number(week);
+      const results = await reporthelper.weeklySummaries(weekIndex, weekIndex);
+      const bioList = results
+        .filter(isQualifiedForBio)
+        .map(({ _id, firstName, lastName, bioPosted }) => ({
+          _id,
+          firstName,
+          lastName,
+          bioPosted: bioPosted || 'default',
+        }))
+        .sort((a, b) =>
+          `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`),
+        );
+
+      return res.status(200).send(bioList);
+    } catch (error) {
+      console.error('Error fetching the weekly summaries bio list:', error);
+      return res.status(500).send({ error: 'An error occurred while fetching the bio list.' });
     }
   };
 
@@ -842,6 +877,7 @@ const reportsController = function () {
     getVolunteerHoursStats,
     getTaskAndProjectStats,
     getWeeklySummaries,
+    getWeeklySummariesBio,
     getReportRecipients,
     deleteReportsRecepients,
     saveReportsRecepients,
