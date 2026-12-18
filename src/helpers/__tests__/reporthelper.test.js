@@ -69,3 +69,82 @@ describe('reporthelper.weeklySummaries final week handling', () => {
     expect(user.finalWeekIndex).toBeNull();
   });
 });
+
+describe('reporthelper.weeklySummaries bioQualified flag', () => {
+  const baseUser = {
+    isActive: true,
+    totalTangibleHrs: 80,
+    weeklySummariesCount: 8,
+    bioPosted: 'default',
+    timeEntries: [],
+  };
+
+  const run = async (overrides) => {
+    userProfile.aggregate.mockResolvedValue([{ ...baseUser, ...overrides }]);
+    const [user] = await reporthelper.weeklySummaries(1, 1);
+    return user;
+  };
+
+  beforeEach(() => {
+    userProfile.aggregate.mockReset();
+  });
+
+  it('qualifies a user at exactly the minimum hours and summaries (>=)', async () => {
+    const user = await run({});
+    expect(user.bioQualified).toBe(true);
+  });
+
+  it('qualifies a user above both minimums', async () => {
+    const user = await run({ totalTangibleHrs: 150.5, weeklySummariesCount: 12 });
+    expect(user.bioQualified).toBe(true);
+  });
+
+  it('does not qualify a user just below the hours minimum', async () => {
+    const user = await run({ totalTangibleHrs: 79.99 });
+    expect(user.bioQualified).toBe(false);
+  });
+
+  it('does not qualify a user just below the summaries minimum', async () => {
+    const user = await run({ weeklySummariesCount: 7 });
+    expect(user.bioQualified).toBe(false);
+  });
+
+  it('does not qualify a user whose bio is already posted', async () => {
+    const user = await run({ bioPosted: 'posted' });
+    expect(user.bioQualified).toBe(false);
+  });
+
+  it.each(['requested', 'default', undefined])(
+    'treats bioPosted=%s as not yet posted',
+    async (bioPosted) => {
+      const user = await run({ bioPosted });
+      expect(user.bioQualified).toBe(true);
+    },
+  );
+
+  it('handles weeklySummariesCount arriving as a string', async () => {
+    const qualifying = await run({ weeklySummariesCount: '8' });
+    expect(qualifying.bioQualified).toBe(true);
+
+    const notQualifying = await run({ weeklySummariesCount: '7' });
+    expect(notQualifying.bioQualified).toBe(false);
+  });
+
+  it('returns false (not undefined) when the qualifying fields are missing', async () => {
+    userProfile.aggregate.mockResolvedValue([{ isActive: true, timeEntries: [] }]);
+    const [user] = await reporthelper.weeklySummaries(1, 1);
+    expect(user.bioQualified).toBe(false);
+  });
+
+  it('sets the flag for users with no time entries (early-return path)', async () => {
+    const user = await run({ timeEntries: [] });
+    expect(user).toHaveProperty('bioQualified', true);
+  });
+
+  it('sets the flag for users who do have time entries', async () => {
+    const user = await run({
+      timeEntries: [{ dateOfWork: endOfDayPt('2026-09-16'), totalSeconds: 3600, isTangible: true }],
+    });
+    expect(user).toHaveProperty('bioQualified', true);
+  });
+});

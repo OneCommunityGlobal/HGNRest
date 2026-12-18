@@ -19,6 +19,23 @@ const absoluteDifferenceInWeeks = (dateOfWork, pstEnd) => {
   return Math.abs(dowLA.diff(pstEndLA, 'weeks'));
 };
 
+const BIO_MIN_TANGIBLE_HOURS = 80;
+const BIO_MIN_VALID_SUMMARIES = 8;
+
+const isQualifiedForBio = (summary) => {
+  if (!summary) return false;
+
+  // weeklySummariesCount can arrive as a string from the report payload.
+  const tangibleHrs = Number(summary.totalTangibleHrs);
+  const validSummaries = Number(summary.weeklySummariesCount);
+
+  return (
+    tangibleHrs >= BIO_MIN_TANGIBLE_HOURS &&
+    validSummaries >= BIO_MIN_VALID_SUMMARIES &&
+    summary.bioPosted !== 'posted'
+  );
+};
+
 const reporthelper = function () {
   /**
    * Get an array of objects, each containing selected fields from
@@ -251,6 +268,7 @@ const reporthelper = function () {
       result.totalSeconds = [0, 0, 0, 0];
       result.totalTangibleSeconds = [0, 0, 0, 0];
 
+      result.bioQualified = isQualifiedForBio(result);
       // Only users who have already left have a final week. Active users
       // may carry an endDate for a scheduled separation; ignore it.
       // Set before the early return below, so a user who logged no time in

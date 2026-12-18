@@ -57,6 +57,11 @@ jest.mock('../../models/timeOffRequest', () => ({
   deleteMany: jest.fn(),
   find: jest.fn(),
 }));
+const mockWeeklySummaries = jest.fn();
+
+jest.mock('../reporthelper', () => () => ({
+  weeklySummaries: (...args) => mockWeeklySummaries(...args),
+}));
 
 /* =======================
    IMPORTS AFTER MOCKS
@@ -95,6 +100,7 @@ const {
   weeklyAutoReplyEmailFunction,
   assignBlueSquareForTimeNotMet,
   resolveAutoReplyTemplate,
+  emailWeeklySummariesForAllUsers,
 } = userHelperFactory();
 
 /* =======================
@@ -1737,5 +1743,162 @@ describe('resolveAutoReplyTemplate', () => {
 
   test('returns COMPLETED_HOURS_25%_64.9%', () => {
     expect(resolveAutoReplyTemplate(20, 40, 6, 1, true, false)).toBe('COMPLETED_HOURS_25%_64.9%');
+  });
+});
+
+describe('emailWeeklySummariesForAllUsers', () => {
+  const buildResult = (overrides = {}) => ({
+    firstName: 'Jane',
+    lastName: 'Doe',
+    email: 'jane@example.com',
+    weeklySummaries: [{ dueDate: '2026-11-28T07:59:59.999Z', summary: 'Did stuff' }],
+    mediaUrl: 'https://www.dropbox.com/folder',
+    adminLinks: [{ Name: 'Google Doc', Link: 'https://docs.google.com/document/d/1' }],
+    weeklySummariesCount: 5,
+    weeklycommittedHours: 10,
+    weeklySummaryOption: 'Required',
+    teamCode: 'Team E',
+    totalSeconds: [0, 36000, 7200, 0], // week 1 = 10h, week 2 = 2h
+    bioQualified: false,
+    ...overrides,
+  });
+
+  // Runs the job for one user and returns the email body passed to emailSender.
+  const runJob = async (result, weekIndex) => {
+    mockWeeklySummaries.mockResolvedValue([result]);
+    await emailWeeklySummariesForAllUsers(weekIndex);
+    return emailSender.mock.calls[0][2];
+  };
+
+  let logExceptionSpy;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(logger, 'logInfo').mockImplementation(() => {});
+    logExceptionSpy = jest.spyOn(logger, 'logException').mockImplementation(() => {});
+    userProfile.find.mockResolvedValue([{ email: 'jane@example.com', teamCode: 'Team E' }]);
+    emailSender.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  describe('hours logged', () => {
+    test('reads the default week (weekIndex 1), not the current week', async () => {
+      const body = await runJob(buildResult());
+      expect(body).toContain('<p><b>Hours logged</b>: 10.00 / 10</p>');
+    });
+
+    test('reads a different week when weekIndex is passed', async () => {
+      const body = await runJob(buildResult(), 2);
+      expect(body).toContain('<p style="color: red;"><b>Hours logged</b>: 2.00 / 10</p>');
+    });
+
+    test('shows red when hours are below the committed hours', async () => {
+      const body = await runJob(buildResult({ totalSeconds: [0, 18000, 0, 0] }));
+      expect(body).toContain('<p style="color: red;"><b>Hours logged</b>: 5.00 / 10</p>');
+    });
+
+    test('does not show red when hours equal the committed hours', async () => {
+      const body = await runJob(buildResult({ weeklycommittedHours: 10 }));
+      expect(body).not.toContain('color: red;"><b>Hours logged');
+    });
+
+    test.each([
+      ['totalSeconds is missing', undefined],
+      ['the week entry is undefined', [undefined, undefined, undefined, undefined]],
+      ['all weeks are zero', [0, 0, 0, 0]],
+    ])('falls back to 0.00 when %s', async (_label, totalSeconds) => {
+      const body = await runJob(buildResult({ totalSeconds }));
+      expect(body).toContain('<b>Hours logged</b>: 0.00 / 10');
+    });
+  });
+
+  describe('bio highlight and valid summaries line', () => {
+    test('highlights the line in yellow when bioQualified is true', async () => {
+      const body = await runJob(buildResult({ bioQualified: true }));
+      expect(body).toContain(
+        '<p style="background-color: yellow;"><b>Total Valid Weekly Summaries</b>: 5</p>',
+      );
+    });
+
+    test('does not highlight the line when bioQualified is false', async () => {
+      const body = await runJob(buildResult({ bioQualified: false }));
+      expect(body).toContain('<b>Total Valid Weekly Summaries</b>: 5');
+      expect(body).not.toContain('background-color: yellow');
+    });
+
+    test('does not highlight the line when bioQualified is missing', async () => {
+      const body = await runJob(buildResult({ bioQualified: undefined }));
+      expect(body).not.toContain('background-color: yellow');
+    });
+
+    test('combines blue text and yellow highlight when count is 8 and qualified', async () => {
+      const body = await runJob(buildResult({ weeklySummariesCount: 8, bioQualified: true }));
+      expect(body).toContain(
+        '<p style="color: blue; background-color: yellow;"><b>Total Valid Weekly Summaries: 8</b></p>',
+      );
+    });
+
+    test('shows blue text without highlight when count is 8 and not qualified', async () => {
+      const body = await runJob(buildResult({ weeklySummariesCount: 8, bioQualified: false }));
+      expect(body).toContain('<p style="color: blue; "><b>Total Valid Weekly Summaries: 8</b></p>');
+      expect(body).not.toContain('background-color: yellow');
+    });
+
+    test('shows a placeholder when there are no valid summaries', async () => {
+      const body = await runJob(buildResult({ weeklySummariesCount: 0 }));
+      expect(body).toContain('No valid submissions yet!');
+    });
+  });
+
+  describe('links and team code', () => {
+    test('renders the media and Google Doc links when provided', async () => {
+      const body = await runJob(buildResult());
+      expect(body).toContain('<a href="https://www.dropbox.com/folder">');
+      expect(body).toContain('<a href="https://docs.google.com/document/d/1">');
+    });
+
+    test('shows "Not provided!" when the media URL is missing', async () => {
+      const body = await runJob(buildResult({ mediaUrl: undefined }));
+      expect(body).toContain('<b>Media URL:</b> Not provided!');
+    });
+
+    test.each([
+      ['adminLinks is empty', []],
+      ['adminLinks is undefined', undefined],
+      ['there is no Google Doc link', [{ Name: 'Media Folder', Link: 'https://x.com' }]],
+    ])('shows "Not provided!" for the Google Doc when %s', async (_label, adminLinks) => {
+      const body = await runJob(buildResult({ adminLinks }));
+      expect(body).toContain(
+        '<b>Google Doc Link:</b> <span style="color: red;">Not provided!</span>',
+      );
+    });
+
+    test('uses the X-XXX placeholder when teamCode is missing', async () => {
+      const body = await runJob(buildResult({ teamCode: undefined }));
+      expect(body).toContain('<b>Team Code:</b> X-XXX');
+    });
+  });
+
+  describe('sending', () => {
+    test('sends the email to the eligible users plus the default addresses', async () => {
+      await runJob(buildResult());
+      const [mailList, subject] = emailSender.mock.calls[0];
+      expect(mailList).toContain('jane@example.com');
+      expect(mailList).toContain('onecommunityglobal@gmail.com');
+      expect(subject).toBe('Weekly Summaries for all active users...');
+    });
+
+    test('awaits emailSender and logs the error if sending fails', async () => {
+      const error = new Error('SMTP down');
+      mockWeeklySummaries.mockResolvedValue([buildResult()]);
+      emailSender.mockRejectedValue(error);
+
+      await emailWeeklySummariesForAllUsers();
+
+      expect(logExceptionSpy).toHaveBeenCalledWith(error);
+    });
   });
 });
