@@ -46,14 +46,15 @@ const getProjectsGlobalDistribution = async (req, res) => {
     const projects = await BuildingProject.find(buildingFilter)
       .select('country region status')
       .lean();
-    const legacyProjects = projects.length
+    const projectsWithLocation = projects.filter((project) => project.region || project.country);
+    const legacyProjects = projectsWithLocation.length
       ? []
       : await ProjectGlobalDistribution.find(legacyFilter).select('region').lean();
 
     const regionCounts = {};
-    const total = projects.length + legacyProjects.length;
+    const total = projectsWithLocation.length + legacyProjects.length;
 
-    projects.forEach((project) => {
+    projectsWithLocation.forEach((project) => {
       const region = project.region || getProjectRegion(project.country);
       regionCounts[region] = (regionCounts[region] || 0) + 1;
     });

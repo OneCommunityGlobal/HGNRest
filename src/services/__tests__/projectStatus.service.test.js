@@ -27,6 +27,7 @@ describe('projectStatus.service getProjectStatusSummary', () => {
     const result = await getProjectStatusSummary({});
 
     expect(BuildingProject.aggregate).toHaveBeenCalledWith([
+      { $match: { status: { $in: ['active', 'completed', 'delayed'] } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]);
     expect(result).toEqual({
@@ -48,6 +49,7 @@ describe('projectStatus.service getProjectStatusSummary', () => {
     const expectedGte = dayjs('2026-01-01').startOf('day').toDate();
     expect(BuildingProject.aggregate).toHaveBeenCalledWith([
       { $match: { startDate: { $gte: expectedGte } } },
+      { $match: { status: { $in: ['active', 'completed', 'delayed'] } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]);
   });
@@ -61,6 +63,7 @@ describe('projectStatus.service getProjectStatusSummary', () => {
     const expectedLte = dayjs('2026-01-31').endOf('day').toDate();
     expect(BuildingProject.aggregate).toHaveBeenCalledWith([
       { $match: { startDate: { $lte: expectedLte } } },
+      { $match: { status: { $in: ['active', 'completed', 'delayed'] } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]);
   });
@@ -75,6 +78,7 @@ describe('projectStatus.service getProjectStatusSummary', () => {
     const expectedLte = dayjs('2026-01-31').endOf('day').toDate();
     expect(BuildingProject.aggregate).toHaveBeenCalledWith([
       { $match: { startDate: { $gte: expectedGte, $lte: expectedLte } } },
+      { $match: { status: { $in: ['active', 'completed', 'delayed'] } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]);
   });

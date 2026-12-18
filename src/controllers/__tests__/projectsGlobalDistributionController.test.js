@@ -57,4 +57,17 @@ describe('getProjectsGlobalDistribution', () => {
       { region: 'North America', percentage: '100.00' },
     ]);
   });
+
+  it('falls back to legacy distribution when building projects lack location data', async () => {
+    const res = makeResponse();
+    mockBuildingFind.mockReturnValue(makeFindChain([{ status: 'active' }]));
+    mockLegacyFind.mockReturnValue(makeFindChain([{ region: 'North America' }]));
+
+    await getProjectsGlobalDistribution({ query: {} }, res);
+
+    expect(mockLegacyFind).toHaveBeenCalledWith({});
+    expect(res.json).toHaveBeenCalledWith([
+      { region: 'North America', percentage: '100.00' },
+    ]);
+  });
 });

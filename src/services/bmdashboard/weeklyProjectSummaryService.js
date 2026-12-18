@@ -18,6 +18,7 @@ const STATUS_KEYS = {
   Completed: 'completedProjects',
   Delayed: 'delayedProjects',
 };
+const VALID_PROJECT_STATUSES = ['active', 'completed', 'delayed'];
 
 const LABOR_HOURS_UNAVAILABLE_REASON =
   'No reliable dated BM labor-hours source exists for arbitrary report periods.';
@@ -142,6 +143,7 @@ async function getCurrentProjectStatusMetrics(project) {
   const rows = await aggregateProjectStatus(
     [
       ...(Object.keys(buildingMatch).length ? [{ $match: buildingMatch }] : []),
+      { $match: { status: { $in: VALID_PROJECT_STATUSES } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ],
     [

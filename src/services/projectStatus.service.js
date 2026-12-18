@@ -8,6 +8,7 @@ const calcPct = (count, total) => {
 };
 
 const STATUS_KEYS = { Active: 'active', Completed: 'completed', Delayed: 'delayed' };
+const VALID_STATUSES = Object.values(STATUS_KEYS);
 
 const getStatusKey = (value) => {
   const normalized = String(value || '').toLowerCase();
@@ -37,6 +38,7 @@ async function getProjectStatusSummary({ startDate, endDate }) {
 
     const buildingPipeline = [
       Object.keys(match).length ? { $match: match } : null,
+      { $match: { status: { $in: VALID_STATUSES } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ].filter(Boolean);
 
