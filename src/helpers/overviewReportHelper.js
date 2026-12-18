@@ -669,12 +669,48 @@ const overviewReportHelper = function () {
       ]);
     };
 
-    const anniversaryUsers = await getAnniversaryUsers(isoStartDate, isoEndDate);
+    /**
+     * Gets the active users whose 6-month anniversary falls within the given dates.
+     * Unlike the 1+ year anniversaries above, this is a one-time milestone
+     * (createdDate + 6 months), not a recurring yearly one. Matches the
+     * Leaderboard's own definition of a 6-month anniversary
+     * (src/utils/anniversaryPermissions.js on the frontend).
+     *
+     * This computes each user's anniversary date forward (createdDate + 6 months)
+     * and filters in JS rather than querying backward (startDate/endDate - 6
+     * months) in Mongo: setUTCMonth's day-of-month overflow when the destination
+     * month is shorter (e.g. Aug 31 + 6 months lands on Mar 2 or 3, since Feb has
+     * no 31st) is not reversible — subtracting 6 months from that same Mar date
+     * lands back on Sep, not Aug 31 — so a backward query would silently miss or
+     * misplace exactly the users whose join day doesn't exist 6 months later.
+     * @param {Date} startDate
+     * @param {Date} endDate
+     * @returns {Promise<Array<Object>>} Array of user objects
+     */
+    const getSixMonthAnniversaryUsers = async (startDate, endDate) => {
+      const activeUsers = await UserProfile.find(
+        { isActive: true, createdDate: { $type: 'date' } },
+        { firstName: 1, lastName: 1, email: 1, createdDate: 1, profilePic: 1 },
+      ).lean();
+
+      return activeUsers
+        .filter((user) => {
+          const anniversary = new Date(user.createdDate);
+          anniversary.setUTCMonth(anniversary.getUTCMonth() + 6);
+          return anniversary >= startDate && anniversary <= endDate;
+        })
+        .map((user) => ({ ...user, profilePic: user.profilePic ?? null }));
+    };
+
+    const [anniversaryUsers, sixMonthAnniversaryUsers] = await Promise.all([
+      getAnniversaryUsers(isoStartDate, isoEndDate),
+      getSixMonthAnniversaryUsers(isoStartDate, isoEndDate),
+    ]);
 
     const response = {
-      // 6 months is not a full year: always empty, kept so the frontend does not break
+      // Volunteers whose 6-month anniversary (a one-time milestone) falls in range
       '6Months': {
-        users: [],
+        users: sixMonthAnniversaryUsers,
       },
       // Everyone with 1, 2, 3... full years (the page shows them under "1 year")
       '1Year': {
@@ -684,13 +720,17 @@ const overviewReportHelper = function () {
 
     // The comparison period uses the same rule
     if (isoComparisonStartDate && isoComparisonEndDate) {
-      const comparisonUsers = await getAnniversaryUsers(
-        isoComparisonStartDate,
-        isoComparisonEndDate,
-      );
+      const [comparisonUsers, sixMonthComparisonUsers] = await Promise.all([
+        getAnniversaryUsers(isoComparisonStartDate, isoComparisonEndDate),
+        getSixMonthAnniversaryUsers(isoComparisonStartDate, isoComparisonEndDate),
+      ]);
       response['1Year'].comparisonPercentage = calculateGrowthPercentage(
         anniversaryUsers.length,
         comparisonUsers.length,
+      );
+      response['6Months'].comparisonPercentage = calculateGrowthPercentage(
+        sixMonthAnniversaryUsers.length,
+        sixMonthComparisonUsers.length,
       );
     }
 
@@ -963,7 +1003,10 @@ const overviewReportHelper = function () {
       totalMembers: currentTotalMembers,
       usersInTeam: currentUsersInTeam,
       usersNotInTeam: currentUsersNotInTeam,
-    } = await getData(isoEndDate);
+      // Current period: no createdDate filter, so Team Stats counts the same
+      // population as the Active Volunteers card (active, non-mentor, >= 1 committed hour).
+      // The comparison period below still counts members created by its end date.
+    } = await getData(null);
 
     // Calculate percentages out of total
     const percentageOutOfTotalInTeam =
@@ -1502,11 +1545,14 @@ const overviewReportHelper = function () {
   }
 
   /**
-   * Aggregates total hours worked in the selected date range across all active volunteers,
-   * matching the dashboard's getOrgData logic exactly:
+   * Aggregates total hours worked in the selected date range, matching the leaderboard's
+   * getLeaderboard logic:
    * - Uses inclusive YYYY-MM-DD boundaries matching timeEntries.dateOfWork
-   * - Only active users with weeklycommittedHours >= 1 and role != Mentor
-   * - Excludes entryType of 'person', 'team', or 'project'
+   * - Includes users of every role and commitment, like the leaderboard
+   * - Counts every entryType, including 'person' (individual task entries)
+   * - Excludes inactive time entries
+   * Unlike the leaderboard (active users only), it also counts users deactivated later who
+   * logged time in the period, so past ranges keep their hours (workedDuringPeriodMatch).
    */
   async function getTotalHoursWorked(startDate, endDate) {
     const pdtstart =
@@ -1517,8 +1563,6 @@ const overviewReportHelper = function () {
       {
         $match: {
           ...(await workedDuringPeriodMatch(pdtstart, pdtend)),
-          weeklycommittedHours: { $gte: 1 },
-          role: { $ne: 'Mentor' },
         },
       },
       {
@@ -1539,7 +1583,7 @@ const overviewReportHelper = function () {
                 $and: [
                   { $gte: ['$$timeentry.dateOfWork', pdtstart] },
                   { $lte: ['$$timeentry.dateOfWork', pdtend] },
-                  { $not: [{ $in: ['$$timeentry.entryType', ['person', 'team', 'project']] }] },
+                  { $ne: ['$$timeentry.isActive', false] },
                 ],
               },
             },
@@ -1656,8 +1700,7 @@ const overviewReportHelper = function () {
       const newVolunteers = data[0].newVolunteers[0]?.count || 0;
       const deactivatedVolunteers = data[0].deactivatedVolunteers[0]?.count || 0;
 
-      // Note: totalVolunteers includes overlapping counts (e.g., new volunteers are also in activeVolunteers)
-      const totalVolunteers = activeVolunteers + mentors + newVolunteers + deactivatedVolunteers;
+      const totalVolunteers = activeVolunteers + deactivatedVolunteers;
 
       return {
         activeVolunteers,
@@ -1843,7 +1886,7 @@ const overviewReportHelper = function () {
       const activeMentors = data[0].activeMentors[0]?.count || 0;
       const newMentors = data[0].newMentors[0]?.count || 0;
       const deactivatedMentors = data[0].deactivatedMentors[0]?.count || 0;
-      const totalMentors = activeMentors + newMentors + deactivatedMentors;
+      const totalMentors = activeMentors + deactivatedMentors;
 
       return {
         activeMentors,
