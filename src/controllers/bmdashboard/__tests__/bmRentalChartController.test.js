@@ -1,6 +1,8 @@
 const mockRentalFind = jest.fn();
 const mockRentalAggregate = jest.fn();
 const mockBuildingProjectFind = jest.fn();
+const mockToolFind = jest.fn();
+const mockEquipmentFind = jest.fn();
 
 jest.mock('mongoose', () => {
   const ObjectId = jest.fn((value) => `oid:${value}`);
@@ -22,10 +24,37 @@ jest.mock('../../../models/bmdashboard/buildingProject', () => ({
   find: mockBuildingProjectFind,
 }));
 
+jest.mock('../../../models/bmdashboard/buildingInventoryItem', () => ({
+  buildingTool: { find: mockToolFind },
+  buildingEquipment: { find: mockEquipmentFind },
+}));
+
 const mongoose = require('mongoose');
 const bmRentalChartController = require('../bmRentalChartController');
 
 const VALID_PROJECT_ID = '507f1f77bcf86cd799439011';
+
+const VALID_ITEM_ID = '507f1f77bcf86cd799439022';
+
+// find(filter).select().populate().lean().exec() resolving to docs
+const mockFindChain = (findMock, docs) => {
+  const exec = jest.fn().mockResolvedValue(docs);
+  const lean = jest.fn().mockReturnValue({ exec });
+  const populate = jest.fn().mockReturnValue({ lean });
+  const select = jest.fn().mockReturnValue({ populate });
+  findMock.mockReturnValue({ select });
+  return { select, populate };
+};
+
+const rentalDoc = (id, name, overrides = {}) => ({
+  _id: id,
+  itemType: { _id: `type-${id}`, name },
+  project: VALID_PROJECT_ID,
+  purchaseStatus: 'Rental',
+  rentedOnDate: new Date('2024-03-01'),
+  rentalDueDate: new Date('2024-03-15'),
+  ...overrides,
+});
 
 const makeRes = () => {
   const res = {};
@@ -221,6 +250,202 @@ describe('bmRentalChartController', () => {
         success: false,
         error: 'Server error Aggregation failed',
       });
+    });
+
+    it('returns 400 for an invalid item id', async () => {
+      mongoose.Types.ObjectId.isValid.mockImplementation((id) => id === VALID_PROJECT_ID);
+
+      const req = { query: { projectId: VALID_PROJECT_ID, item: 'bad-id' } };
+      const res = makeRes();
+
+      await controller.getRentalCostOverTime(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ success: false, error: 'Invalid item' });
+      expect(mockRentalAggregate).not.toHaveBeenCalled();
+    });
+
+    it("filters rental costs by the selected item's name within the project", async () => {
+      mongoose.Types.ObjectId.isValid.mockReturnValue(true);
+      mockFindChain(mockToolFind, []);
+      mockFindChain(mockEquipmentFind, [rentalDoc(VALID_ITEM_ID, 'combine harvester')]);
+      mockRentalAggregate.mockResolvedValue([{ date: '2024-03-02', value: 40 }]);
+
+      const req = { query: { projectId: VALID_PROJECT_ID, item: VALID_ITEM_ID } };
+      const res = makeRes();
+
+      await controller.getRentalCostOverTime(req, res);
+
+      expect(mockToolFind).toHaveBeenCalledWith({ _id: VALID_ITEM_ID, project: VALID_PROJECT_ID });
+      expect(mockEquipmentFind).toHaveBeenCalledWith({
+        _id: VALID_ITEM_ID,
+        project: VALID_PROJECT_ID,
+      });
+      expect(mockRentalAggregate.mock.calls[0][0][0].$match.toolName).toBe('combine harvester');
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith([{ date: '2024-03-02', value: 40 }]);
+    });
+
+    it('returns 404 when the item is not one of the project items', async () => {
+      mongoose.Types.ObjectId.isValid.mockReturnValue(true);
+      mockFindChain(mockToolFind, []);
+      mockFindChain(mockEquipmentFind, []);
+
+      const req = { query: { projectId: VALID_PROJECT_ID, item: VALID_ITEM_ID } };
+      const res = makeRes();
+
+      await controller.getRentalCostOverTime(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(mockRentalAggregate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getRentalItems', () => {
+    beforeEach(() => {
+      mongoose.Types.ObjectId.isValid.mockImplementation((id) => id === VALID_PROJECT_ID);
+    });
+
+    it.each([
+      ['missing', {}],
+      ['invalid', { projectId: 'not-an-id' }],
+    ])('returns 400 when projectId is %s', async (_label, query) => {
+      const res = makeRes();
+
+      await controller.getRentalItems({ query }, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ success: false, error: 'Invalid projectId' });
+      expect(mockToolFind).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 for an unparseable date', async () => {
+      const res = makeRes();
+
+      await controller.getRentalItems(
+        { query: { projectId: VALID_PROJECT_ID, startDate: 'nope' } },
+        res,
+      );
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ success: false, error: 'Invalid date range' });
+    });
+
+    it('queries only rental records of the project, so purchased items are excluded', async () => {
+      const toolChain = mockFindChain(mockToolFind, []);
+      mockFindChain(mockEquipmentFind, []);
+      const res = makeRes();
+
+      await controller.getRentalItems({ query: { projectId: VALID_PROJECT_ID } }, res);
+
+      const expectedFilter = {
+        project: VALID_PROJECT_ID,
+        purchaseStatus: { $in: ['Rental', 'Rented', 'Returned'] },
+      };
+      expect(mockToolFind).toHaveBeenCalledWith(expectedFilter);
+      expect(mockEquipmentFind).toHaveBeenCalledWith(expectedFilter);
+      expect(expectedFilter.purchaseStatus.$in).not.toContain('Purchased');
+      expect(toolChain.populate).toHaveBeenCalledWith({ path: 'itemType', select: 'name' });
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith([]);
+    });
+
+    it('returns tools and equipment, sorted by name, labelled by kind', async () => {
+      mockFindChain(mockToolFind, [
+        rentalDoc('t1', 'sampleTool1'),
+        rentalDoc('t2', 'SBN hammer F13'),
+        rentalDoc('t3', null, { itemType: null }),
+      ]);
+      mockFindChain(mockEquipmentFind, [
+        rentalDoc('e1', 'combine harvester', { purchaseStatus: 'Rented' }),
+      ]);
+      const res = makeRes();
+
+      await controller.getRentalItems({ query: { projectId: VALID_PROJECT_ID } }, res);
+
+      const data = res.json.mock.calls[0][0];
+      expect(data.map(({ id, name, kind }) => ({ id, name, kind }))).toEqual([
+        { id: 'e1', name: 'combine harvester', kind: 'equipment' },
+        { id: 't1', name: 'sampleTool1', kind: 'tool' },
+        { id: 't2', name: 'SBN hammer F13', kind: 'tool' },
+        { id: 't3', name: 'Unnamed tool', kind: 'tool' },
+      ]);
+      expect(data[0]).toMatchObject({
+        status: 'Rented',
+        rentedOnDate: new Date('2024-03-01'),
+        rentalDueDate: new Date('2024-03-15'),
+        rentalReturnedDate: null,
+      });
+    });
+
+    it('keeps only rentals whose period overlaps the date range, including returned ones', async () => {
+      mockFindChain(mockToolFind, [
+        // returned inside the range: historical rental, kept
+        rentalDoc('returned-in-range', 'Drill', {
+          purchaseStatus: 'Returned',
+          rentedOnDate: new Date('2024-01-10'),
+          rentalReturnedDate: new Date('2024-02-05'),
+        }),
+        // returned before the range started: dropped
+        rentalDoc('returned-before', 'Saw', {
+          purchaseStatus: 'Returned',
+          rentedOnDate: new Date('2023-11-01'),
+          rentalReturnedDate: new Date('2023-12-20'),
+        }),
+        // returned without a return date: due date ends the rental, kept
+        rentalDoc('returned-by-due-date', 'Level', {
+          purchaseStatus: 'Returned',
+          rentedOnDate: new Date('2023-12-20'),
+          rentalDueDate: new Date('2024-01-03'),
+        }),
+        // still rented since before the range: kept
+        rentalDoc('active-old', 'Ladder', { rentedOnDate: new Date('2023-06-01') }),
+        // rented after the range ended: dropped
+        rentalDoc('rented-after', 'Mixer', { rentedOnDate: new Date('2024-04-01') }),
+      ]);
+      mockFindChain(mockEquipmentFind, []);
+      const res = makeRes();
+
+      await controller.getRentalItems(
+        {
+          query: { projectId: VALID_PROJECT_ID, startDate: '2024-01-01', endDate: '2024-03-31' },
+        },
+        res,
+      );
+
+      expect(res.json.mock.calls[0][0].map((item) => item.id)).toEqual([
+        'returned-in-range',
+        'active-old',
+        'returned-by-due-date',
+      ]);
+    });
+
+    it('includes items rented on the last day of the range', async () => {
+      mockFindChain(mockToolFind, [
+        rentalDoc('last-day', 'Drill', { rentedOnDate: new Date('2024-03-31T18:00:00Z') }),
+      ]);
+      mockFindChain(mockEquipmentFind, []);
+      const res = makeRes();
+
+      await controller.getRentalItems(
+        { query: { projectId: VALID_PROJECT_ID, startDate: '2024-03-01', endDate: '2024-03-31' } },
+        res,
+      );
+
+      expect(res.json.mock.calls[0][0].map((item) => item.id)).toEqual(['last-day']);
+    });
+
+    it('returns 500 when the lookup fails', async () => {
+      mockToolFind.mockImplementation(() => {
+        throw new Error('DB down');
+      });
+      mockFindChain(mockEquipmentFind, []);
+      const res = makeRes();
+
+      await controller.getRentalItems({ query: { projectId: VALID_PROJECT_ID } }, res);
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({ success: false, error: 'Server error DB down' });
     });
   });
 
