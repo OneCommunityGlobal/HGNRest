@@ -298,7 +298,10 @@ describe('createTask', () => {
     EducationTask.find.mockReturnValue(makeChain([{ _id: 't1' }, { _id: 't2' }]));
     const res = mockRes();
 
-    await controller.createTask({ body: { ...baseBody, groupId }, user: 'educator1' }, res);
+    await controller.createTask(
+      { body: { ...baseBody, groupId }, user: { requestorId: 'educator1' } },
+      res,
+    );
 
     expect(EducationTask.insertMany).toHaveBeenCalledWith(
       ['s1', 's2'].map((studentId) =>
@@ -307,6 +310,7 @@ describe('createTask', () => {
           suggestedTotalHours: 5,
           loggedHours: 0,
           studentId,
+          groupId: new mongoose.Types.ObjectId(groupId),
         }),
       ),
     );
@@ -352,7 +356,10 @@ describe('createTask', () => {
     });
     const res = mockRes();
 
-    await controller.createTask({ body: { ...baseBody, groupId }, user: 'educator1' }, res);
+    await controller.createTask(
+      { body: { ...baseBody, groupId }, user: { requestorId: 'educator1' } },
+      res,
+    );
 
     expect(res.status).toHaveBeenCalledWith(403);
   });
@@ -370,7 +377,10 @@ describe('createTask', () => {
     });
     const res = mockRes();
 
-    await controller.createTask({ body: { ...baseBody, groupId }, user: 'educator1' }, res);
+    await controller.createTask(
+      { body: { ...baseBody, groupId }, user: { requestorId: 'educator1' } },
+      res,
+    );
 
     expect(res.status).toHaveBeenCalledWith(400);
   });

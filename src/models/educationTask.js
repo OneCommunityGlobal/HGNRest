@@ -17,6 +17,11 @@ const educationTaskSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    groupId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'studentgroups',
+      index: true,
+    },
     atomIds: [
       {
         type: mongoose.Schema.Types.ObjectId,

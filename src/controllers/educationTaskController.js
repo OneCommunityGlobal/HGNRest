@@ -152,7 +152,7 @@ const educationTaskController = () => {
         return { error: 'No members in this group', status: 400, students: [], groupName: null };
       }
 
-      return { students, groupName: group.name };
+      return { students, groupName: group.name, assignmentGroupId: validGroupId };
     }
 
     if (studentId) {
@@ -209,13 +209,13 @@ const educationTaskController = () => {
       }
 
       // Determine target students
-      const result = await resolveTargetStudents(groupId, studentId, req.user);
+      const result = await resolveTargetStudents(groupId, studentId, req.user?.requestorId);
 
       if (result.error) {
         return res.status(result.status).json({ error: result.error });
       }
 
-      const { students: targetStudents, groupName } = result;
+      const { students: targetStudents, groupName, assignmentGroupId } = result;
 
       // Validate atoms
       if (atomIds && atomIds.length > 0) {
@@ -232,6 +232,7 @@ const educationTaskController = () => {
         loggedHours: 0,
         lessonPlanId,
         studentId: id,
+        ...(assignmentGroupId && { groupId: assignmentGroupId }),
         atomIds: atomIds || [],
         type,
         status: 'assigned',
