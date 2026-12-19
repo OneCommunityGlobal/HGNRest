@@ -35,12 +35,31 @@ const validateTaskUpdateState = (type, status) => {
     }
   }
   if (status) {
-    const validStatuses = ['assigned', 'in_progress', 'completed', 'graded'];
+    const validStatuses = [
+      'assigned',
+      'in_progress',
+      'submitted',
+      'in_review',
+      'changes_requested',
+      'completed',
+      'graded',
+    ];
     if (!validStatuses.includes(status)) {
       return `Invalid status. Must be one of: ${validStatuses.join(', ')}`;
     }
   }
   return null;
+};
+
+/** Strip educator-only review fields from student-facing task responses. */
+const sanitizeTaskForStudent = (task) => {
+  if (!task) return task;
+  const obj = typeof task.toObject === 'function' ? task.toObject() : { ...task };
+  delete obj.privateNotes;
+  if (Array.isArray(obj.pageComments)) {
+    obj.pageComments = obj.pageComments.filter((c) => !c.isPrivate);
+  }
+  return obj;
 };
 
 const educationTaskController = () => {
@@ -75,7 +94,7 @@ const educationTaskController = () => {
         .populate('atomIds', 'name description difficulty')
         .sort({ dueAt: 1 });
 
-      res.status(200).json(tasks);
+      res.status(200).json(tasks.map(sanitizeTaskForStudent));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -113,7 +132,7 @@ const educationTaskController = () => {
 
       if (!task) return res.status(404).json({ error: 'Task not found' });
 
-      res.status(200).json(task);
+      res.status(200).json(sanitizeTaskForStudent(task));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -376,7 +395,15 @@ const educationTaskController = () => {
       const task = await EducationTask.findById(id);
       if (!task) return res.status(404).json({ error: 'Task not found' });
 
-      const validStatuses = ['assigned', 'in_progress', 'completed', 'graded'];
+      const validStatuses = [
+        'assigned',
+        'in_progress',
+        'submitted',
+        'in_review',
+        'changes_requested',
+        'completed',
+        'graded',
+      ];
       if (!validStatuses.includes(status)) {
         return res
           .status(400)
@@ -388,11 +415,13 @@ const educationTaskController = () => {
         completedAt = new Date();
       }
 
-      const updatedTask = await EducationTask.findByIdAndUpdate(
-        id,
-        { status, completedAt },
-        { new: true },
-      )
+      const statusUpdate = { status, completedAt };
+      if (status === 'submitted' && task.status !== 'submitted') {
+        statusUpdate.submittedAt = new Date();
+        statusUpdate.reviewStatus = 'pending_review';
+      }
+
+      const updatedTask = await EducationTask.findByIdAndUpdate(id, statusUpdate, { new: true })
         .populate('lessonPlanId', 'title theme')
         .populate('studentId', 'firstName lastName email')
         .populate('atomIds', 'name description difficulty');
@@ -768,8 +797,15 @@ const educationTaskController = () => {
       } = req.query;
 
       const filter = {};
+      const statusLabels = {
+        submitted: 'Pending Review',
+        in_review: 'In Review',
+        changes_requested: 'Changes Requested',
+        completed: 'Pending Review',
+        graded: 'Graded',
+      };
 
-      // Default to only educator-relevant statuses (completed = pending review, graded).
+      // Default to educator-relevant statuses (completed/submitted = pending review, graded).
       if (status) {
         const statusMap = Object.freeze({
           submissions: 'completed',
@@ -779,6 +815,9 @@ const educationTaskController = () => {
           graded: 'graded',
           assigned: 'assigned',
           in_progress: 'in_progress',
+          submitted: 'submitted',
+          in_review: 'in_review',
+          changes_requested: 'changes_requested',
         });
         const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
         const mappedStatus = statusMap[normalizedStatus];
@@ -787,7 +826,9 @@ const educationTaskController = () => {
         }
         filter.status = mappedStatus;
       } else {
-        filter.status = { $in: ['completed', 'graded'] };
+        filter.status = {
+          $in: ['submitted', 'in_review', 'changes_requested', 'completed', 'graded'],
+        };
       }
 
       const rawStudentId = studentId || studentIdAlias;
@@ -812,7 +853,7 @@ const educationTaskController = () => {
       const submissions = await EducationTask.find(filter)
         .populate('studentId', 'firstName lastName email')
         .populate('lessonPlanId', 'title')
-        .sort({ completedAt: -1 });
+        .sort({ submittedAt: -1, completedAt: -1 });
 
       // Helper function to format a single task submission
       const formatSubmission = (task) => {
@@ -820,11 +861,13 @@ const educationTaskController = () => {
           return null;
         }
 
-        // Detect late submission: when completedAt exists and is after dueAt
+        const submissionTime = task.submittedAt || task.completedAt;
+
+        // Detect late submission: when submitted/completed time exists and is after dueAt
         let isLate = false;
         let lateByMs = 0;
-        if (task.completedAt && task.dueAt) {
-          const completed = new Date(task.completedAt).getTime();
+        if (submissionTime && task.dueAt) {
+          const completed = new Date(submissionTime).getTime();
           const due = new Date(task.dueAt).getTime();
           if (!Number.isNaN(completed) && !Number.isNaN(due) && completed > due) {
             isLate = true;
@@ -832,16 +875,11 @@ const educationTaskController = () => {
           }
         }
 
-        // If no completedAt but current time is past due and status not completed,
-        // mark as overdue (not yet submitted) but not a "late submission".
+        // If no submission time but current time is past due, mark as overdue.
         const now = Date.now();
-        const isOverdue = !task.completedAt && task.dueAt && new Date(task.dueAt).getTime() < now;
+        const isOverdue = !submissionTime && task.dueAt && new Date(task.dueAt).getTime() < now;
 
-        const camelStatus = (() => {
-          if (task.status === 'completed') return 'Pending Review';
-          if (task.status === 'graded') return 'Graded';
-          return task.status;
-        })();
+        const camelStatus = statusLabels[task.status] || task.status;
 
         return {
           _id: task._id,
@@ -854,11 +892,12 @@ const educationTaskController = () => {
           taskType: task.type,
           submissionLinks: task.uploadUrls || [],
           status: camelStatus,
-          submittedAt: task.completedAt || null,
+          reviewStatus: task.reviewStatus,
+          submittedAt: submissionTime || null,
           assignedAt: task.assignedAt || null,
           dueAt: task.dueAt || null,
           grade: task.grade,
-          feedback: task.feedback,
+          feedback: task.feedback || task.collaborativeFeedback,
           lessonPlanId: task.lessonPlanId._id,
           lessonPlanTitle: task.lessonPlanId.title || 'Unknown Lesson Plan',
           late: isLate,
@@ -871,7 +910,7 @@ const educationTaskController = () => {
           task: task.name || 'Unnamed Task',
           task_type: task.type,
           submission_link: task.uploadUrls || [],
-          submitted_at: task.completedAt || null,
+          submitted_at: submissionTime || null,
           assigned_at: task.assignedAt || null,
           due_at: task.dueAt || null,
         };
