@@ -120,6 +120,12 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
+      'listingAndBiddingAdvancedAccess',
+      // Announcements: YouTube Auto-Poster OAuth connection and video uploads
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
   {
@@ -320,6 +326,12 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
+      'listingAndBiddingAdvancedAccess',
+      // Announcements: YouTube Auto-Poster OAuth connection and video uploads
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
 ];
