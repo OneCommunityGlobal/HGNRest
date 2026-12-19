@@ -335,6 +335,7 @@ const educationTaskController = () => {
           dueAt,
           uploadUrls,
           grade,
+          ...(grade !== undefined && grade !== task.grade && { gradeUpdatedAt: new Date() }),
           feedback,
           completedAt,
         },
@@ -423,7 +424,7 @@ const educationTaskController = () => {
 
       const updatedTask = await EducationTask.findByIdAndUpdate(
         id,
-        { grade, feedback, status: 'graded' },
+        { grade, feedback, status: 'graded', gradeUpdatedAt: new Date() },
         { new: true },
       )
         .populate('lessonPlanId', 'title theme')
@@ -536,7 +537,7 @@ const educationTaskController = () => {
 
   // Helper function to calculate grade from marks and grade scale
   const calculateGrade = (marks, maxMarks, gradeType, gradeScale) => {
-    if (!marks || !maxMarks || marks < 0 || maxMarks <= 0) {
+    if (marks === undefined || marks === null || !maxMarks || marks < 0 || maxMarks <= 0) {
       return null;
     }
 
@@ -687,8 +688,13 @@ const educationTaskController = () => {
       } else if (action === 'publish') {
         updateData.submissionStatus = 'Grade Posted';
         updateData.gradePostedAt = new Date();
-        // Also set gradeUpdatedAt if not already set
-        if (!task.gradeUpdatedAt) {
+        // Publishing an edited score is also a grading event.
+        if (
+          !task.gradeUpdatedAt ||
+          (updateData.grade !== undefined && updateData.grade !== task.grade) ||
+          (marks !== undefined && Number(marks) !== task.marks) ||
+          (maxMarks !== undefined && Number(maxMarks) !== task.maxMarks)
+        ) {
           updateData.gradeUpdatedAt = new Date();
         }
       }

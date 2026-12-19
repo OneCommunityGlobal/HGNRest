@@ -2,6 +2,11 @@ const mongoose = require('mongoose');
 const Progress = require('../models/progress');
 const UserProfile = require('../models/userProfile');
 const EducationTask = require('../models/educationTask');
+const { getReportScope } = require('../services/educationPortal/reportScopeService');
+const {
+  getReportRange,
+  getProgressOverTime,
+} = require('../services/educationPortal/reportProgressService');
 require('../models/lessonPlan');
 
 const studentReportController = function () {
@@ -185,12 +190,20 @@ const studentReportController = function () {
         return res.status(400).json({ error: 'Invalid Student ID' });
       }
 
+      const range = getReportRange(req.query);
+      const { studentIds } = await getReportScope(req.user);
+      if (!studentIds.has(studentId.toLowerCase()))
+        return res.status(404).json({ error: 'Student not found in reporting scope' });
+
       const data = await buildStudentReportData(studentId, startDate, endDate);
       if (!data) return res.status(404).json({ error: 'Student not found' });
 
-      res.status(200).json(data.report);
+      const progressOverTime = await getProgressOverTime([studentId], range);
+      res.status(200).json({ ...data.report, progressOverTime });
     } catch (error) {
-      res.status(500).json({ error: 'Failed to generate report' });
+      res
+        .status(error.status || 500)
+        .json({ error: error.status ? error.message : 'Failed to generate report' });
     }
   };
 
@@ -198,6 +211,12 @@ const studentReportController = function () {
     try {
       const { studentId } = req.params;
       const { startDate, endDate, format = 'json' } = req.query;
+
+      if (!mongoose.Types.ObjectId.isValid(studentId))
+        return res.status(400).json({ error: 'Invalid Student ID' });
+      const { studentIds } = await getReportScope(req.user);
+      if (!studentIds.has(studentId.toLowerCase()))
+        return res.status(404).json({ error: 'Student not found in reporting scope' });
 
       const data = await buildStudentReportData(studentId, startDate, endDate);
       if (!data) return res.status(404).json({ error: 'Student not found' });
