@@ -2631,6 +2631,14 @@ const overviewReportHelper = function () {
     return { count: volunteersOverAssignedTime[0]?.volunteersOverAssignedTime || 0 };
   }
 
+  /**
+   * Matches the Leaderboard's own definition of "completed assigned hours" (the green
+   * dot / star indicator in dashboardhelper.js's getLeaderboard): active users only
+   * (deactivated users never appear on the Leaderboard, even if they worked in the
+   * period), counting only tangible time (isTangible: true) against their weekly
+   * commitment, with Core Team members' missedHours (carried-over make-up hours from
+   * a prior shortfall) added to what they need to hit this period.
+   */
   async function getVolunteersCompletedAssignedHours(
     isoStartDate,
     isoEndDate,
@@ -2639,14 +2647,12 @@ const overviewReportHelper = function () {
   ) {
     // Helper function to get count of volunteers meeting their commitment.
     const getCompletedHoursData = async (start, end) => {
+      const startStr = moment(start).format('YYYY-MM-DD');
+      const endStr = moment(end).format('YYYY-MM-DD');
+
       const hoursStats = await UserProfile.aggregate([
         {
-          $match: {
-            ...(await workedDuringPeriodMatch(
-              moment(start).format('YYYY-MM-DD'),
-              moment(end).format('YYYY-MM-DD'),
-            )),
-          },
+          $match: { isActive: true },
         },
         {
           $lookup: {
@@ -2658,21 +2664,17 @@ const overviewReportHelper = function () {
         },
         {
           $project: {
-            firstName: 1,
-            lastName: 1,
             weeklycommittedHours: 1,
+            missedHours: 1,
             timeEntries: {
               $filter: {
                 input: '$timeEntries',
                 as: 'entry',
                 cond: {
                   $and: [
-                    {
-                      $gte: ['$$entry.dateOfWork', moment(start).format('YYYY-MM-DD')],
-                    },
-                    {
-                      $lte: ['$$entry.dateOfWork', moment(end).format('YYYY-MM-DD')],
-                    },
+                    { $gte: ['$$entry.dateOfWork', startStr] },
+                    { $lte: ['$$entry.dateOfWork', endStr] },
+                    { $ne: ['$$entry.isActive', false] },
                   ],
                 },
               },
@@ -2681,19 +2683,30 @@ const overviewReportHelper = function () {
         },
         {
           $addFields: {
-            totalSeconds: { $sum: '$timeEntries.totalSeconds' },
+            tangibleSeconds: {
+              $sum: {
+                $map: {
+                  input: {
+                    $filter: {
+                      input: '$timeEntries',
+                      as: 'entry',
+                      cond: { $eq: ['$$entry.isTangible', true] },
+                    },
+                  },
+                  as: 'tangibleEntry',
+                  in: '$$tangibleEntry.totalSeconds',
+                },
+              },
+            },
           },
         },
         {
           $project: {
-            name: { $concat: ['$firstName', ' ', '$lastName'] },
-            totalHours: { $divide: ['$totalSeconds', 3600] },
             weeklycommittedHours: 1,
             metCommitment: {
-              $cond: [
-                { $gte: [{ $divide: ['$totalSeconds', 3600] }, '$weeklycommittedHours'] },
-                true,
-                false,
+              $gte: [
+                { $divide: ['$tangibleSeconds', 3600] },
+                { $add: ['$weeklycommittedHours', { $ifNull: ['$missedHours', 0] }] },
               ],
             },
           },
