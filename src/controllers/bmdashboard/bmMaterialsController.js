@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const logger = require('../../startup/logger');
+const User = require('../../models/userProfile');
 const materialCostCache = require('../../utilities/cache');
 const costBreakdownCache = require('../../utilities/nodeCache')();
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
@@ -17,11 +18,21 @@ const {
   resolveProjectNamesToIds,
   resolveMaterialNamesToIds,
 } = require('../../utilities/materialCostCorrelationHelpers');
+const {
+  MATERIAL_NOT_FOUND,
+  isTransactionUnsupported,
+  lockCatalogMaterial,
+  withMaterialTransaction,
+} = require('../../services/bmdashboard/materialCatalogReferences');
+
+const PURCHASE_APPROVER_ROLES = new Set(['Owner', 'Administrator']);
 
 // HTTP status codes
+const HTTP_STATUS_CONFLICT = 409;
 const HTTP_STATUS_BAD_REQUEST = 400;
 const HTTP_STATUS_UNPROCESSABLE_ENTITY = 422;
 const HTTP_STATUS_INTERNAL_SERVER_ERROR = 500;
+const HTTP_STATUS_SERVICE_UNAVAILABLE = 503;
 
 // Decimal precision for quantity calculations
 const DECIMAL_PRECISION = 4;
@@ -283,28 +294,37 @@ const bmMaterialsController = function (BuildingMaterial) {
       brandPref: body.brand,
       requestedBy: body.requestor?.requestorId,
     };
-    const doc = await BuildingMaterial.findOne({
-      project: projectObjectId,
-      itemType: matTypeObjectId,
-    });
-    if (!doc) {
-      const newDoc = {
-        itemType: matTypeObjectId,
-        project: projectObjectId,
-        purchaseRecord: [newPurchaseRecord],
-        stockBought: quantityNum,
-      };
-      return BuildingMaterial.create(newDoc)
-        .then(() => res.status(201).send())
-        .catch((error) => res.status(500).send(error));
+    const inventoryKey = { project: projectObjectId, itemType: matTypeObjectId };
+    const existing = await BuildingMaterial.findOne(inventoryKey);
+    if (!existing) {
+      await withMaterialTransaction(async (session) => {
+        await lockCatalogMaterial(matTypeObjectId, session);
+        const concurrentInventory = await BuildingMaterial.findOne(inventoryKey, null, { session });
+        if (concurrentInventory) {
+          await BuildingMaterial.updateOne(
+            { _id: concurrentInventory._id },
+            { $push: { purchaseRecord: newPurchaseRecord } },
+            { session },
+          );
+        } else {
+          await BuildingMaterial.create(
+            [{ ...inventoryKey, purchaseRecord: [newPurchaseRecord], stockBought: 0 }],
+            { session },
+          );
+        }
+      });
+      return res.status(201).send();
     }
-    return BuildingMaterial.findOneAndUpdate(
-      { _id: doc._id },
+    const updated = await BuildingMaterial.findOneAndUpdate(
+      { _id: existing._id },
       { $push: { purchaseRecord: newPurchaseRecord } },
-    )
-      .exec()
-      .then(() => res.status(201).send())
-      .catch((error) => res.status(500).send(error));
+    ).exec();
+    if (!updated) {
+      return res.status(HTTP_STATUS_CONFLICT).send({
+        message: 'Material inventory changed. Retry the purchase request.',
+      });
+    }
+    return res.status(201).send();
   };
 
   const bmPurchaseMaterials = async function (req, res) {
@@ -319,6 +339,14 @@ const bmMaterialsController = function (BuildingMaterial) {
       const quantityNum = Number(body.quantity);
       await performMaterialPurchase(body, quantityNum, res);
     } catch (error) {
+      if (error.code === MATERIAL_NOT_FOUND) {
+        return res.status(404).json({ message: error.message });
+      }
+      if (isTransactionUnsupported(error)) {
+        return res
+          .status(HTTP_STATUS_SERVICE_UNAVAILABLE)
+          .json({ message: 'First material purchase requires a transaction-capable database.' });
+      }
       res.status(500).send(error);
     }
   };
@@ -470,10 +498,26 @@ const bmMaterialsController = function (BuildingMaterial) {
   };
 
   const bmupdatePurchaseStatus = async function (req, res) {
-    const { purchaseId, status, quantity } = req.body;
     try {
+      const actorId = req.user?.requestorId;
+      if (typeof actorId !== 'string' || !/^[0-9a-f]{24}$/i.test(actorId)) {
+        return res.status(401).json({ message: 'Authentication required.' });
+      }
+      const actor = await User.findById(actorId).select('role isActive').lean();
+      if (!actor?.isActive || !PURCHASE_APPROVER_ROLES.has(actor.role)) {
+        return res
+          .status(403)
+          .json({ message: 'You are not authorized to approve or reject purchases.' });
+      }
+
+      const { purchaseId, status } = req.body;
       if (!purchaseId || !mongoose.Types.ObjectId.isValid(purchaseId)) {
         return res.status(400).json({ message: 'Invalid purchase ID format', field: 'purchaseId' });
+      }
+      if (status !== 'Approved' && status !== 'Rejected') {
+        return res
+          .status(400)
+          .json({ message: 'Status must be Approved or Rejected', field: 'status' });
       }
       const purchaseObjectId = new mongoose.Types.ObjectId(purchaseId);
       const material = await BuildingMaterial.findOne({ 'purchaseRecord._id': purchaseObjectId });
@@ -501,17 +545,17 @@ const bmMaterialsController = function (BuildingMaterial) {
         $set: { 'purchaseRecord.$.status': status },
       };
       if (status === 'Approved') {
-        updateObject.$inc = { stockBought: quantity };
+        updateObject.$inc = { stockBought: purchaseRecord.quantity };
       }
 
       const updatedMaterial = await BuildingMaterial.findOneAndUpdate(
-        { 'purchaseRecord._id': purchaseObjectId },
+        { purchaseRecord: { $elemMatch: { _id: purchaseObjectId, status: 'Pending' } } },
         updateObject,
         { new: true },
       );
 
       if (!updatedMaterial) {
-        return res.status(500).send('Failed to apply purchase status update to material.');
+        return res.status(400).send("Purchase status can only be updated from 'Pending'.");
       }
 
       if (status === 'Approved') {
