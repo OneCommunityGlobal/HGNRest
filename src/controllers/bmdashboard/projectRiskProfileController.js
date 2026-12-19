@@ -19,14 +19,30 @@ function buildCreatedAtRange(start, end) {
   return Object.keys(range).length ? range : null;
 }
 
-function buildRiskResult(project, profile, totalOpenIssues, now) {
+// Open issues per day (UTC YYYY-MM-DD of issueDate), oldest first, so the client
+// can chart how the issue count built up over the selected range.
+function buildDailyIssueCounts(issues) {
+  const countByDay = new Map();
+  issues.forEach((issue) => {
+    const issueDate = issue.issueDate ? new Date(issue.issueDate) : null;
+    if (!issueDate || !Number.isFinite(issueDate.getTime())) return;
+    const day = issueDate.toISOString().slice(0, 10);
+    countByDay.set(day, (countByDay.get(day) || 0) + 1);
+  });
+  return [...countByDay.keys()]
+    .sort((a, b) => a.localeCompare(b))
+    .map((date) => ({ date, issues: countByDay.get(date) }));
+}
+
+function buildRiskResult(project, profile, projectIssues, now) {
   const baseResult = {
     _id: project._id,
     projectId: project._id,
     projectName: project.name,
     predictedCostOverrun: null,
     predictedTimeDelay: null,
-    totalOpenIssues,
+    totalOpenIssues: projectIssues.length,
+    dailyIssueCounts: buildDailyIssueCounts(projectIssues),
     dates: [],
   };
   if (!profile) return baseResult;
@@ -214,22 +230,23 @@ const projectRiskProfileController = {
       if (createdAtRange) issueFilter.issueDate = createdAtRange;
       const [riskProfiles, openIssues] = await Promise.all([
         ProjectRiskProfile.find(profileFilter).lean(),
-        BuildingIssue.find(issueFilter).select('projectId').lean(),
+        BuildingIssue.find(issueFilter).select('projectId issueDate').lean(),
       ]);
       const profileByProject = new Map(
         riskProfiles.map((profile) => [String(profile.projectId), profile]),
       );
-      const issueCountByProject = openIssues.reduce((counts, issue) => {
+      const issuesByProject = openIssues.reduce((groups, issue) => {
         const projectId = String(issue.projectId);
-        counts.set(projectId, (counts.get(projectId) || 0) + 1);
-        return counts;
+        if (!groups.has(projectId)) groups.set(projectId, []);
+        groups.get(projectId).push(issue);
+        return groups;
       }, new Map());
       const now = new Date();
       const results = buildingProjects.map((project) =>
         buildRiskResult(
           project,
           profileByProject.get(String(project._id)),
-          issueCountByProject.get(String(project._id)) || 0,
+          issuesByProject.get(String(project._id)) || [],
           now,
         ),
       );
