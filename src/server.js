@@ -21,6 +21,10 @@ require('./jobs/jobApplicationRetentionJob').startJobApplicationRetentionJob();
 require('./cronjobs/bidWinnerJobs')();
 require('./cronjobs/mastodonScheduleJob').startMastodonScheduleJob();
 require('./cronjobs/weeklyOrgSummaryJob').startWeeklyOrgSummaryJob();
+if (process.env.INSTAGRAM_ACCOUNT_ID) {
+  require('./cronjobs/instagramSchedulerJob');
+  require('./cronjobs/instagramTokenRefreshJob')();
+}
 
 // Process pending and stuck emails and reload pending scheduled Imgur posts on startup
 mongoose.connection.once('connected', () => {
