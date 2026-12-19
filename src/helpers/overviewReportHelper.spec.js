@@ -254,13 +254,67 @@ describe('overviewReportHelper tests', () => {
             { _id: '10', count: 0 },
             { _id: '20', count: 1 },
             { _id: '30', count: 0 },
-            { _id: '40', count: 0 },
-            { _id: '50', count: 0 },
-            { _id: '50+', count: 0 },
+            { _id: '30+', count: 0 },
           ]);
         });
       },
     );
+  });
+
+  describe('getHoursStats brackets', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    // One past week (Sun Jul 19 - Sat Jul 25, 2026); each user logs `hours` on one day.
+    const runWithUsers = async (hoursPerUser) => {
+      const aggregateSpy = jest.spyOn(UserProfile, 'aggregate').mockResolvedValue(
+        hoursPerUser.map((hours, i) => ({
+          _id: `user-${i}`,
+          timeEntries: [{ dateOfWork: '2026-07-21', totalSeconds: Math.round(hours * 3600) }],
+        })),
+      );
+      const result = await overviewReportHelper().getHoursStats('2026-07-19', '2026-07-25');
+      return { result, pipeline: aggregateSpy.mock.calls[0][0] };
+    };
+
+    test('uses non-overlapping 2-decimal brackets: 0.01-10, 10.01-20, 20.01-30, over 30', async () => {
+      const { result } = await runWithUsers([
+        0.01, // 0.01-10
+        10, // 0.01-10 (upper edge)
+        10.004, // shows as 10.00 on the Leaderboard -> 0.01-10
+        10.01, // 10.01-20
+        20, // 10.01-20
+        20.01, // 20.01-30
+        30, // 20.01-30
+        30.01, // over 30
+        45, // over 30
+        60, // over 30
+      ]);
+
+      expect(result).toEqual([
+        { _id: '10', count: 3 },
+        { _id: '20', count: 2 },
+        { _id: '30', count: 2 },
+        { _id: '30+', count: 3 },
+      ]);
+    });
+
+    test('does not count volunteers who logged 0.00 hours', async () => {
+      const { result } = await runWithUsers([0, 0.001, 5]);
+
+      expect(result).toEqual([
+        { _id: '10', count: 1 },
+        { _id: '20', count: 0 },
+        { _id: '30', count: 0 },
+        { _id: '30+', count: 0 },
+      ]);
+    });
+
+    test('excludes deleted (inactive) time entries, like Total Hours Worked and the Leaderboard', async () => {
+      const { pipeline } = await runWithUsers([5]);
+      const conditions = pipeline[3].$project.timeEntries.$filter.cond.$and;
+
+      expect(conditions).toContainEqual({ $ne: ['$$entry.isActive', false] });
+    });
   });
 
   describe('getTotalHoursWorked date boundaries', () => {
