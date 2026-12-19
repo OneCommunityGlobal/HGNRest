@@ -4,11 +4,12 @@ const attendanceController = require('../controllers/attendanceController');
 const router = express.Router();
 const controller = attendanceController();
 const authenticateHelpRequest = require('../middleware/authenticateHelpRequest');
+const { canCorrectAttendance } = require('../constants/communityPortalRoles');
 
+// Manual attendance correction: Owners and Administrators only (Visitors, Activity Organizers,
+// Resource Managers and every other role get 403).
 const requireAttendanceManager = (req, res, next) => {
-  const allowedRoles = ['Owner', 'Administrator'];
-
-  if (!req.user || !allowedRoles.includes(req.user.role)) {
+  if (!req.user || !canCorrectAttendance(req.user.role)) {
     return res.status(403).json({
       message: 'Access denied. Insufficient permissions.',
     });
@@ -20,6 +21,8 @@ const requireAttendanceManager = (req, res, next) => {
 router.get('/attendance/event/:eventId', controller.getAttendanceByEvent);
 router.get('/attendance/event/:eventId/summary', controller.getAttendanceSummary);
 router.get('/attendance/event/:eventId/mock', controller.getMockAttendanceForEvent);
+// Self on-site check-in is deferred to P3-ATT-01, which adds verified on-site check-in. Until
+// then attendance is recorded only through the manager-only routes below.
 router.post(
   '/attendance',
   authenticateHelpRequest,
@@ -49,3 +52,4 @@ router.delete(
 );
 
 module.exports = router;
+module.exports.requireAttendanceManager = requireAttendanceManager;
