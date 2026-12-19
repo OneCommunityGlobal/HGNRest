@@ -3,12 +3,19 @@ jest.mock('../../../models/bmdashboard/expenditure', () => ({
   aggregate: jest.fn(),
 }));
 
+jest.mock('../../../services/bmdashboard/materialPurchaseCostService', () => ({
+  getMaterialPurchaseCostByProject: jest.fn(),
+}));
+
 jest.mock('../../../startup/logger', () => ({
   logException: jest.fn(),
   logInfo: jest.fn(),
 }));
 
 const Expenditure = require('../../../models/bmdashboard/expenditure');
+const {
+  getMaterialPurchaseCostByProject,
+} = require('../../../services/bmdashboard/materialPurchaseCostService');
 const logger = require('../../../startup/logger');
 const { getProjectExpensesPie, getProjectIdsWithExpenditure } = require('../expenditureController');
 
@@ -25,6 +32,7 @@ const makeRes = () => {
 describe('expenditureController', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    getMaterialPurchaseCostByProject.mockResolvedValue([]);
   });
 
   // ---------------------------------------------------------------------------
@@ -78,6 +86,7 @@ describe('expenditureController', () => {
       expect(res.status).toHaveBeenCalledWith(400);
       expect(res.json).toHaveBeenCalledWith({ message: 'Invalid project ID' });
       expect(Expenditure.aggregate).not.toHaveBeenCalled();
+      expect(getMaterialPurchaseCostByProject).not.toHaveBeenCalled();
     });
 
     it('returns 400 for a short non-hex string without calling aggregate', async () => {
@@ -93,8 +102,11 @@ describe('expenditureController', () => {
     it('returns 200 with { actual, planned } shape on success', async () => {
       Expenditure.aggregate.mockResolvedValue([
         { _id: { type: 'actual', category: 'Labor' }, amount: 1000 },
-        { _id: { type: 'actual', category: 'Materials' }, amount: 500 },
+        { _id: { type: 'actual', category: 'Equipment' }, amount: 700 },
         { _id: { type: 'planned', category: 'Equipment' }, amount: 2000 },
+      ]);
+      getMaterialPurchaseCostByProject.mockResolvedValue([
+        { project: VALID_ID, totalCost: 127636 },
       ]);
 
       const req = { params: { projectId: VALID_ID } };
@@ -106,7 +118,8 @@ describe('expenditureController', () => {
       expect(res.json).toHaveBeenCalledWith({
         actual: [
           { category: 'Labor', amount: 1000 },
-          { category: 'Materials', amount: 500 },
+          { category: 'Equipment', amount: 700 },
+          { category: 'Materials', amount: 127636 },
         ],
         planned: [{ category: 'Equipment', amount: 2000 }],
       });
@@ -114,7 +127,35 @@ describe('expenditureController', () => {
       expect(res.status).not.toHaveBeenCalled();
     });
 
-    it('returns { actual: [], planned: [] } when no matching records exist', async () => {
+    it('takes actual Materials from approved purchases for the same project, all-time', async () => {
+      Expenditure.aggregate.mockResolvedValue([]);
+      getMaterialPurchaseCostByProject.mockResolvedValue([{ project: VALID_ID, totalCost: 500 }]);
+
+      const res = makeRes();
+      await getProjectExpensesPie({ params: { projectId: VALID_ID } }, res);
+
+      // No dates: the same period as Total Material Cost Per Project
+      expect(getMaterialPurchaseCostByProject).toHaveBeenCalledWith({ projectIds: [VALID_ID] });
+      expect(res.json.mock.calls[0][0].actual).toEqual([{ category: 'Materials', amount: 500 }]);
+    });
+
+    it('ignores actual Materials expenditure records but keeps planned Materials', async () => {
+      Expenditure.aggregate.mockResolvedValue([
+        { _id: { type: 'actual', category: 'Materials' }, amount: 1054 },
+        { _id: { type: 'planned', category: 'Materials' }, amount: 2431 },
+      ]);
+      getMaterialPurchaseCostByProject.mockResolvedValue([{ project: VALID_ID, totalCost: 900 }]);
+
+      const res = makeRes();
+      await getProjectExpensesPie({ params: { projectId: VALID_ID } }, res);
+
+      expect(res.json).toHaveBeenCalledWith({
+        actual: [{ category: 'Materials', amount: 900 }],
+        planned: [{ category: 'Materials', amount: 2431 }],
+      });
+    });
+
+    it('returns actual Materials of 0 when no expenditure or purchases exist', async () => {
       Expenditure.aggregate.mockResolvedValue([]);
 
       const req = { params: { projectId: VALID_ID } };
@@ -122,7 +163,10 @@ describe('expenditureController', () => {
 
       await getProjectExpensesPie(req, res);
 
-      expect(res.json).toHaveBeenCalledWith({ actual: [], planned: [] });
+      expect(res.json).toHaveBeenCalledWith({
+        actual: [{ category: 'Materials', amount: 0 }],
+        planned: [],
+      });
     });
 
     it('returns 500 and calls logger with projectId on DB error', async () => {
@@ -138,6 +182,22 @@ describe('expenditureController', () => {
       expect(res.json).toHaveBeenCalledWith({
         message: 'Server error retrieving expenses pie data.',
       });
+      expect(logger.logException).toHaveBeenCalledWith(
+        error,
+        'expenditureController.getProjectExpensesPie',
+        { projectId: VALID_ID },
+      );
+    });
+
+    it('returns 500 when the material purchase cost lookup fails', async () => {
+      const error = new Error('Material lookup failed');
+      Expenditure.aggregate.mockResolvedValue([]);
+      getMaterialPurchaseCostByProject.mockRejectedValue(error);
+
+      const res = makeRes();
+      await getProjectExpensesPie({ params: { projectId: VALID_ID } }, res);
+
+      expect(res.status).toHaveBeenCalledWith(500);
       expect(logger.logException).toHaveBeenCalledWith(
         error,
         'expenditureController.getProjectExpensesPie',
