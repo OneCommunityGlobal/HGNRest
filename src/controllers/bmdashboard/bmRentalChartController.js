@@ -152,6 +152,8 @@ const bmRentalChartController = function () {
             },
           },
         },
+        // $group output order is not guaranteed; sort so the chart order is stable.
+        { $sort: { _id: 1 } },
       ]);
 
       const projectIds = costs
@@ -175,6 +177,12 @@ const bmRentalChartController = function () {
         ownedToolsCost: Math.max(0, item.totalToolsCost - item.rentedToolsCost),
         rentedToolsCost: item.rentedToolsCost,
       }));
+
+      data.sort(
+        (a, b) =>
+          a.projectName.localeCompare(b.projectName, undefined, { numeric: true }) ||
+          a.projectId.localeCompare(b.projectId),
+      );
 
       return res.status(200).json(data);
     } catch (err) {
