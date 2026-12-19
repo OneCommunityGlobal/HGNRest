@@ -1,10 +1,7 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const crypto = require('node:crypto');
 const mongoose = require('mongoose');
 const InstagramScheduledPost = require('../models/instagramScheduledPost');
 const InstagramPostHistory = require('../models/instagramPostHistory');
-const MetaToken = require('../models/metaToken');
+const getInstagramCredentials = require('../services/instagramCredentials');
 const { publishInstagramPost } = require('../services/instagramServices');
 
 const OBJECT_ID_PATTERN = /^[a-fA-F0-9]{24}$/;
@@ -16,20 +13,12 @@ function toValidObjectId(value) {
   return new mongoose.Types.ObjectId(value);
 }
 
-const getInstagramCredentials = async () => {
-  const tokenDoc = await MetaToken.findOne({ platform: 'instagram' });
-
-  if (!tokenDoc || tokenDoc.expiresAt < new Date()) {
-    throw new Error('Instagram access token is missing or expired. Refresh required.');
-  }
-
-  return {
-    instagramAccountId: process.env.INSTAGRAM_ACCOUNT_ID, // this doesn't expire, fine to keep in env
-    accessToken: tokenDoc.accessToken,
-  };
-};
-
 const { saveBase64Media } = require('../services/saveMediaCloudinary');
+
+function validateCaption(caption) {
+  if (typeof caption !== 'string' || !caption.trim()) return 'Caption is required.';
+  return caption.trim().length > 2200 ? 'Caption exceeds 2200 characters.' : null;
+}
 
 const createPost = async (req, res) => {
   try {
@@ -40,11 +29,8 @@ const createPost = async (req, res) => {
 
     const { caption, media } = req.body;
 
-    if (!caption || !caption.trim()) {
-      return res.status(400).json({
-        error: 'Caption is required.',
-      });
-    }
+    const captionError = validateCaption(caption);
+    if (captionError) return res.status(400).json({ error: captionError });
 
     if (!media || !media.base64) {
       return res.status(400).json({
@@ -62,16 +48,20 @@ const createPost = async (req, res) => {
       mediaType: uploadedMedia.mediaType,
     });
 
-    await InstagramPostHistory.create({
-      userId,
-      caption: caption.trim(),
-      mediaUrl: uploadedMedia.mediaUrl,
-      mediaType: uploadedMedia.mediaType,
-      instagramMediaId: result.instagramMediaId,
-      permalink: result.permalink,
-      postedAt: new Date(),
-      status: 'published',
-    });
+    try {
+      await InstagramPostHistory.create({
+        userId,
+        caption: caption.trim(),
+        mediaUrl: uploadedMedia.mediaUrl,
+        mediaType: uploadedMedia.mediaType,
+        instagramMediaId: result.instagramMediaId,
+        permalink: result.permalink,
+        postedAt: new Date(),
+        status: 'published',
+      });
+    } catch {
+      console.error('[Instagram] Missing history for published media', result.instagramMediaId);
+    }
 
     return res.status(200).json({
       success: true,
@@ -80,6 +70,11 @@ const createPost = async (req, res) => {
       permalink: result.permalink,
     });
   } catch (err) {
+    if (err.uncertainCreationId) {
+      return res
+        .status(502)
+        .json({ error: 'Publication could not be confirmed. Check Instagram before reposting.' });
+    }
     const graphError = err?.response?.data?.error?.message;
 
     let errorMessage = 'Unknown error';
@@ -107,16 +102,13 @@ const schedulePost = async (req, res) => {
       return res.status(401).json({ detail: 'Not authenticated' });
     }
 
-    const { caption, media, scheduledTime, existingMediaUrl, existingMediaType } = req.body;
+    const { caption, media, scheduledTime } = req.body;
 
-    if (!caption || !caption.trim()) {
-      return res.status(400).json({
-        error: 'Caption is required.',
-      });
-    }
+    const captionError = validateCaption(caption);
+    if (captionError) return res.status(400).json({ error: captionError });
 
     const hasNewMedia = Boolean(media && media.base64);
-    const hasExistingMedia = Boolean(existingMediaUrl);
+    const hasExistingMedia = Boolean(req.params?.id);
 
     if (!hasNewMedia && !hasExistingMedia) {
       return res.status(400).json({
@@ -138,22 +130,29 @@ const schedulePost = async (req, res) => {
       });
     }
 
-    // A real new upload gets saved/hosted as before. Editing without
-    // re-uploading reuses the URL/type that's already public — media.base64
-    // is null in that case since it came from an existing post, not a fresh file.
-    const uploadedMedia = hasNewMedia
-      ? await saveBase64Media(media)
-      : { mediaUrl: existingMediaUrl, mediaType: existingMediaType || 'IMAGE' };
+    // Keep stored URL and type on edits unless a replacement is uploaded.
+    if (req.params?.id && !toValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid post ID.' });
+    }
+    const uploadedMedia = hasNewMedia ? await saveBase64Media(media) : {};
 
-    const post = await InstagramScheduledPost.create({
+    const fields = {
       userId,
       caption: caption.trim(),
-      mediaUrl: uploadedMedia.mediaUrl,
-      mediaType: uploadedMedia.mediaType,
+      ...uploadedMedia,
       scheduledTime: scheduledDate,
       status: 'scheduled',
-    });
-
+    };
+    if (req.params?.id) {
+      const updated = await InstagramScheduledPost.findOneAndUpdate(
+        { _id: req.params.id, userId, status: { $in: ['scheduled', 'failed'] } },
+        { $set: { ...fields, attempts: 0, lastError: null } },
+        { new: true, runValidators: true },
+      );
+      if (!updated) return res.status(404).json({ error: 'Post no longer editable.' });
+      return res.status(200).json({ post: updated });
+    }
+    const post = await InstagramScheduledPost.create(fields);
     return res.status(201).json({
       message: 'Post scheduled.',
       post,
@@ -176,7 +175,7 @@ const getScheduledPosts = async (req, res) => {
     const posts = await InstagramScheduledPost.find({
       userId,
       status: {
-        $in: ['scheduled', 'publishing', 'failed'],
+        $in: ['scheduled', 'publishing', 'failed', 'review'],
       },
     })
       .sort({ scheduledTime: 1 })
@@ -197,7 +196,9 @@ const deleteScheduledPost = async (req, res) => {
       return res.status(401).json({ detail: 'Not authenticated' });
     }
 
+    if (!toValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid post ID.' });
     const post = await InstagramScheduledPost.findOneAndDelete({
+      status: { $in: ['scheduled', 'failed'] },
       _id: req.params.id,
       userId,
     });
@@ -224,7 +225,7 @@ const getHistory = async (req, res) => {
     if (!userId) {
       return res.status(401).json({ detail: 'Not authenticated' });
     }
-    const limit = Math.min(Number(req.query.limit) || 20, 100);
+    const limit = Math.max(1, Math.min(Math.trunc(Number(req.query.limit)) || 20, 100));
 
     const history = await InstagramPostHistory.find({
       userId,
@@ -248,21 +249,18 @@ const retryScheduledPost = async (req, res) => {
       return res.status(401).json({ detail: 'Not authenticated' });
     }
 
-    const post = await InstagramScheduledPost.findOne({
-      _id: req.params.id,
-      userId,
-    });
+    if (!toValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid post ID.' });
+    const post = await InstagramScheduledPost.findOneAndUpdate(
+      { _id: req.params.id, userId, status: 'failed', attempts: { $lt: 3 } },
+      { $set: { status: 'scheduled', lastError: null } },
+      { new: true },
+    );
 
     if (!post) {
       return res.status(404).json({
         error: 'Scheduled post not found.',
       });
     }
-
-    post.status = 'scheduled';
-    post.lastError = null;
-
-    await post.save();
 
     return res.status(200).json({
       message: 'Post re-queued.',

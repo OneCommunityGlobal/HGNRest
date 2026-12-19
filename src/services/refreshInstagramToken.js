@@ -1,6 +1,6 @@
-// services/instagram/refreshInstagramToken.js
 const axios = require('axios');
 const MetaToken = require('../models/metaToken');
+const { decryptToken, encryptToken, tokenKey } = require('./instagramTokenStorage');
 
 // only call Meta when the token is this close to expiry
 const REFRESH_WINDOW_DAYS = 15;
@@ -16,17 +16,22 @@ async function refreshInstagramToken() {
   if (msLeft > REFRESH_WINDOW_DAYS * MS_PER_DAY) {
     return { tokenDoc, refreshed: false };
   }
+  // Validate storage configuration before exchanging the current token.
+  tokenKey();
   let response;
   try {
-    response = await axios.get(`https://graph.facebook.com/v23.0/oauth/access_token`, {
-      params: {
-        grant_type: 'fb_exchange_token',
-        client_id: process.env.META_APP_ID,
-        client_secret: process.env.META_APP_SECRET,
-        fb_exchange_token: tokenDoc.accessToken,
+    response = await axios.get(
+      `https://graph.facebook.com/${process.env.META_GRAPH_API_VERSION || 'v23.0'}/oauth/access_token`,
+      {
+        params: {
+          grant_type: 'fb_exchange_token',
+          client_id: process.env.META_APP_ID,
+          client_secret: process.env.META_APP_SECRET,
+          fb_exchange_token: decryptToken(tokenDoc.accessToken),
+        },
+        timeout: 15000,
       },
-      timeout: 15000,
-    });
+    );
   } catch (err) {
     const message = err?.response?.data?.error?.message || err?.message || 'Unknown error';
     throw new Error(`Instagram token refresh failed: ${message}`);
@@ -39,7 +44,7 @@ async function refreshInstagramToken() {
     throw new Error('Instagram token refresh failed: response had no access_token or expires_in.');
   }
 
-  tokenDoc.accessToken = data.access_token;
+  tokenDoc.accessToken = encryptToken(data.access_token);
   tokenDoc.expiresAt = new Date(Date.now() + expiresIn * 1000);
   tokenDoc.lastRefreshedAt = new Date();
   await tokenDoc.save();

@@ -1,3 +1,6 @@
+jest.mock('../instagramCredentials', () => jest.fn());
+const getInstagramCredentials = require('../instagramCredentials');
+
 jest.mock('../../models/instagramScheduledPost');
 jest.mock('../../models/instagramPostHistory');
 jest.mock('../instagramServices');
@@ -14,10 +17,14 @@ describe('runInstagramScheduler', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    getInstagramCredentials.mockResolvedValue({
+      instagramAccountId: 'ig-account-123',
+      accessToken: 'token-abc',
+    });
     process.env = {
       ...OLD_ENV,
       INSTAGRAM_ACCOUNT_ID: 'ig-account-123',
-      INSTAGRAM_ACCESS_TOKEN: 'token-abc',
+      INSTAGRAM_ACCESS_TOKEN: 'obsolete-bootstrap-token',
     };
 
     // The scheduler intentionally console.errors on every failed publish.
@@ -47,6 +54,50 @@ describe('runInstagramScheduler', () => {
       limit: jest.fn().mockResolvedValue(posts),
     });
   };
+
+  it('quarantines interrupted jobs instead of attempting a second publication', async () => {
+    mockFindResults([]);
+    const before = Date.now();
+    await runInstagramScheduler();
+    const [filter, update] = InstagramScheduledPost.updateMany.mock.calls[0];
+    expect(filter.status).toBe('publishing');
+    expect(filter.updatedAt.$lt.getTime()).toBeGreaterThanOrEqual(before - 30 * 60 * 1000);
+    expect(filter.updatedAt.$lt.getTime()).toBeLessThanOrEqual(Date.now() - 30 * 60 * 1000);
+    expect(update.$set.status).toBe('review');
+    expect(publishInstagramPost).not.toHaveBeenCalled();
+  });
+
+  it('publishes the current locked revision, even if the caption changed after scanning', async () => {
+    mockFindResults([{ _id: 'p', caption: 'old' }]);
+    InstagramScheduledPost.findOneAndUpdate.mockResolvedValueOnce({ _id: 'p', caption: 'new' });
+    publishInstagramPost.mockResolvedValueOnce({ instagramMediaId: 'published' });
+    await runInstagramScheduler();
+    expect(publishInstagramPost).toHaveBeenCalledWith(
+      expect.objectContaining({ caption: 'new', accessToken: 'token-abc' }),
+    );
+  });
+
+  it('holds a timed-out publish for review and does not record a definite failure', async () => {
+    mockFindResults([{ _id: 'p' }]);
+    InstagramScheduledPost.findOneAndUpdate.mockResolvedValueOnce({ _id: 'p' });
+    publishInstagramPost.mockRejectedValueOnce(
+      Object.assign(new Error('timeout'), { uncertainCreationId: 'container' }),
+    );
+    await runInstagramScheduler();
+    expect(InstagramScheduledPost.findByIdAndUpdate).toHaveBeenCalledWith(
+      'p',
+      expect.objectContaining({ status: 'review', creationId: 'container' }),
+    );
+    expect(InstagramPostHistory.create).not.toHaveBeenCalled();
+  });
+
+  it('never marks an unclaimed post failed when the database lock fails', async () => {
+    mockFindResults([{ _id: 'p' }]);
+    InstagramScheduledPost.findOneAndUpdate.mockRejectedValueOnce(new Error('connection closed'));
+    await runInstagramScheduler();
+    expect(InstagramScheduledPost.findByIdAndUpdate).not.toHaveBeenCalled();
+    expect(publishInstagramPost).not.toHaveBeenCalled();
+  });
 
   describe('querying due posts', () => {
     it('queries for scheduled posts due at or before now, limited to 20', async () => {
@@ -90,7 +141,7 @@ describe('runInstagramScheduler', () => {
       await runInstagramScheduler();
 
       expect(InstagramScheduledPost.findOneAndUpdate).toHaveBeenCalledWith(
-        { _id: post._id, status: 'scheduled' },
+        { _id: post._id, status: 'scheduled', scheduledTime: { $lte: expect.any(Date) } },
         { $set: { status: 'publishing' }, $inc: { attempts: 1 } },
         { new: true },
       );
@@ -186,6 +237,17 @@ describe('runInstagramScheduler', () => {
         status: 'published',
       });
       expect(historyArg.postedAt).toBeInstanceOf(Date);
+    });
+
+    it('does not requeue a confirmed publication when history storage fails', async () => {
+      InstagramPostHistory.create.mockRejectedValueOnce(new Error('history unavailable'));
+      await runInstagramScheduler();
+      expect(InstagramScheduledPost.findByIdAndUpdate).toHaveBeenCalledTimes(1);
+      expect(InstagramScheduledPost.findByIdAndUpdate).toHaveBeenCalledWith(
+        post._id,
+        expect.objectContaining({ status: 'published' }),
+      );
+      expect(InstagramPostHistory.create).toHaveBeenCalledTimes(1);
     });
 
     it('does not write a failed status anywhere on success', async () => {

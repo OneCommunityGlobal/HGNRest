@@ -148,29 +148,35 @@ const publishInstagramPost = async ({
   if (!creationId) {
     throw new Error('Instagram did not return a creation ID.');
   }
-  await waitForContainerReady({ creationId, accessToken });
-  const published = await publishMediaContainer({
-    instagramAccountId,
-    accessToken,
+  await waitForContainerReady({
     creationId,
+    accessToken,
+    maxAttempts: mediaType === 'VIDEO' ? 60 : 10,
   });
-
-  const instagramMediaId = published.id;
-
-  if (!instagramMediaId) {
-    throw new Error('Instagram did not return a media ID.');
+  let instagramMediaId;
+  try {
+    const published = await publishMediaContainer({ instagramAccountId, accessToken, creationId });
+    instagramMediaId = published?.id;
+    if (!instagramMediaId) throw new Error('Instagram did not return a media ID.');
+  } catch (error) {
+    // A network interruption or server error can happen after Meta has accepted the post.
+    if (!error.response || error.response.status >= 500 || error.response.status === 408) {
+      error.uncertainCreationId = creationId;
+    }
+    throw error;
   }
 
+  // The media ID confirms publication. Missing metadata must never trigger another publish.
   const mediaDetails = await getMediaDetails({
     mediaId: instagramMediaId,
     accessToken,
-  });
+  }).catch(() => ({}));
 
   return {
     creationId,
     instagramMediaId,
-    permalink: mediaDetails.permalink || null,
-    mediaType: mediaDetails.media_type || mediaType,
+    permalink: mediaDetails?.permalink || null,
+    mediaType: mediaDetails?.media_type || mediaType,
   };
 };
 

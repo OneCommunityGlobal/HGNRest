@@ -1,13 +1,8 @@
 jest.mock('../../models/instagramScheduledPost', () => ({
   find: jest.fn(),
   create: jest.fn(),
-  findOne: jest.fn(),
+  findOneAndUpdate: jest.fn(),
   findOneAndDelete: jest.fn(),
-}));
-
-jest.mock('node:crypto', () => ({
-  ...jest.requireActual('crypto'),
-  randomUUID: jest.fn(() => 'fixed-uuid'),
 }));
 
 jest.mock('../../models/instagramPostHistory', () => ({
@@ -23,17 +18,10 @@ jest.mock('../../services/instagramServices', () => ({
   publishInstagramPost: jest.fn(),
 }));
 
-jest.mock('node:fs', () => ({
-  mkdirSync: jest.fn(),
-  writeFileSync: jest.fn(),
-}));
-
 jest.mock('../../services/saveMediaCloudinary', () => ({
   saveBase64Media: jest.fn(),
 }));
 
-const fs = require('node:fs');
-const crypto = require('node:crypto');
 const InstagramScheduledPost = require('../../models/instagramScheduledPost');
 const InstagramPostHistory = require('../../models/instagramPostHistory');
 const MetaToken = require('../../models/metaToken');
@@ -88,9 +76,6 @@ beforeEach(() => {
     ...ORIGINAL_ENV,
     INSTAGRAM_ACCOUNT_ID: 'ig-account-123',
   };
-  fs.mkdirSync.mockReturnValue(undefined);
-  fs.writeFileSync.mockReturnValue(undefined);
-  jest.spyOn(crypto, 'randomUUID').mockReturnValue('fixed-uuid');
   saveBase64Media.mockResolvedValue({
     mediaUrl: 'https://res.cloudinary.com/test/image/upload/instagram-autoposter/test-image.png',
     mediaType: 'IMAGE',
@@ -109,7 +94,6 @@ describe('createPost', () => {
     const req = buildReq();
     req.body.requestor = undefined;
     const res = buildRes();
-    console.log('req', req);
     await createPost(req, res);
 
     expect(res.status).toHaveBeenCalledWith(401);
@@ -267,8 +251,6 @@ describe('createPost', () => {
       mediaUrl: 'https://res.cloudinary.com/test/image/upload/instagram-autoposter/test-image.png',
       mediaType: 'IMAGE',
     });
-
-    console.log('CREATE CALL:', InstagramPostHistory.create.mock.calls);
 
     expect(InstagramPostHistory.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -505,7 +487,7 @@ describe('getScheduledPosts', () => {
 
     expect(findArg).toEqual(
       expect.objectContaining({
-        status: { $in: ['scheduled', 'publishing', 'failed'] },
+        status: { $in: ['scheduled', 'publishing', 'failed', 'review'] },
       }),
     );
 
@@ -697,13 +679,13 @@ describe('retryScheduledPost', () => {
   });
 
   test('returns 404 when the post does not exist or belongs to another user', async () => {
-    InstagramScheduledPost.findOne.mockResolvedValue(null);
+    InstagramScheduledPost.findOneAndUpdate.mockResolvedValue(null);
     const req = buildReq({ params: { id: VALID_POST_ID } });
     const res = buildRes();
 
     await retryScheduledPost(req, res);
 
-    const findArg = InstagramScheduledPost.findOne.mock.calls[0][0];
+    const findArg = InstagramScheduledPost.findOneAndUpdate.mock.calls[0][0];
     expect(findArg._id).toBe(VALID_POST_ID);
     expect(findArg.userId.toString()).toBe(VALID_USER_ID);
 
@@ -712,9 +694,8 @@ describe('retryScheduledPost', () => {
   });
 
   test('resets status to scheduled, clears lastError, saves, and returns 200', async () => {
-    const save = jest.fn().mockResolvedValue(undefined);
-    const post = { status: 'failed', lastError: 'IG container error', save };
-    InstagramScheduledPost.findOne.mockResolvedValue(post);
+    const post = { status: 'scheduled', lastError: null };
+    InstagramScheduledPost.findOneAndUpdate.mockResolvedValue(post);
 
     const req = buildReq({ params: { id: VALID_POST_ID } });
     const res = buildRes();
@@ -723,14 +704,17 @@ describe('retryScheduledPost', () => {
 
     expect(post.status).toBe('scheduled');
     expect(post.lastError).toBeNull();
-    expect(save).toHaveBeenCalled();
+    expect(InstagramScheduledPost.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', attempts: { $lt: 3 }, _id: VALID_POST_ID }),
+      { $set: { status: 'scheduled', lastError: null } },
+      { new: true },
+    );
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({ message: 'Post re-queued.', post });
   });
 
-  test('returns 500 when save() throws', async () => {
-    const save = jest.fn().mockRejectedValue(new Error('DB write failed'));
-    InstagramScheduledPost.findOne.mockResolvedValue({ status: 'failed', save });
+  test('returns 500 when the retry update fails', async () => {
+    InstagramScheduledPost.findOneAndUpdate.mockRejectedValue(new Error('DB write failed'));
 
     const req = buildReq({ params: { id: VALID_POST_ID } });
     const res = buildRes();
@@ -739,5 +723,113 @@ describe('retryScheduledPost', () => {
 
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({ error: 'DB write failed' });
+  });
+});
+
+test.each([null, { _id: VALID_POST_ID }])(
+  'edit keeps the original media and never deletes the post (%j)',
+  async (updated) => {
+    InstagramScheduledPost.findOneAndUpdate.mockResolvedValue(updated);
+    const req = buildReq({
+      params: { id: VALID_POST_ID },
+      body: {
+        caption: 'edited',
+        scheduledTime: futureDate(),
+        existingMediaUrl: 'https://example.org/ignore.jpg',
+      },
+    });
+    const res = buildRes();
+    await schedulePost(req, res);
+    expect(res.status).toHaveBeenCalledWith(updated ? 200 : 404);
+    const [filter, update] = InstagramScheduledPost.findOneAndUpdate.mock.calls[0];
+    expect(filter.userId.toString()).toBe(VALID_USER_ID);
+    expect(filter.status.$in).toEqual(['scheduled', 'failed']);
+    expect(update.$set).not.toHaveProperty('mediaUrl');
+    expect(InstagramScheduledPost.findOneAndDelete).not.toHaveBeenCalled();
+    expect(InstagramScheduledPost.create).not.toHaveBeenCalled();
+  },
+);
+
+test('returns success when history persistence fails after immediate publication', async () => {
+  MetaToken.findOne.mockResolvedValue({
+    accessToken: 'valid-token',
+    expiresAt: new Date(Date.now() + 60000),
+  });
+  publishInstagramPost.mockResolvedValueOnce({ instagramMediaId: 'published' });
+  InstagramPostHistory.create.mockRejectedValueOnce(new Error('history unavailable'));
+  const res = buildRes();
+  await createPost(
+    buildReq({ body: { caption: 'caption', media: { base64: VALID_MEDIA_BASE64 } } }),
+    res,
+  );
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ instagramMediaId: 'published' }));
+});
+
+test('does not upload replacement media for an invalid schedule ID', async () => {
+  const req = buildReq({
+    params: { id: 'bad' },
+    body: { caption: 'edited', media: { base64: VALID_MEDIA_BASE64 }, scheduledTime: futureDate() },
+  });
+  const res = buildRes();
+  await schedulePost(req, res);
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(saveBase64Media).not.toHaveBeenCalled();
+});
+
+test('applies the replacement media URL and type to the same scheduled post', async () => {
+  InstagramScheduledPost.findOneAndUpdate.mockResolvedValueOnce({ _id: VALID_POST_ID });
+  saveBase64Media.mockResolvedValueOnce({
+    mediaUrl: 'https://example.org/new.mp4',
+    mediaType: 'VIDEO',
+  });
+  const req = buildReq({
+    params: { id: VALID_POST_ID },
+    body: {
+      caption: 'edited',
+      media: { base64: 'data:video/mp4;base64,YWJj' },
+      scheduledTime: futureDate(),
+    },
+  });
+  const res = buildRes();
+  await schedulePost(req, res);
+  expect(res.status).toHaveBeenCalledWith(200);
+  const [filter, update] = InstagramScheduledPost.findOneAndUpdate.mock.calls[0];
+  expect(filter._id).toBe(VALID_POST_ID);
+  expect(update.$set).toMatchObject({
+    mediaUrl: 'https://example.org/new.mp4',
+    mediaType: 'VIDEO',
+  });
+});
+
+test.each([createPost, schedulePost])(
+  'rejects an oversized caption before uploading media',
+  async (handler) => {
+    const res = buildRes();
+    await handler(
+      buildReq({ body: { caption: 'a'.repeat(2201), media: { base64: VALID_MEDIA_BASE64 } } }),
+      res,
+    );
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(saveBase64Media).not.toHaveBeenCalled();
+  },
+);
+
+test('warns against reposting if the immediate publication outcome is unknown', async () => {
+  MetaToken.findOne.mockResolvedValue({
+    accessToken: 'valid-token',
+    expiresAt: new Date(Date.now() + 60000),
+  });
+  publishInstagramPost.mockRejectedValueOnce(
+    Object.assign(new Error('timeout'), { uncertainCreationId: 'container' }),
+  );
+  const res = buildRes();
+  await createPost(
+    buildReq({ body: { caption: 'caption', media: { base64: VALID_MEDIA_BASE64 } } }),
+    res,
+  );
+  expect(res.status).toHaveBeenCalledWith(502);
+  expect(res.json).toHaveBeenCalledWith({
+    error: expect.stringMatching(/Check Instagram before reposting/),
   });
 });

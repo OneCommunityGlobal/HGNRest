@@ -32,7 +32,7 @@ const InstagramScheduledPostSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ['scheduled', 'publishing', 'published', 'failed'],
+      enum: ['scheduled', 'publishing', 'published', 'failed', 'review'],
       default: 'scheduled',
       index: true,
     },

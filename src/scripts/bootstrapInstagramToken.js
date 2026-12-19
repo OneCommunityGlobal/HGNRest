@@ -1,19 +1,19 @@
-// scripts/seedInstagramToken.js
+const { encryptToken } = require('../services/instagramTokenStorage');
 require('dotenv').config();
 const mongoose = require('mongoose');
 const MetaToken = require('../models/metaToken');
 
 async function seed() {
+  const accessToken = encryptToken(process.env.INSTAGRAM_ACCESS_TOKEN);
+  const expiresInSeconds = Number(process.env.INSTAGRAM_TOKEN_TTL_SECONDS || 5184000);
+  if (!Number.isFinite(expiresInSeconds) || expiresInSeconds <= 0)
+    throw new Error('Invalid token lifetime.');
   const appName = process.env.appName || 'HGNRest';
   const uri = `mongodb+srv://${encodeURIComponent(process.env.user)}:${encodeURIComponent(process.env.password)}@${process.env.cluster}/${process.env.dbName}?retryWrites=true&w=majority&appName=${appName}`;
   await mongoose.connect(uri, {
     useNewUrlParser: true,
     useUnifiedTopology: true,
   });
-
-  // 👇 paste your token and how many seconds until it expires
-  const accessToken = process.env.INSTAGRAM_ACCESS_TOKEN;
-  const expiresInSeconds = 5184000; // 60 days, adjust if you know the real value; use 3600 for a short-lived token
 
   const expiresAt = new Date(Date.now() + expiresInSeconds * 1000);
 

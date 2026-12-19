@@ -6,15 +6,8 @@ cloudinary.config({
   api_secret: process.env.CLOUDINARY_API_SECRET,
 });
 
-/**
- * Drop-in replacement for the local-disk saveBase64Media — same input
- * (a { base64 } object with a data URI) and same output shape
- * ({ mediaUrl, mediaType }), so nothing in createPost/schedulePost needs
- * to change. Uploads directly to Cloudinary instead of writing to
- * uploads/instagram/ on local disk.
- */
 const saveBase64Media = async (media) => {
-  if (!media || !media.base64) {
+  if (typeof media?.base64 !== 'string' || !media.base64) {
     throw new Error('Media is required.');
   }
 
@@ -37,6 +30,8 @@ const saveBase64Media = async (media) => {
     throw new Error(`Cloudinary upload failed: ${err.message}`);
   }
 
+  if (!uploadResult?.secure_url?.startsWith('https://'))
+    throw new Error('Cloudinary returned no secure media URL.');
   return {
     mediaUrl: uploadResult.secure_url,
     mediaType: isVideo ? 'VIDEO' : 'IMAGE',

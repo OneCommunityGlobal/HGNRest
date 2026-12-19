@@ -2,6 +2,7 @@ jest.mock('axios');
 jest.mock('../../models/metaToken');
 
 const axios = require('axios');
+const { decryptToken } = require('../instagramTokenStorage');
 const MetaToken = require('../../models/metaToken');
 const refreshInstagramToken = require('../refreshInstagramToken');
 
@@ -12,6 +13,7 @@ describe('refreshInstagramToken', () => {
     jest.clearAllMocks();
     process.env = {
       ...OLD_ENV,
+      INSTAGRAM_TOKEN_KEY: Buffer.alloc(32, 1).toString('base64'),
       META_APP_ID: 'app-id-123',
       META_APP_SECRET: 'app-secret-456',
     };
@@ -73,6 +75,19 @@ describe('refreshInstagramToken', () => {
       );
     });
 
+    it('uses the selected Graph API version and decrypts a previously stored token', async () => {
+      process.env.META_GRAPH_API_VERSION = 'v24.0';
+      axios.get.mockResolvedValue({ data: { access_token: 'next-token', expires_in: 3600 } });
+      await refreshInstagramToken();
+      await refreshInstagramToken();
+      expect(axios.get).toHaveBeenLastCalledWith(
+        'https://graph.facebook.com/v24.0/oauth/access_token',
+        expect.objectContaining({
+          params: expect.objectContaining({ fb_exchange_token: 'next-token' }),
+        }),
+      );
+    });
+
     it('updates the token document with the new access token and saves it', async () => {
       axios.get.mockResolvedValue({
         data: { access_token: 'new-access-token', expires_in: 5184000 },
@@ -80,7 +95,8 @@ describe('refreshInstagramToken', () => {
 
       await refreshInstagramToken();
 
-      expect(tokenDoc.accessToken).toBe('new-access-token');
+      expect(tokenDoc.accessToken).not.toContain('new-access-token');
+      expect(decryptToken(tokenDoc.accessToken)).toBe('new-access-token');
       expect(tokenDoc.save).toHaveBeenCalledTimes(1);
     });
 
@@ -143,7 +159,8 @@ describe('refreshInstagramToken', () => {
       await expect(refreshInstagramToken()).rejects.toThrow('DB write failed');
 
       // The in-memory doc was still mutated before the failed save.
-      expect(tokenDoc.accessToken).toBe('new-access-token');
+      expect(tokenDoc.accessToken).not.toContain('new-access-token');
+      expect(decryptToken(tokenDoc.accessToken)).toBe('new-access-token');
     });
 
     it('overwrites a previously set accessToken, expiresAt, and lastRefreshedAt', async () => {

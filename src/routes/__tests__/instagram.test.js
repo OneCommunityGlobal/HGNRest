@@ -29,6 +29,7 @@ const user = { requestorId: 'user-1' };
 it.each([
   ['post', '/post'],
   ['post', '/schedule'],
+  ['patch', '/schedule/123'],
   ['get', '/schedule'],
   ['delete', '/schedule/123'],
   ['post', '/schedule/123/retry'],

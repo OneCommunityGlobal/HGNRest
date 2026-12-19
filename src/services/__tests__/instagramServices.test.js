@@ -215,6 +215,20 @@ describe('publishInstagramPost', () => {
     mediaType: 'IMAGE',
   };
 
+  it('keeps the published ID when the optional permalink lookup fails', async () => {
+    axios.post
+      .mockResolvedValueOnce({ data: { id: 'container1' } })
+      .mockResolvedValueOnce({ data: { id: 'media1' } });
+    axios.get
+      .mockResolvedValueOnce({ data: { status_code: 'FINISHED' } })
+      .mockRejectedValueOnce(new Error('timeout'));
+    await expect(publishInstagramPost(input)).resolves.toMatchObject({
+      instagramMediaId: 'media1',
+      permalink: null,
+    });
+    expect(axios.post).toHaveBeenCalledTimes(2);
+  });
+
   it('runs the full flow and returns the assembled result', async () => {
     axios.post
       .mockResolvedValueOnce({ data: { id: 'container1' } }) // createMediaContainer
@@ -256,6 +270,16 @@ describe('publishInstagramPost', () => {
       'Instagram did not return a creation ID.',
     );
     expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it('identifies an ambiguous timeout only after sending the publish request', async () => {
+    axios.post
+      .mockResolvedValueOnce({ data: { id: 'container1' } })
+      .mockRejectedValueOnce(new Error('timeout'));
+    axios.get.mockResolvedValueOnce({ data: { status_code: 'FINISHED' } });
+    await expect(publishInstagramPost(input)).rejects.toMatchObject({
+      uncertainCreationId: 'container1',
+    });
   });
 
   it('throws if no media ID is returned after publishing', async () => {
