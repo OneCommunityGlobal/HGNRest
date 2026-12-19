@@ -152,7 +152,7 @@ const jobsRouter = require('../routes/jobsRouter');
 const laborCostRouter = require('../routes/laborCostRouter');
 const jobAnalyticsRouter = require('../routes/jobAnalyticsRouter');
 const liveJournalPost = require('../models/liveJournalPost');
-
+const socialMediaRouter = require('../routes/socialMediaRouter');
 // const actionItemRouter = require('../routes/actionItemRouter')(actionItem);
 // const actionItemRouter = require('../routes/actionItemRouter')(actionItem);
 // const actionItemRouter = require('../routes/actionItemRouter')(actionItem);
@@ -779,6 +779,8 @@ module.exports = function (app) {
   app.use('/api/kitchenandinventory/recipes', recipeRouter);
 
   app.use('/api/analytics', analyticsRouter);
+
+  app.use('/api/social', socialMediaRouter);
 
   // Kitchen and Inventory - Garden Management
   app.use('/api/kitchenandinventory/gardenmanagement/calendar', gardenCalendarRouter);
