@@ -24,7 +24,8 @@ const requireYoutubePermission = async (req, res, next) => {
     if (!hasPermissionToPost) {
       return res.status(403).json({
         success: false,
-        message: 'You do not have permission to post content to YouTube. Please contact your administrator.',
+        message:
+          'You do not have permission to post content to YouTube. Please contact your administrator.',
       });
     }
 
