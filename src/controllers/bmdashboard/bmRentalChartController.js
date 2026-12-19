@@ -17,6 +17,15 @@ const endOfDay = (date) => {
   return end;
 };
 
+// Mongo date filter for an optional start/end day; the end day is included in full.
+const buildDateRangeMatch = (startDate, endDate) => {
+  if (!startDate && !endDate) return null;
+  const range = {};
+  if (startDate) range.$gte = new Date(startDate);
+  if (endDate) range.$lte = endOfDay(new Date(endDate));
+  return range;
+};
+
 // A rental runs from rentedOnDate until it is returned. Items still out have no end yet;
 // returned items without a return date fall back to their due date.
 const overlapsRange = (item, start, end) => {
@@ -53,6 +62,17 @@ const bmRentalChartController = function () {
       }),
     );
     return results.flat();
+  };
+
+  // Rental item's type name, or the 400/404 error to send back.
+  const resolveRentalItemName = async (item, projectId) => {
+    if (!mongoose.Types.ObjectId.isValid(item)) {
+      return { status: 400, error: 'Invalid item' };
+    }
+    const itemFilter = projectId ? { _id: item, project: projectId } : { _id: item };
+    const [rentalItem] = await findRentalItems(itemFilter);
+    const name = rentalItem?.itemType?.name;
+    return name ? { name } : { status: 404, error: 'Rental item not found' };
   };
 
   const getAllRentalCosts = async (req, res) => {
@@ -102,46 +122,19 @@ const bmRentalChartController = function () {
         };
       }
 
-      if (startDate || endDate) {
-        match.date = {};
-
-        if (startDate) {
-          match.date.$gte = new Date(startDate);
-        }
-
-        if (endDate) {
-          const end = new Date(endDate);
-          end.setUTCHours(23, 59, 59, 999);
-          match.date.$lte = end;
-        }
+      const dateRange = buildDateRangeMatch(startDate, endDate);
+      if (dateRange) {
+        match.date = dateRange;
       }
 
       // Optional tool/equipment filter. Rental costs are stored by tool name, so the
       // item's type name is what gets matched.
       if (item) {
-        if (!mongoose.Types.ObjectId.isValid(item)) {
-          return res.status(400).json({
-            success: false,
-            error: 'Invalid item',
-          });
+        const resolved = await resolveRentalItemName(item, projectId);
+        if (resolved.error) {
+          return res.status(resolved.status).json({ success: false, error: resolved.error });
         }
-
-        const itemFilter = { _id: item };
-        if (projectId) {
-          itemFilter.project = projectId;
-        }
-
-        const [rentalItem] = await findRentalItems(itemFilter);
-        const itemName = rentalItem?.itemType?.name;
-
-        if (!itemName) {
-          return res.status(404).json({
-            success: false,
-            error: 'Rental item not found',
-          });
-        }
-
-        match.toolName = itemName;
+        match.toolName = resolved.name;
       }
 
       const data = await RentalChart.aggregate([
