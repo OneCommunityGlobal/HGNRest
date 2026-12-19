@@ -17,6 +17,7 @@ eventRouter.get(
 eventRouter.get('/events', requireCommunityEventAccess, eventsController.getEvents);
 eventRouter.post('/events', requireCommunityEventAccess, eventsController.createEvent);
 eventRouter.get('/events/:id', requireCommunityEventAccess, eventsController.getEventById);
+eventRouter.patch('/events/:id', requireCommunityEventAccess, eventsController.updateEvent);
 eventRouter.post(
   '/events/:id/register',
   requireCommunityEventAccess,
