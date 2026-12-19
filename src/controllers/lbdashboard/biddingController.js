@@ -1,13 +1,15 @@
 const mongoose = require('mongoose');
+
+const DEFAULT_PAGE_SIZE = 10;
 // const { fetchImagesFromAzureBlobStorage, saveImagestoAzureBlobStorage } = require('../../utilities/AzureBlobImages');
 // const userProfile = require('../../models/userProfile');
 
 const biddingController = (Bidding) => {
   const getBidListings = async (req, res) => {
     try {
-      const page = req.headers.page || 1;
-      const size = req.headers.size || 10;
-      const { village } = req.headers;
+      const page = req.query.page || req.headers.page || 1;
+      const size = req.query.size || req.headers.size || DEFAULT_PAGE_SIZE;
+      const village = req.query.village || req.headers.village;
 
       const pageNum = parseInt(page, 10);
       const sizeNum = parseInt(size, 10);
@@ -90,8 +92,8 @@ const biddingController = (Bidding) => {
 
   const getBidListingById = async (req, res) => {
     try {
-      const { id } = req.headers;
-      if (!id) return res.status(400).json({ error: 'Missing listing id in header' });
+      const id = req.query.id || req.headers.id;
+      if (!id) return res.status(400).json({ error: 'Missing listing id' });
       if (!mongoose.Types.ObjectId.isValid(id)) {
         return res.status(400).json({ error: 'Invalid listing id' });
       }
@@ -100,7 +102,7 @@ const biddingController = (Bidding) => {
         .populate([
           { path: 'createdBy', select: '_id firstName lastName' },
           { path: 'updatedBy', select: '_id firstName lastName' },
-          { path: 'villages' },
+          { path: 'village', select: 'name amenities' },
         ])
         .lean();
       if (!listing) {
