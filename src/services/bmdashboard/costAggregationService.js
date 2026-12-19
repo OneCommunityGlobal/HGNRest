@@ -232,4 +232,5 @@ function triggerProjectAggregation(projectId) {
 module.exports = {
   runCostAggregation,
   triggerProjectAggregation,
+  calculateProjectLaborCost,
 };

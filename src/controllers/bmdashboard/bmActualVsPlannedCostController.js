@@ -1,98 +1,95 @@
+const mongoose = require('mongoose');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
+const BuildingTool = require('../../models/bmdashboard/buildingTool');
+const Expenditure = require('../../models/bmdashboard/expenditure');
+const logger = require('../../startup/logger');
+const {
+  getMaterialPurchaseCostByProject,
+} = require('../../services/bmdashboard/materialPurchaseCostService');
+const { calculateProjectLaborCost } = require('../../services/bmdashboard/costAggregationService');
+
+// Fixed order so the chart and category dropdown never reshuffle between loads.
+const CATEGORIES = ['Labor', 'Equipment', 'Materials'];
+
+/**
+ * Equipment cost from approved tool purchases (quantity x unit price).
+ * Same rule as bmFinancialController.calculateToolsCost, so it matches the Financials cards.
+ */
+function sumApprovedToolPurchases(tools) {
+  return tools.reduce((total, tool) => {
+    const records = Array.isArray(tool.purchaseRecord) ? tool.purchaseRecord : [];
+    return (
+      total +
+      records.reduce((sum, record) => {
+        if ((record.status || '').trim().toLowerCase() !== 'approved') return sum;
+        return sum + (record.quantity || 0) * (record.unitPrice || 0);
+      }, 0)
+    );
+  }, 0);
+}
+
+/**
+ * Planned amounts per category from the Expenditure collection (type 'planned').
+ * Categories with no planned records are left out of the map.
+ */
+async function getPlannedCostByCategory(projectObjectId) {
+  const rows = await Expenditure.aggregate([
+    { $match: { projectId: projectObjectId, type: 'planned' } },
+    { $group: { _id: '$category', amount: { $sum: '$amount' } } },
+  ]);
+  return new Map(rows.map((row) => [row._id, row.amount]));
+}
 
 const getExpensesByProject = async (req, res) => {
   const { projectId } = req.params;
 
+  if (!mongoose.Types.ObjectId.isValid(projectId)) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
   try {
-    // Fetch project data directly from the database
     const project = await BuildingProject.findById(projectId).lean();
 
     if (!project) {
       return res.status(404).json({ error: 'Project not found' });
     }
 
-    // Extract members and hours worked
-    const members = project.members || [];
-    const hoursWorked = members.reduce((sum, member) => sum + member.hours, 0);
-    const numMembers = members.length;
+    const projectObjectId = new mongoose.Types.ObjectId(projectId);
 
-    // Placeholder for equipment and material data (randomized for cases where data is zero)
-    const unitMaterialCost = 10; // Assume each unit costs $10
-    const unitRentalRate = 50; // Assume $50 per day rental rate
+    const [materialRows, tools, plannedByCategory] = await Promise.all([
+      getMaterialPurchaseCostByProject({ projectIds: [projectId] }),
+      BuildingTool.find({ project: projectObjectId }).select('purchaseRecord').lean(),
+      getPlannedCostByCategory(projectObjectId),
+    ]);
 
-    // Calculate material cost (sum of all materials' quantity * unit cost)
-    const totalMaterialsCost =
-      project.materials?.reduce((acc, mat) => {
-        const quantity = mat.stockBought || Math.floor(Math.random() * 50) + 1;
-        return acc + quantity * unitMaterialCost;
-      }, 0) || Math.floor(Math.random() * 1000) + 500;
+    const actualByCategory = {
+      Labor: calculateProjectLaborCost(project),
+      Equipment: sumApprovedToolPurchases(tools),
+      Materials: materialRows.reduce((sum, row) => sum + (row.totalCost || 0), 0),
+    };
 
-    // Calculate equipment cost (rental rate * number of days rented)
-    const totalEquipmentCost =
-      project.materials?.reduce((acc, mat) => {
-        const rentalDays =
-          mat.purchaseRecord?.reduce((total, record) => {
-            if (record.estUsageTime) {
-              const days =
-                parseInt(record.estUsageTime.split(' ')[0], 10) ||
-                Math.floor(Math.random() * 30) + 1;
-              return total + days;
-            }
-            return total;
-          }, 0) || Math.floor(Math.random() * 30) + 1;
-        return acc + rentalDays * unitRentalRate;
-      }, 0) || Math.floor(Math.random() * 2000) + 1000;
+    // No planned record for a category means 0, never an estimate.
+    const breakdown = CATEGORIES.map((category) => ({
+      category,
+      actualCost: actualByCategory[category],
+      plannedCost: plannedByCategory.get(category) || 0,
+    }));
 
-    // Calculate labor cost
-    const baseRate = 20;
-    const adjustmentFactor = Math.max(0.5, 1 - 0.01 * numMembers);
-    const laborCost = baseRate * hoursWorked * numMembers * adjustmentFactor;
+    const totalActualCost = breakdown.reduce((sum, item) => sum + item.actualCost, 0);
+    const totalPlannedCost = breakdown.reduce((sum, item) => sum + item.plannedCost, 0);
 
-    // Calculate total actual cost
-    const totalActualCost = totalMaterialsCost + totalEquipmentCost + laborCost;
-
-    // Predict the planned cost with adjusted coefficients
-    const coefMaterials = 0.8; // Reduced coefficient for materials
-    const coefEquipment = 0.7; // Reduced coefficient for equipment
-    const coefMembers = 0.4; // Reduced coefficient for members
-    const coefHours = 0.6; // Reduced coefficient for hours
-    const intercept = 1000; // Reduced baseline cost
-
-    const predictedCost =
-      intercept +
-      coefMaterials * totalMaterialsCost +
-      coefEquipment * totalEquipmentCost +
-      coefMembers * numMembers +
-      coefHours * hoursWorked;
-
-    // Ensure planned cost is not greater than actual cost
-    const totalPlannedCost = Math.min(predictedCost, totalActualCost);
-
-    // Prepare the response
-    const responsePayload = {
+    return res.status(200).json({
       projectId,
       projectName: project.name,
       totalActualCost,
       totalPlannedCost,
-      breakdown: [
-        { category: 'Labor', actualCost: laborCost, plannedCost: totalPlannedCost * 0.4 },
-        {
-          category: 'Equipment',
-          actualCost: totalEquipmentCost,
-          plannedCost: totalPlannedCost * 0.3,
-        },
-        {
-          category: 'Materials',
-          actualCost: totalMaterialsCost,
-          plannedCost: totalPlannedCost * 0.3,
-        },
-      ],
-    };
-
-    res.json(responsePayload);
+      breakdown,
+    });
   } catch (error) {
-    console.error('Error fetching project expenses:', error.message);
-    res.status(500).json({ error: 'Internal Server Error' });
+    logger.logException(error, 'bmActualVsPlannedCostController.getExpensesByProject', {
+      projectId,
+    });
+    return res.status(500).json({ error: 'Internal Server Error' });
   }
 };
 

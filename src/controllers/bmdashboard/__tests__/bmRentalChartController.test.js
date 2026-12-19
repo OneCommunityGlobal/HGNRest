@@ -417,6 +417,41 @@ describe('bmRentalChartController', () => {
       ]);
     });
 
+    it('returns projects in a stable order sorted by project name', async () => {
+      const ids = ['a1', 'a2', 'a3', 'a4'];
+      mockRentalAggregate.mockResolvedValue(
+        ['a3', 'a1', 'a4', 'a2'].map((id) => ({
+          _id: id,
+          rentedToolsCost: 10,
+          totalToolsCost: 20,
+        })),
+      );
+
+      mongoose.Types.ObjectId.isValid.mockReturnValue(true);
+
+      const names = { a1: 'Project 7', a2: 'Project 4', a3: 'Project 10', a4: 'Project 4' };
+      mockBuildingProjectFind.mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest
+            .fn()
+            .mockResolvedValue(ids.map((id) => ({ _id: { toString: () => id }, name: names[id] }))),
+        }),
+      });
+
+      const res = makeRes();
+
+      await controller.getToolsCostBreakdown({ query: {} }, res);
+
+      const pipeline = mockRentalAggregate.mock.calls[0][0];
+      expect(pipeline[pipeline.length - 1]).toEqual({ $sort: { _id: 1 } });
+      expect(res.json.mock.calls[0][0].map((item) => item.projectId)).toEqual([
+        'a2',
+        'a4',
+        'a1',
+        'a3',
+      ]);
+    });
+
     it('returns 500 when tool cost aggregation fails', async () => {
       mockRentalAggregate.mockRejectedValue(new Error('Aggregation failed'));
 
