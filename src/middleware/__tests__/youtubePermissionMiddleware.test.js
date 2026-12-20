@@ -81,7 +81,8 @@ describe('YouTube Permission Middleware', () => {
       expect(res.status).toHaveBeenCalledWith(403);
       expect(res.json).toHaveBeenCalledWith({
         success: false,
-        message: 'You do not have permission to post content to YouTube. Please contact your administrator.',
+        message:
+          'You do not have permission to post content to YouTube. Please contact your administrator.',
       });
       expect(next).not.toHaveBeenCalled();
     });

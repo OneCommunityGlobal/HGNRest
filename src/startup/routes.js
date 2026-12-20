@@ -401,9 +401,9 @@ console.log('PlannedCostRouter loaded:', plannedCostRouter ? 'success' : 'failed
 const projectCostRouter = require('../routes/bmdashboard/projectCostRouter')(projectCost);
 
 const tagRouter = require('../routes/tagRouter')(tag);
-const educatorRouter = require('../routes/educatorRouter');
 const atomRouter = require('../routes/atomRouter');
 const intermediateTaskRouter = require('../routes/intermediateTaskRouter');
+const educatorRouter = require('../routes/educatorRouter');
 const savedFilterRouter = require('../routes/savedFilterRouter')(savedFilter);
 // lbdashboard
 const bidTermsRouter = require('../routes/lbdashboard/bidTermsRouter');
@@ -490,6 +490,9 @@ const resourceRequestRouter = require('../routes/resourceRequestRouter')(
   resourceRequestController,
 );
 
+//education portal
+
+const studentTasksRouter = require('../routes/studentTasksRouter')();
 const gardenCalendarRouter = require('../routes/gardenManagement/gardenCalendarRouter');
 const seedInventoryRouter = require('../routes/gardenManagement/seedInventoryRouter');
 const seedOrderRouter = require('../routes/gardenManagement/seedOrderRouter');
@@ -617,6 +620,8 @@ module.exports = function (app) {
   app.use('/api/popularity-enhanced', popularityEnhancedRoutes);
   app.use('/api', jobHitsAndApplicationsRoutes);
   app.use('/api/analytics', applicationTimeRoutes);
+
+  app.use('/api/studentTasks', studentTasksRouter);
 
   // bm dashboard
   app.use('/api/bm', bmLoginRouter);
@@ -775,8 +780,6 @@ module.exports = function (app) {
   app.use('/api/student/profile', educationProfileRouter);
 
   app.use('/api', materialCostRouter);
-
-  app.use('/api/lp', lessonPlanSubmissionRouter);
 
   app.use('/api/kitchenandinventory/recipes', recipeRouter);
 

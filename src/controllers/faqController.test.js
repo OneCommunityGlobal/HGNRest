@@ -52,6 +52,7 @@ describe('FAQ Controller', () => {
 
       expect(FAQ.find).toHaveBeenCalledWith({
         question: { $regex: 'findme', $options: 'i' },
+        eventId: null,
       });
       expect(FAQ.find().limit).toHaveBeenCalledWith(5);
       expect(mockRes.status).toHaveBeenCalledWith(200);
@@ -87,7 +88,8 @@ describe('FAQ Controller', () => {
 
       await faqController.getAllFAQs(mockReq, mockRes);
 
-      expect(FAQ.find).toHaveBeenCalled();
+      // site-wide list only: event FAQs (eventId set) are excluded
+      expect(FAQ.find).toHaveBeenCalledWith({ eventId: null });
       expect(FAQ.find().sort).toHaveBeenCalledWith({ createdAt: 1 });
       expect(mockRes.status).toHaveBeenCalledWith(200);
       expect(mockRes.json).toHaveBeenCalledWith(mockFAQs);
