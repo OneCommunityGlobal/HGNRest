@@ -55,8 +55,14 @@ const makeEvent = (overrides = {}) => {
     waitlist: [],
     ...overrides,
   };
-  event.set = jest.fn((field, value) => {
-    event[field] = field === 'date' ? new Date(value) : value;
+  // Mimic the Mongoose document setter, which casts assigned strings to Date
+  let eventDate = event.date;
+  Object.defineProperty(event, 'date', {
+    enumerable: true,
+    get: () => eventDate,
+    set: (value) => {
+      eventDate = new Date(value);
+    },
   });
   event.save = jest.fn().mockResolvedValue(event);
   event.toObject = jest.fn(() => ({ ...event }));
@@ -422,33 +428,9 @@ describe('eventController waitlist', () => {
   });
 
   describe('updateEvent', () => {
-    beforeEach(() => {
-      req.params.id = EVENT_ID;
-      req.body.requestor = { role: 'Owner' };
-    });
-
-    it('rejects requestors without an editor role', async () => {
-      req.body.requestor = { role: 'Volunteer' };
-      await eventController.updateEvent(req, res);
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(Event.findById).not.toHaveBeenCalled();
-    });
-
-    it('rejects an invalid event id', async () => {
-      req.params.id = 'bad';
-      await eventController.updateEvent(req, res);
-      expect(res.status).toHaveBeenCalledWith(400);
-    });
-
-    it('returns 404 when the event does not exist', async () => {
-      Event.findById.mockResolvedValue(null);
-      await eventController.updateEvent(req, res);
-      expect(res.status).toHaveBeenCalledWith(404);
-    });
-
     it('rejects a capacity lower than the current attendees', async () => {
       const event = makeEvent({ maxAttendees: 3, currentAttendees: 3 });
-      Event.findById.mockResolvedValue(event);
+      req.communityEvent = event;
       req.body.maxAttendees = 2;
 
       await eventController.updateEvent(req, res);
@@ -465,7 +447,7 @@ describe('eventController waitlist', () => {
         waitlist: [{ userId: waiting._id }],
         maxAttendees: 1,
       });
-      Event.findById.mockResolvedValue(event);
+      req.communityEvent = event;
       mockUsers([registered, waiting]);
       req.body.isActive = false;
       req.body.maxAttendees = 5;
@@ -485,14 +467,13 @@ describe('eventController waitlist', () => {
     it('notifies users with the new schedule when the date changes', async () => {
       const registered = makeUser('Reg');
       const event = makeEvent({ resources: [{ name: 'Reg', userID: registered._id }] });
-      Event.findById.mockResolvedValue(event);
+      req.communityEvent = event;
       mockUsers([registered]);
       req.body.date = '2031-02-03T18:00:00Z';
       req.body.ignored = 'not applied';
 
       await eventController.updateEvent(req, res);
 
-      expect(event.set).toHaveBeenCalledTimes(1);
       expect(event.ignored).toBeUndefined();
       expect(emailSubjects()).toEqual(['Garden Day has been rescheduled']);
       expect(emailSender.mock.calls[0][2]).toContain('Monday, Feb 3, 2031 10:00 AM - 11:00 AM');
@@ -501,7 +482,7 @@ describe('eventController waitlist', () => {
     it('promotes waitlisted users when capacity increases without a reschedule email', async () => {
       const waiting = makeUser('Wait');
       const event = makeEvent({ waitlist: [{ userId: waiting._id }], startTime: undefined });
-      Event.findById.mockResolvedValue(event);
+      req.communityEvent = event;
       mockUsers([waiting]);
       req.body.maxAttendees = 2;
 
@@ -514,7 +495,7 @@ describe('eventController waitlist', () => {
 
     it('logs notification failures without failing the update', async () => {
       const event = makeEvent({ resources: [{ name: 'Reg', userID: id() }] });
-      Event.findById.mockResolvedValue(event);
+      req.communityEvent = event;
       User.find.mockReturnValue({ select: jest.fn().mockRejectedValue(new Error('mail db')) });
       req.body.isActive = false;
 
@@ -529,7 +510,7 @@ describe('eventController waitlist', () => {
       const validationError = new Error('bad type');
       validationError.name = 'ValidationError';
       event.save.mockRejectedValue(validationError);
-      Event.findById.mockResolvedValue(event);
+      req.communityEvent = event;
       req.body.type = 'Party';
 
       await eventController.updateEvent(req, res);
@@ -538,7 +519,9 @@ describe('eventController waitlist', () => {
     });
 
     it('returns 500 on unexpected errors', async () => {
-      Event.findById.mockRejectedValue(new Error('db down'));
+      const event = makeEvent();
+      event.save.mockRejectedValue(new Error('db down'));
+      req.communityEvent = event;
       await eventController.updateEvent(req, res);
       expect(res.status).toHaveBeenCalledWith(500);
     });

@@ -5,6 +5,11 @@ const Event = require('../models/event');
 const User = require('../models/userProfile');
 const emailSender = require('../utilities/emailSender');
 const logger = require('../startup/logger');
+const {
+  getRequestor,
+  canManageEvent,
+  canManageEventResource,
+} = require('../utilities/communityEventAuthorization');
 
 const updateEventStatus = (event) => {
   if (event.currentAttendees === 0) return 'New';
@@ -17,22 +22,6 @@ const updateEventStatus = (event) => {
 const VALID_TYPES = new Set(['Workshop', 'Meeting', 'Webinar', 'Social Gathering']);
 const VALID_LOCATIONS = new Set(['Virtual', 'In person', 'TBD']);
 const VALID_SORT_FIELDS = new Set(['date', 'title', 'type', 'location', 'currentAttendees']);
-const EVENT_EDITOR_ROLES = new Set(['Owner', 'Administrator']);
-const UPDATABLE_FIELDS = [
-  'title',
-  'type',
-  'location',
-  'date',
-  'startTime',
-  'endTime',
-  'description',
-  'organizer',
-  'organizerLogo',
-  'coverImage',
-  'maxAttendees',
-  'isActive',
-];
-
 const getRequestorId = (req) => req.body?.requestor?.requestorId || req.user?.requestorId;
 
 const hasTimeChanged = (next, previous) => {
@@ -302,9 +291,46 @@ const getEventTypes = async (req, res) => {
   }
 };
 
+// Fields an event manager may change through PUT /events/:id. Ownership (createdBy),
+// registrations (`resources`), attendee counts, the waitlist and managed resources (their own
+// routes) are never taken from this body.
+const EDITABLE_EVENT_FIELDS = [
+  'title',
+  'type',
+  'location',
+  'startTime',
+  'endTime',
+  'date',
+  'description',
+  'organizer',
+  'organizerLogo',
+  'coverImage',
+  'maxAttendees',
+  'isActive',
+];
+
+// Managed-resource fields: event managers may set all of them (including the assignment);
+// the assigned Resource Manager may only update the item's state, not rename or reassign it.
+const MANAGER_RESOURCE_FIELDS = ['name', 'type', 'quantity', 'status', 'notes', 'managedBy'];
+const ASSIGNEE_RESOURCE_FIELDS = ['quantity', 'status', 'notes'];
+
+const pickFields = (source, fields) =>
+  fields.reduce((picked, field) => {
+    if (source && Object.prototype.hasOwnProperty.call(source, field)) {
+      picked[field] = source[field];
+    }
+    return picked;
+  }, {});
+
+// Fields a client may set when creating an event. Ownership (createdBy), attendee counts, the
+// waitlist, registrations and managed resources are server-controlled.
+const CREATABLE_EVENT_FIELDS = [...EDITABLE_EVENT_FIELDS, 'status'];
+
 const createEvent = async (req, res) => {
   try {
-    const newEvent = new Event(req.body);
+    const requestor = getRequestor(req);
+    const eventData = pickFields(req.body, CREATABLE_EVENT_FIELDS);
+    const newEvent = new Event({ ...eventData, createdBy: requestor?.requestorId });
     const savedEvent = await newEvent.save();
     res.status(201).json(savedEvent);
   } catch (error) {
@@ -315,20 +341,20 @@ const createEvent = async (req, res) => {
   }
 };
 
+// PUT and PATCH /events/:id. The route's requireEventManager middleware has already loaded the
+// event into req.communityEvent and confirmed the requestor may manage it.
 const updateEvent = async (req, res) => {
-  const { id } = req.params;
-
-  if (!EVENT_EDITOR_ROLES.has(req.body?.requestor?.role)) {
-    return res.status(403).json({ error: 'You are not authorized to update events' });
-  }
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    return res.status(400).json({ error: 'Invalid eventId' });
-  }
-
   try {
-    const event = await Event.findById(id);
-    if (!event) {
-      return res.status(404).json({ error: 'Event not found' });
+    const event = req.communityEvent;
+    const updates = pickFields(req.body, EDITABLE_EVENT_FIELDS);
+    if (updates.maxAttendees !== undefined) {
+      const maxAttendees = Number(updates.maxAttendees);
+      const currentAttendees = event.currentAttendees || 0;
+      if (Number.isFinite(maxAttendees) && maxAttendees < currentAttendees) {
+        return res.status(400).json({
+          error: `maxAttendees cannot be less than the ${currentAttendees} attendee(s) already registered`,
+        });
+      }
     }
 
     const previous = {
@@ -337,16 +363,7 @@ const updateEvent = async (req, res) => {
       endTime: event.endTime,
       isActive: event.isActive,
     };
-
-    UPDATABLE_FIELDS.forEach((field) => {
-      if (req.body[field] !== undefined) event.set(field, req.body[field]);
-    });
-
-    if (event.maxAttendees < event.currentAttendees) {
-      return res
-        .status(400)
-        .json({ error: 'maxAttendees cannot be lower than the current number of attendees' });
-    }
+    Object.assign(event, updates);
 
     const wasCancelled = previous.isActive && !event.isActive;
     const wasRescheduled =
@@ -367,12 +384,101 @@ const updateEvent = async (req, res) => {
     }
     await sendWaitlistNotification(promotedUsers, savedEvent);
 
-    res.status(200).json(savedEvent);
+    return res.status(200).json(savedEvent);
   } catch (error) {
     if (error.name === 'ValidationError' || error.name === 'CastError') {
       return res.status(400).json({ error: 'Invalid event data', details: error.message });
     }
-    res.status(500).json({ error: 'Failed to update event', details: error.message });
+    return res.status(500).json({ error: 'Failed to update event', details: error.message });
+  }
+};
+
+const sendResourceError = (res, error, action) => {
+  if (error.name === 'ValidationError' || error.name === 'CastError') {
+    return res.status(400).json({ error: 'Invalid resource data', details: error.message });
+  }
+  return res.status(500).json({ error: `Failed to ${action} resource`, details: error.message });
+};
+
+const isValidAssignee = (value) =>
+  value === null || value === '' || mongoose.Types.ObjectId.isValid(value);
+
+// POST /events/:id/managed-resources — guarded by requireEventManager('id').
+const addManagedResource = async (req, res) => {
+  try {
+    const fields = pickFields(req.body, MANAGER_RESOURCE_FIELDS);
+    if (!fields.name || typeof fields.name !== 'string' || !fields.name.trim()) {
+      return res.status(400).json({ error: 'name is required' });
+    }
+    if (fields.managedBy !== undefined && !isValidAssignee(fields.managedBy)) {
+      return res.status(400).json({ error: 'managedBy must be a user id' });
+    }
+    if (fields.managedBy === '') fields.managedBy = null;
+    const event = req.communityEvent;
+    event.managedResources.push(fields);
+    await event.save();
+    return res.status(201).json(event.managedResources[event.managedResources.length - 1]);
+  } catch (error) {
+    return sendResourceError(res, error, 'add');
+  }
+};
+
+// PUT /events/:id/managed-resources/:resourceId — event managers (any field), or the Resource
+// Manager the item is assigned to (state fields only). Everyone else gets 403, including
+// Resource Managers of other items or other events.
+const updateManagedResource = async (req, res) => {
+  try {
+    const { id, resourceId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(resourceId)) {
+      return res.status(400).json({ error: 'Invalid event or resource id' });
+    }
+    const event = await Event.findById(id);
+    if (!event) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+    const resource = event.managedResources.id(resourceId);
+    if (!resource) {
+      return res.status(404).json({ error: 'Resource not found on this event' });
+    }
+    const requestor = getRequestor(req);
+    let allowedFields = null;
+    if (await canManageEvent(requestor, event)) {
+      allowedFields = MANAGER_RESOURCE_FIELDS;
+    } else if (await canManageEventResource(requestor, event, resource)) {
+      allowedFields = ASSIGNEE_RESOURCE_FIELDS;
+    }
+    if (!allowedFields) {
+      return res.status(403).json({ error: 'You can only manage resources assigned to you' });
+    }
+    const updates = pickFields(req.body, allowedFields);
+    if (updates.managedBy !== undefined && !isValidAssignee(updates.managedBy)) {
+      return res.status(400).json({ error: 'managedBy must be a user id' });
+    }
+    if (updates.managedBy === '') updates.managedBy = null;
+    Object.assign(resource, updates);
+    await event.save();
+    return res.status(200).json(resource);
+  } catch (error) {
+    return sendResourceError(res, error, 'update');
+  }
+};
+
+// DELETE /events/:id/managed-resources/:resourceId — guarded by requireEventManager('id').
+const removeManagedResource = async (req, res) => {
+  try {
+    const { resourceId } = req.params;
+    const event = req.communityEvent;
+    const resource = mongoose.Types.ObjectId.isValid(resourceId)
+      ? event.managedResources.id(resourceId)
+      : null;
+    if (!resource) {
+      return res.status(404).json({ error: 'Resource not found on this event' });
+    }
+    event.managedResources.pull(resource._id);
+    await event.save();
+    return res.status(200).json({ message: 'Resource removed' });
+  } catch (error) {
+    return sendResourceError(res, error, 'remove');
   }
 };
 
@@ -575,6 +681,9 @@ module.exports = {
   getEventTypes,
   createEvent,
   updateEvent,
+  addManagedResource,
+  updateManagedResource,
+  removeManagedResource,
   registerForEvent,
   unregisterFromEvent,
   joinWaitlist,

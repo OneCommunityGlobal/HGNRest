@@ -9,6 +9,7 @@ const { app, logger } = require('./app');
 const TimerWebsockets = require('./websockets').default;
 const MessagingWebSocket = require('./websockets/lbMessaging/messagingSocket').default;
 const emailProcessor = require('./services/announcements/emails/emailProcessor');
+const { reloadPendingImgurPosts } = require('./controllers/imgurPostController');
 require('./startup/db')();
 // const { initializeLiveJournalScheduler } = require('./utilities/liveJournalScheduler');
 // initializeLiveJournalScheduler();
@@ -19,11 +20,15 @@ require('./jobs/analyticsAggregation').scheduleDaily();
 require('./jobs/jobApplicationRetentionJob').startJobApplicationRetentionJob();
 require('./cronjobs/bidWinnerJobs')();
 require('./cronjobs/mastodonScheduleJob').startMastodonScheduleJob();
+require('./cronjobs/weeklyOrgSummaryJob').startWeeklyOrgSummaryJob();
 
-// Process pending and stuck emails on startup (only after DB is connected)
+// Process pending and stuck emails and reload pending scheduled Imgur posts on startup
 mongoose.connection.once('connected', () => {
   emailProcessor.processPendingAndStuckEmails().catch((error) => {
     logger.logException(error, 'Error processing pending emails on startup');
+  });
+  reloadPendingImgurPosts().catch((error) => {
+    logger.logException(error, 'Error reloading pending Imgur scheduled posts on startup');
   });
 });
 
