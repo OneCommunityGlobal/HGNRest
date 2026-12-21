@@ -28,6 +28,18 @@ describe('Material stock integrity', () => {
     controller = createController(model);
   });
 
+  it.each([null, 123, {}, [id], 'abcdefghijkl'])(
+    'rejects invalid ID %p before lookup',
+    async (value) => {
+      const res = response();
+      const body = payload({ material: { _id: value } });
+      await controller.bmPostMaterialUpdateRecord({ body }, res);
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(model.findOne).not.toHaveBeenCalled();
+      expect(model.updateOne).not.toHaveBeenCalled();
+    },
+  );
+
   it('ignores forged browser totals and guards every saved stock field', async () => {
     const res = response();
     await controller.bmPostMaterialUpdateRecord({ body: payload() }, res);
@@ -152,7 +164,7 @@ describe('Material stock integrity', () => {
   it('rejects duplicate material IDs in one bulk request', async () => {
     const res = response();
     await controller.bmPostMaterialUpdateBulk(
-      { body: { upadateMaterials: [payload(), payload()] } },
+      { body: { upadateMaterials: [payload(), payload({ material: { _id: id.toUpperCase() } })] } },
       res,
     );
     expect(res.status).toHaveBeenCalledWith(400);

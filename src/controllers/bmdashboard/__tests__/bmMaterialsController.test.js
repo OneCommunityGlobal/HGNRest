@@ -696,7 +696,9 @@ describe('bmMaterialsController', () => {
       };
 
       mockFindOne.mockImplementation(({ _id }) => {
-        const m = req.body.upadateMaterials.find((row) => row.material._id === _id)?.material;
+        const m = req.body.upadateMaterials.find(
+          (row) => row.material._id === _id.toHexString(),
+        )?.material;
         return Promise.resolve(
           m && { ...m, stockBought: m.stockAvailable + m.stockUsed + m.stockWasted },
         );
@@ -735,7 +737,9 @@ describe('bmMaterialsController', () => {
       };
 
       mockFindOne.mockImplementation(({ _id }) => {
-        const m = req.body.upadateMaterials.find((row) => row.material._id === _id)?.material;
+        const m = req.body.upadateMaterials.find(
+          (row) => row.material._id === _id.toHexString(),
+        )?.material;
         return Promise.resolve(
           m && { ...m, stockBought: m.stockAvailable + m.stockUsed + m.stockWasted },
         );
@@ -777,7 +781,9 @@ describe('bmMaterialsController', () => {
       };
 
       mockFindOne.mockImplementation(({ _id }) => {
-        const m = req.body.upadateMaterials.find((row) => row.material._id === _id)?.material;
+        const m = req.body.upadateMaterials.find(
+          (row) => row.material._id === _id.toHexString(),
+        )?.material;
         return Promise.resolve(
           m && { ...m, stockBought: m.stockAvailable + m.stockUsed + m.stockWasted },
         );
@@ -819,7 +825,9 @@ describe('bmMaterialsController', () => {
       };
 
       mockFindOne.mockImplementation(({ _id }) => {
-        const m = req.body.upadateMaterials.find((row) => row.material._id === _id)?.material;
+        const m = req.body.upadateMaterials.find(
+          (row) => row.material._id === _id.toHexString(),
+        )?.material;
         return Promise.resolve(
           m && { ...m, stockBought: m.stockAvailable + m.stockUsed + m.stockWasted },
         );

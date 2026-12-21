@@ -346,10 +346,11 @@ const bmMaterialsController = function (BuildingMaterial) {
   };
 
   const prepareMaterialUpdate = async (payload, body) => {
-    if (!payload?.material || !mongoose.Types.ObjectId.isValid(payload.material._id)) {
+    const id = payload?.material?._id;
+    if (typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id)) {
       throw stockError('Invalid material ID format');
     }
-    const material = await BuildingMaterial.findOne({ _id: payload.material._id });
+    const material = await BuildingMaterial.findOne({ _id: new mongoose.Types.ObjectId(id) });
     if (!material) throw stockError('Material not found', 404);
     return buildMaterialUpdate(material, payload, {
       date: body.date,
@@ -388,7 +389,10 @@ const bmMaterialsController = function (BuildingMaterial) {
     if (!Array.isArray(materialUpdates) || materialUpdates.length === 0) {
       return res.status(400).send('At least one material update is required.');
     }
-    const ids = materialUpdates.map((payload) => String(payload?.material?._id));
+    const ids = materialUpdates.map((payload) => {
+      const id = payload?.material?._id;
+      return typeof id === 'string' ? id.toLowerCase() : undefined;
+    });
     if (new Set(ids).size !== ids.length) {
       return res.status(400).send('Submit only one update per material in a batch.');
     }
@@ -398,10 +402,10 @@ const bmMaterialsController = function (BuildingMaterial) {
       const updates = await Promise.all(
         materialUpdates.map((payload) => prepareMaterialUpdate(payload, req.body)),
       );
-      for (let index = 0; index < updates.length; index += 1) {
+      for (const update of updates) {
         // Save sequentially so a conflict stops the batch and the saved count stays accurate.
         // eslint-disable-next-line no-await-in-loop
-        await applyMaterialUpdate(updates[index]);
+        await applyMaterialUpdate(update);
         updatedCount += 1;
       }
       return res
