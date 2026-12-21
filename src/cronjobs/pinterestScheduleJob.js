@@ -1,6 +1,7 @@
 const { CronJob } = require('cron');
 const pinterestSchedule = require('../models/pinterestSchedule');
 const { postPinImmediately } = require('../controllers/socialMediaControllers');
+const notifyFailure = require('../utilities/pinterestFailure');
 
 const MAX_ATTEMPTS = 3;
 
@@ -21,8 +22,9 @@ async function processDuePins() {
 
     if (!scheduledPin) break; // nothing left to do
 
+    let postData;
     try {
-      const postData = JSON.parse(scheduledPin.postData);
+      postData = JSON.parse(scheduledPin.postData);
       await postPinImmediately(postData);
     } catch (err) {
       console.error(`Failed to post scheduled pin ${scheduledPin._id}`);
@@ -30,11 +32,12 @@ async function processDuePins() {
       // A lost response may mean Pinterest created the pin. Require manual verification.
       const uncertain = Boolean(err?.request && !err.response) || err?.response?.status >= 500;
       const attempts = (scheduledPin.attempts || 0) + 1;
+      const terminal = uncertain || attempts >= MAX_ATTEMPTS;
       await pinterestSchedule.updateOne(
         { _id: scheduledPin._id },
         {
           $set: {
-            status: uncertain || attempts >= MAX_ATTEMPTS ? 'failed' : 'pending',
+            status: terminal ? 'failed' : 'pending',
             attempts,
             lastError: uncertain
               ? 'Check Pinterest before retrying'
@@ -43,6 +46,7 @@ async function processDuePins() {
           },
         },
       );
+      if (terminal) await notifyFailure(postData?.title, uncertain);
       continue;
     }
     // Never retry a successful post if database cleanup fails.

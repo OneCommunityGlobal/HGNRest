@@ -1,3 +1,4 @@
+jest.mock('../../utilities/pinterestFailure', () => jest.fn());
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -115,6 +116,15 @@ describe('socialMediaControllers (Pinterest)', () => {
     expect(res.json).not.toHaveBeenCalled();
   });
 
+  it('rejects a disguised upload before contacting Pinterest', async () => {
+    const res = mockRes();
+    await c.createPin(
+      { body: { ...URL_BODY, imgType: 'FILE', mediaItems: 'data:image/png;base64,AAAA' } },
+      res,
+    );
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(axios.get).not.toHaveBeenCalled();
+  });
   function state() {
     const res = mockRes();
     c.initiatePinterestAuth({}, res);
@@ -332,14 +342,21 @@ describe('socialMediaControllers (Pinterest)', () => {
       axios.post.mockResolvedValue({ data: {} });
 
       await c.createPin(
-        { body: { ...URL_BODY, imgType: 'FILE', mediaItems: 'data:image/png;base64, AAAA ' } },
+        {
+          body: {
+            ...URL_BODY,
+            imgType: 'FILE',
+            mediaItems:
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==',
+          },
+        },
         mockRes(),
       );
 
       expect(pinPost()[1].media_source).toEqual({
         source_type: 'image_base64',
         content_type: 'image/png',
-        data: 'AAAA',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAE0lEQVQImWP4z8DwnwGM/zMwAAAf7gP9qS/A4gAAAABJRU5ErkJggg==',
       });
     });
 

@@ -1,4 +1,5 @@
 const { randomBytes } = require('node:crypto');
+const notifyFailure = require('../utilities/pinterestFailure');
 const tokens = require('../utilities/pinterestTokens');
 
 const sandbox = process.env.PINTEREST_SANDBOX_API === 'true';
@@ -226,7 +227,7 @@ function validUrl(value) {
   }
 }
 
-function validPin(body) {
+async function validPin(body) {
   const {
     title,
     description = '',
@@ -253,11 +254,25 @@ function validPin(body) {
     (destinationLink && !validUrl(destinationLink))
   )
     return false;
-  if (imgType === 'FILE')
-    return (
-      typeof mediaItems === 'string' &&
-      /^data:image[/](png|jpeg);base64, *[a-zA-Z0-9+/]+=* *$/.test(mediaItems)
-    );
+  if (imgType === 'FILE') {
+    const maxBytes = 5 * 1024 * 1024;
+    if (typeof mediaItems !== 'string' || mediaItems.length > Math.ceil(maxBytes / 3) * 4 + 32)
+      return false;
+    const match = /^data:image[/](png|jpeg);base64,([a-zA-Z0-9+/]+=*)$/.exec(mediaItems);
+    if (!match) return false;
+    const bytes = Buffer.from(match[2], 'base64');
+    if (bytes.length > maxBytes || bytes.toString('base64') !== match[2]) return false;
+    const png = bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
+    const jpeg = bytes.subarray(0, 3).toString('hex') === 'ffd8ff';
+    if (match[1] === 'png' ? !png : !jpeg) return false;
+    try {
+      const sharp = require('sharp');
+      await sharp(bytes, { limitInputPixels: 25000000, failOn: 'warning' }).resize(1, 1).toBuffer();
+      return true;
+    } catch {
+      return false;
+    }
+  }
   return imgType === 'URL' && typeof mediaItems?.url === 'string' && validUrl(mediaItems.url);
 }
 
@@ -272,11 +287,12 @@ function pinError(res, error) {
 }
 
 async function createPin(req, res) {
-  if (!validPin(req.body)) return res.status(400).json({ error: 'Invalid pin details.' });
+  if (!(await validPin(req.body))) return res.status(400).json({ error: 'Invalid pin details.' });
   try {
     const response = await postPinImmediately(await getPostData(req.body));
     return res.status(200).json(response.data);
   } catch (error) {
+    if (!(error instanceof RangeError)) await notifyFailure(req.body.title, true);
     return pinError(res, error);
   }
 }
@@ -285,7 +301,7 @@ const editable = (id) => ({ _id: id, status: { $in: [null, 'pending', 'failed'] 
 async function schedulePin(req, res) {
   const { scheduledTime, boardName = 'OneCommunity', pinTag = '' } = req.body;
   if (
-    !validPin(req.body) ||
+    !(await validPin(req.body)) ||
     typeof scheduledTime !== 'string' ||
     !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(scheduledTime) ||
     !(Date.parse(scheduledTime) > Date.now())
@@ -318,10 +334,15 @@ async function publishScheduledPin(req, res) {
     if (!pin) return res.sendStatus(409);
     await postPinImmediately(JSON.parse(pin.postData));
   } catch (error) {
-    if (pin)
+    if (pin) {
+      await notifyFailure(`Scheduled pin ${pin._id}`, true);
       await pinterestSchedule
-        .updateOne({ _id: pin._id }, { $set: { status: 'failed' } })
+        .updateOne(
+          { _id: pin._id },
+          { $set: { status: 'failed', lastError: 'Check Pinterest before retrying' } },
+        )
         .catch(() => console.error('Pinterest queue update failed'));
+    }
     return pinError(res, error);
   }
   await pinterestSchedule

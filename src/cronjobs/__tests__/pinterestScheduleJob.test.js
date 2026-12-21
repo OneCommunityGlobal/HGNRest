@@ -1,3 +1,5 @@
+jest.mock('../../utilities/pinterestFailure', () => jest.fn());
+const notifyFailure = require('../../utilities/pinterestFailure');
 // jest.mock calls come BEFORE the requires so the mocks are in place even if
 // your Jest transformer does not hoist them (babel-jest normally does).
 jest.mock('cron', () => ({
@@ -198,6 +200,7 @@ describe('pinterestScheduleJob', () => {
 
       const [, update] = pinterestSchedule.updateOne.mock.calls[0];
       expect(update.$set).toMatchObject({ status: 'pending', attempts: 2 });
+      expect(notifyFailure).not.toHaveBeenCalled();
     });
 
     it('marks the pin failed once the maximum number of attempts is reached', async () => {
@@ -208,6 +211,7 @@ describe('pinterestScheduleJob', () => {
       await tick();
 
       const [, update] = pinterestSchedule.updateOne.mock.calls[0];
+      expect(notifyFailure).toHaveBeenCalledTimes(1);
       expect(update.$set).toEqual({
         status: 'failed',
         attempts: 3,

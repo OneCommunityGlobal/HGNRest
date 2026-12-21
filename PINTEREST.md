@@ -14,3 +14,11 @@ Use Announcements > Pinterest with the existing sendEmails permission. Only an O
 1. Use an existing sandbox board and a publicly accessible image URL. Check title, link, description, keyword and alt text on a test pin. The keyword is appended to the description. The special OneCommunity board is created publicly if missing, including during scheduling.
 2. Schedule a pin a few minutes ahead. Refresh the queue and confirm local time. Edit and save again. Only one entry should remain. Check removal and immediate publication separately.
 3. The worker checks every minute and retries eligible failures up to three total attempts. A lost response or server error stops automatic retries. Check Pinterest before resubmitting a failed pin, especially after network errors. If a process stops after claiming a pin, verify publication before an operator reconciles the processing record. It is not automatically replayed.
+
+## Phase 1 acceptance checks
+
+- Use a separate test account and isolated sandbox database. Do not connect the organization's account for testing.
+- An Owner can edit the shared posting guidance. Verify it persists after refresh and a publisher without the Owner role can only read it.
+- Test a public image URL and a JPEG or PNG upload (5 MB and 25 megapixels maximum). Uploads are stored with the scheduled pin. Edit a pin six calendar months ahead and verify its local time and image. Remove the test pin afterwards.
+- Verify an immediate failure alerts the publisher and creates dashboard notifications for active Owners. A scheduled failure alerts Owners after retries end or publication becomes uncertain. The Pinterest page checks for failures every minute. Verify no duplicate alert during intermediate retries.
+- Keyword suggestions use local rules. No external AI service receives pin content.
