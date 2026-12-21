@@ -43,8 +43,10 @@ const keyOf = (doc) =>
   JSON.stringify(
     KEY_FIELDS.map((field) => {
       const value = doc[field];
-      if (Array.isArray(value)) return value.map(String);
-      return value === undefined || value === null ? null : String(value);
+      // Each value gets a type prefix so a list, a missing value and a text value never collide.
+      if (Array.isArray(value)) return `list:${JSON.stringify(value.map(String))}`;
+      if (value === undefined || value === null) return 'none:';
+      return `value:${String(value)}`;
     }),
   );
 

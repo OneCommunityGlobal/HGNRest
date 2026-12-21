@@ -89,6 +89,10 @@ describe('the duplicate key', () => {
     expect(keyOf(base)).not.toBe(keyOf({ ...base, name: 'Essay 2' }));
     expect(keyOf(base)).not.toBe(keyOf({ ...base, type: 'read' }));
     expect(keyOf({ ...base, atomIds: ['a'] })).not.toBe(keyOf({ ...base, atomIds: ['b'] }));
+    // A list, an empty list, a missing value and the text 'null' are all different keys.
+    expect(keyOf({ ...base, atomIds: [] })).not.toBe(keyOf(base));
+    expect(keyOf({ ...base, name: 'null' })).not.toBe(keyOf({ ...base, name: null }));
+    expect(keyOf({ ...base, atomIds: ['a,b'] })).not.toBe(keyOf({ ...base, atomIds: ['a', 'b'] }));
   });
 
   test('groupFilter matches every key field, using null for missing ones', () => {
