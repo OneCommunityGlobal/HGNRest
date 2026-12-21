@@ -17,6 +17,7 @@ const Atom = require('../models/atom');
 const Progress = require('../models/progress');
 
 const lessonPlanController = require('../controllers/lessonPlanController');
+const { LESSON_PLAN_ROLES, canOnlyUseOwnLessonPlans } = require('../constants/lessonPlanRoles');
 
 const lessonPlans = lessonPlanController();
 // Global JWT middleware supplies requestor; the controller enforces roles and ownership.
@@ -106,8 +107,8 @@ router.post('/assign-tasks', async (req, res) => {
   ) {
     return res.status(401).json({ message: 'Authentication required' });
   }
-  if (!['Educator', 'Administrator', 'Owner'].includes(requestor.role)) {
-    return res.status(403).json({ message: 'Educator or administrator access required' });
+  if (!LESSON_PLAN_ROLES.includes(requestor.role)) {
+    return res.status(403).json({ message: 'Educator, manager or administrator access required' });
   }
 
   if (!lessonPlanId) {
@@ -117,10 +118,10 @@ router.post('/assign-tasks', async (req, res) => {
   try {
     const lessonPlan = await LessonPlan.findById(lessonPlanId);
 
-    // Educators can assign only their own plans; administrators and owners retain access.
+    // Educators and managers can assign only their own plans; administrators and owners can assign any.
     if (
       lessonPlan &&
-      requestor.role === 'Educator' &&
+      canOnlyUseOwnLessonPlans(requestor.role) &&
       String(lessonPlan.createdBy) !== requestor.requestorId
     ) {
       return res.status(403).json({ message: 'You may only assign your own lesson plans' });
