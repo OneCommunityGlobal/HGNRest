@@ -6,6 +6,7 @@ const Project = require('../models/project');
 const UserProfile = require('../models/userProfile');
 const TaskChangeLog = require('../models/taskChangeLog');
 const TaskChangeTracker = require('../middleware/taskChangeTracker');
+const taskHistoryHelper = require('../helpers/taskHistoryHelper');
 const taskHelper = require('../helpers/taskHelper')();
 const { hasPermission } = require('../utilities/permissions');
 const emailSender = require('../utilities/emailSender');
@@ -1579,6 +1580,38 @@ const taskController = function (Task) {
     }
   };
 
+  /**
+   * GET /tasks/history?startDate=&endDate=
+   * Resolved (Dashboard green check) and deleted (red X) task assignments, newest
+   * first, with the task details, when it happened and who did it.
+   * startDate / endDate are optional ISO dates; endDate includes the whole day.
+   */
+  const getTasksHistory = async (req, res) => {
+    try {
+      const parseDate = (value, endOfDay = false) => {
+        if (!value) return undefined;
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return null;
+        if (endOfDay && /^\d{4}-\d{2}-\d{2}$/.test(String(value))) {
+          date.setUTCHours(23, 59, 59, 999);
+        }
+        return date;
+      };
+
+      const startDate = parseDate(req.query.startDate);
+      const endDate = parseDate(req.query.endDate, true);
+      if (startDate === null || endDate === null) {
+        return res.status(400).json({ error: 'startDate and endDate must be valid dates' });
+      }
+
+      const history = await taskHistoryHelper.getTaskHistory({ startDate, endDate });
+      return res.status(200).json({ history });
+    } catch (error) {
+      console.error('Error fetching task history:', error);
+      return res.status(500).json({ error: 'Failed to fetch task history' });
+    }
+  };
+
   // New endpoint to get change logs for a user across all tasks
   const getUserTaskChangeLogs = async (req, res) => {
     try {
@@ -1646,6 +1679,7 @@ const taskController = function (Task) {
     fixTaskOverrides,
     getTaskChangeLogs,
     getUserTaskChangeLogs,
+    getTasksHistory,
     getResolvedTasks,
     replicateTasks,
   };

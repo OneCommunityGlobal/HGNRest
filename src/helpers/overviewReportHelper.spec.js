@@ -4,6 +4,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const UserProfile = require('../models/userProfile');
 const Task = require('../models/task');
 const TimeEntries = require('../models/timeentry');
+const taskHistoryHelper = require('./taskHistoryHelper');
 
 // getHoursStats / getTotalHoursWorked look up who logged time in the period
 beforeEach(() => {
@@ -42,6 +43,9 @@ describe('overviewReportHelper tests', () => {
       const startDate = new Date('2026-07-19T00:00:00-07:00');
       const endDate = new Date('2026-07-25T23:59:00-07:00');
       const aggregateSpy = jest.spyOn(Task, 'aggregate').mockResolvedValue([]);
+      const resolvedSpy = jest
+        .spyOn(taskHistoryHelper, 'countResolvedAssignments')
+        .mockResolvedValue(0);
 
       const { getTasksStats } = overviewReportHelper();
       await getTasksStats(startDate, endDate);
@@ -50,6 +54,7 @@ describe('overviewReportHelper tests', () => {
         { $match: { modifiedDatetime: { $gte: startDate, $lte: endDate } } },
         { $group: { _id: '$status', count: { $sum: 1 } } },
       ]);
+      expect(resolvedSpy).toHaveBeenCalledWith(startDate, endDate);
     });
   });
 
@@ -58,10 +63,17 @@ describe('overviewReportHelper tests', () => {
     const endDate = new Date('2026-07-25T23:59:00-07:00');
     const comparisonStartDate = new Date('2026-07-12T00:00:00-07:00');
     const comparisonEndDate = new Date('2026-07-18T23:59:00-07:00');
+    const RESOLVED_ROW = 'Resolved (Dashboard green check)';
 
     afterEach(() => jest.restoreAllMocks());
 
-    test('counts Active and Started tasks as assigned when comparison is off', async () => {
+    // Completed = green-check resolutions in the range, not tasks with status 'Complete'.
+    const mockResolved = (byRange) =>
+      jest
+        .spyOn(taskHistoryHelper, 'countResolvedAssignments')
+        .mockImplementation(async (start) => byRange.get(start) ?? 0);
+
+    test('counts Active and Started tasks as assigned and green-check resolutions as completed', async () => {
       const stats = [
         { _id: 'Active', count: 3 },
         { _id: 'Started', count: 2 },
@@ -69,18 +81,19 @@ describe('overviewReportHelper tests', () => {
         { _id: 'Not Started', count: 7 },
       ];
       jest.spyOn(Task, 'aggregate').mockResolvedValue(stats);
+      mockResolved(new Map([[startDate, 9]]));
 
       const { getTasksStats } = overviewReportHelper();
       const result = await getTasksStats(startDate, endDate);
 
       expect(result).toEqual({
         active: { current: 5 },
-        complete: { current: 4 },
-        raw: { current: stats },
+        complete: { current: 9 },
+        raw: { current: [...stats, { _id: RESOLVED_ROW, count: 9 }] },
       });
     });
 
-    test('counts Active and Started tasks as assigned in both comparison ranges', async () => {
+    test('compares green-check resolutions between the two ranges', async () => {
       const current = [
         { _id: 'Active', count: 3 },
         { _id: 'Started', count: 2 },
@@ -94,6 +107,12 @@ describe('overviewReportHelper tests', () => {
       const aggregateSpy = jest
         .spyOn(Task, 'aggregate')
         .mockResolvedValue([{ current, comparison }]);
+      const resolvedSpy = mockResolved(
+        new Map([
+          [startDate, 6],
+          [comparisonStartDate, 3],
+        ]),
+      );
 
       const { getTasksStats } = overviewReportHelper();
       const result = await getTasksStats(
@@ -105,9 +124,14 @@ describe('overviewReportHelper tests', () => {
 
       expect(result).toEqual({
         active: { current: 5, percentage: 0.25 },
-        complete: { current: 4, percentage: 1 },
-        raw: { current, comparison },
+        complete: { current: 6, percentage: 1 },
+        raw: {
+          current: [...current, { _id: RESOLVED_ROW, count: 6 }],
+          comparison: [...comparison, { _id: RESOLVED_ROW, count: 3 }],
+        },
       });
+      expect(resolvedSpy).toHaveBeenCalledWith(startDate, endDate);
+      expect(resolvedSpy).toHaveBeenCalledWith(comparisonStartDate, comparisonEndDate);
       const { $facet } = aggregateSpy.mock.calls[0][0][0];
       expect($facet.current[0]).toEqual({
         $match: { modifiedDatetime: { $gte: startDate, $lte: endDate } },
@@ -117,8 +141,9 @@ describe('overviewReportHelper tests', () => {
       });
     });
 
-    test('returns zero counts when the comparison aggregation is empty', async () => {
+    test('returns zero counts when nothing happened in either range', async () => {
       jest.spyOn(Task, 'aggregate').mockResolvedValue([]);
+      mockResolved(new Map());
 
       const { getTasksStats } = overviewReportHelper();
       const result = await getTasksStats(
@@ -131,16 +156,20 @@ describe('overviewReportHelper tests', () => {
       expect(result).toEqual({
         active: { current: 0, percentage: 0 },
         complete: { current: 0, percentage: 0 },
-        raw: { current: [], comparison: [] },
+        raw: {
+          current: [{ _id: RESOLVED_ROW, count: 0 }],
+          comparison: [{ _id: RESOLVED_ROW, count: 0 }],
+        },
       });
     });
 
-    test('treats a missing comparison range as zero counts', async () => {
+    test('shows "No Comparison Data" when the comparison range had nothing', async () => {
       const current = [
         { _id: 'Active', count: 1 },
         { _id: 'Complete', count: 2 },
       ];
       jest.spyOn(Task, 'aggregate').mockResolvedValue([{ current }]);
+      mockResolved(new Map([[startDate, 2]]));
 
       const { getTasksStats } = overviewReportHelper();
       const result = await getTasksStats(
@@ -153,7 +182,10 @@ describe('overviewReportHelper tests', () => {
       expect(result).toEqual({
         active: { current: 1, percentage: 'No Comparison Data' },
         complete: { current: 2, percentage: 'No Comparison Data' },
-        raw: { current, comparison: [] },
+        raw: {
+          current: [...current, { _id: RESOLVED_ROW, count: 2 }],
+          comparison: [{ _id: RESOLVED_ROW, count: 0 }],
+        },
       });
     });
   });
