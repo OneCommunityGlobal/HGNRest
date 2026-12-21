@@ -86,6 +86,10 @@ const permissionsRoles = [
       'editFormQuestions',
       'deleteFormQuestions',
       'manageJobForms',
+      // Announcements: YouTube Auto-Poster
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster
+      'postImgurContent',
     ],
   },
   {
@@ -247,6 +251,10 @@ const permissionsRoles = [
       'checkLeadTeamOfXplus',
       'editTeamCode',
       'totalValidWeeklySummaries',
+      // Announcements: YouTube Auto-Poster
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster
+      'postImgurContent',
     ],
   },
   {

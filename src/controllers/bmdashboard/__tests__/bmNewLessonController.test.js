@@ -75,7 +75,9 @@ describe('bmNewLessonController', () => {
 
       expect(mockBuildingNewLesson.find).toHaveBeenCalled();
       expect(mockRes.status).toHaveBeenCalledWith(200);
-      expect(mockRes.send).toHaveBeenCalledWith(mockLessons.map((doc) => ({ ...doc, isLiked: false })));
+      expect(mockRes.send).toHaveBeenCalledWith(
+        mockLessons.map((doc) => ({ ...doc, isLiked: false })),
+      );
     });
 
     it('should handle database errors', async () => {

@@ -1,7 +1,7 @@
-jest.mock('../../models/bmdashboard/buildingProject', () => ({ findById: jest.fn() }), { virtual: true });
+jest.mock('../../models/bmdashboard/buildingProject', () => ({ findById: jest.fn() }));
 jest.mock('../../models/bmdashboard/buildingInventoryType', () => ({
   invTypeBase: { findById: jest.fn() },
-}), { virtual: true });
+}));
 
 jest.mock('mongoose', () => {
   const mockObjectId = jest.fn((id) => id);
