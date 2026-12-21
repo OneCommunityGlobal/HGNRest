@@ -278,16 +278,20 @@ describe('createTask', () => {
       return groupId;
     };
 
-    test('looks for an existing task with the same lesson, type and students', async () => {
+    test('looks for an existing task with the same name, lesson, type and students', async () => {
       const groupId = setupGroup(['s1', 's2']);
       const existingQuery = makeChain([]);
       EducationTask.find.mockReturnValueOnce(existingQuery).mockReturnValue(makeChain([]));
       EducationTask.insertMany.mockResolvedValue([]);
       const res = mockRes();
 
-      await controller.createTask({ body: { ...baseBody, groupId }, user: 'educator1' }, res);
+      await controller.createTask(
+        { body: { ...baseBody, name: '  Essay 1  ', groupId }, user: 'educator1' },
+        res,
+      );
 
       expect(EducationTask.find).toHaveBeenNthCalledWith(1, {
+        name: 'Essay 1',
         lessonPlanId: 'lp1',
         type: 'read',
         studentId: { $in: ['s1', 's2'] },
@@ -338,6 +342,30 @@ describe('createTask', () => {
         error: 'This task is already assigned to the selected student(s)',
         skipped_students: ['s1'],
       });
+    });
+
+    test.each([
+      ['creates a second task of the same type when the name is different', 'Essay 2', 201, 1],
+      ['skips a real repeat even with extra spaces around the name', ' Essay 1 ', 409, 0],
+    ])('%s', async (_label, name, status, inserts) => {
+      const existing = [{ name: 'Essay 1', studentId: 's1' }];
+      LessonPlan.findById.mockResolvedValue({ _id: 'lp1' });
+      UserProfile.findById.mockResolvedValue({ _id: 's1' });
+      EducationTask.find
+        .mockImplementationOnce((query) =>
+          makeChain(existing.filter((task) => !('name' in query) || task.name === query.name)),
+        )
+        .mockReturnValue(makeChain([{ _id: 't2' }]));
+      EducationTask.insertMany.mockResolvedValue([{ _id: 't2' }]);
+      const res = mockRes();
+
+      await controller.createTask(
+        { body: { ...baseBody, type: 'write', name, studentId: 's1' } },
+        res,
+      );
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(EducationTask.insertMany).toHaveBeenCalledTimes(inserts);
     });
 
     test('still creates the task when the existing one has other atoms', async () => {

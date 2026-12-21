@@ -227,11 +227,13 @@ const educationTaskController = () => {
         }
       }
 
-      // Skip students who already have this task (same lesson, type and atoms),
+      // Skip students who already have this task (same name, lesson, type and atoms),
       // so a double click or a repeated group assignment doesn't create duplicates.
       const atomKey = (ids) => (ids || []).map(String).sort().join(',');
       const requestedAtoms = atomKey(atomIds);
+      const taskName = name.trim();
       const existingTasks = await EducationTask.find({
+        name: taskName,
         lessonPlanId,
         type,
         studentId: { $in: targetStudents },
@@ -253,7 +255,7 @@ const educationTaskController = () => {
 
       // Insert tasks
       const tasksToInsert = newStudents.map((id) => ({
-        name: name.trim(),
+        name: taskName,
         suggestedTotalHours,
         loggedHours: 0,
         lessonPlanId,
