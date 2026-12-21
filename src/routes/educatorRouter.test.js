@@ -327,53 +327,112 @@ describe('POST /api/educator/assign-tasks', () => {
   });
 });
 
-it('does not log request parameters or error details when lesson-plan logs fail', async () => {
-  const sensitiveDetails = 'untrusted log query details';
-  const logError = jest.spyOn(console, 'error').mockImplementation(() => {});
-  LessonPlanLog.find.mockImplementation(() => {
-    throw new Error(sensitiveDetails);
+describe('GET /api/educator/logs/:lessonPlanId', () => {
+  const planId = '507f1f77bcf86cd799439020';
+  const logs = [{ lessonPlanId: planId, action: 'Manual Assignment' }];
+  let query;
+  const getLogs = (id = planId) => request(app).get(`/api/educator/logs/${id}`).send({});
+
+  beforeEach(() => {
+    query = { populate: jest.fn().mockReturnThis(), sort: jest.fn().mockResolvedValue(logs) };
+    LessonPlanLog.find.mockReturnValue(query);
   });
 
-  const response = await request(app).get('/api/educator/logs/secret-input').send({});
+  it('returns logs for the educator who owns the plan, without editor emails', async () => {
+    const response = await getLogs();
 
-  expect(response.status).toBe(500);
-  expect(logError).toHaveBeenCalledWith('Lesson plan log retrieval failed', 'Error');
-  expect(JSON.stringify(logError.mock.calls)).not.toContain(sensitiveDetails);
-  expect(JSON.stringify(logError.mock.calls)).not.toContain('secret-input');
-  logError.mockRestore();
-});
-
-it('safely handles non-Error exceptions when lesson-plan logs fail', async () => {
-  const logError = jest.spyOn(console, 'error').mockImplementation(() => {});
-  const unexpectedFailure = 'unexpected failure';
-  LessonPlanLog.find.mockImplementation(() => {
-    throw unexpectedFailure;
+    expect(LessonPlan.findById).toHaveBeenCalledWith(planId);
+    expect(LessonPlanLog.find).toHaveBeenCalledWith({ lessonPlanId: planId });
+    expect(query.populate).toHaveBeenCalledWith('editorId', 'firstName lastName');
+    expect(query.sort).toHaveBeenCalledWith({ logDateTime: -1 });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(logs);
   });
 
-  const response = await request(app).get('/api/educator/logs/plan-1').send({});
+  it('returns logs for a manager who owns the plan', async () => {
+    authenticatedRequestor = { requestorId: educatorId, role: 'Manager' };
+    expect((await getLogs()).status).toBe(200);
+  });
 
-  expect(response.status).toBe(500);
-  expect(response.body).toEqual({ message: 'Error fetching logs' });
-  expect(logError).toHaveBeenCalledWith('Lesson plan log retrieval failed', 'Unknown');
-  expect(JSON.stringify(logError.mock.calls)).not.toContain('unexpected failure');
-  logError.mockRestore();
-});
+  it.each(['Educator', 'Manager'])(
+    'rejects %s viewing logs for another creator’s plan',
+    async (role) => {
+      authenticatedRequestor = { requestorId: thirdId, role };
+      const response = await getLogs();
+      expect(response.status).toBe(403);
+      expect(response.body.message).toBe('You may only view logs for your own lesson plans');
+      expect(LessonPlanLog.find).not.toHaveBeenCalled();
+    },
+  );
 
-it('returns populated lesson-plan assignment logs', async () => {
-  const logs = [{ lessonPlanId: 'plan-1', action: 'Manual Assignment' }];
-  const query = {
-    populate: jest.fn().mockReturnThis(),
-    sort: jest.fn().mockResolvedValue(logs),
-  };
-  LessonPlanLog.find.mockReturnValue(query);
+  it.each(['Administrator', 'Owner'])('allows %s to view logs for any plan', async (role) => {
+    authenticatedRequestor = { requestorId: thirdId, role };
+    expect((await getLogs()).status).toBe(200);
+    // No ownership lookup is needed for administrators and owners.
+    expect(LessonPlan.findById).not.toHaveBeenCalled();
+    expect(LessonPlanLog.find).toHaveBeenCalledWith({ lessonPlanId: planId });
+  });
 
-  const response = await request(app).get('/api/educator/logs/plan-1').send({});
+  it.each(['Volunteer', 'Student', 'Mentor', 'Core Team'])('rejects role %s', async (role) => {
+    authenticatedRequestor = { requestorId: educatorId, role };
+    const response = await getLogs();
+    expect(response.status).toBe(403);
+    expect(LessonPlan.findById).not.toHaveBeenCalled();
+    expect(LessonPlanLog.find).not.toHaveBeenCalled();
+  });
 
-  expect(LessonPlanLog.find).toHaveBeenCalledWith({ lessonPlanId: 'plan-1' });
-  expect(query.populate).toHaveBeenCalledWith('editorId', 'firstName lastName email');
-  expect(query.sort).toHaveBeenCalledWith({ logDateTime: -1 });
-  expect(response.status).toBe(200);
-  expect(response.body).toEqual(logs);
+  it.each([
+    undefined,
+    {},
+    { requestorId: 'invalid', role: 'Educator' },
+    { requestorId: educatorId },
+  ])('rejects a missing or invalid identity %#', async (identity) => {
+    authenticatedRequestor = identity;
+    expect((await getLogs()).status).toBe(401);
+    expect(LessonPlanLog.find).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid lesson plan ID', async () => {
+    const response = await getLogs('plan-1');
+    expect(response.status).toBe(400);
+    expect(LessonPlan.findById).not.toHaveBeenCalled();
+    expect(LessonPlanLog.find).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when an educator asks for logs of a missing plan', async () => {
+    LessonPlan.findById.mockResolvedValue(null);
+    expect((await getLogs()).status).toBe(404);
+    expect(LessonPlanLog.find).not.toHaveBeenCalled();
+  });
+
+  it('does not log request parameters or error details when lesson-plan logs fail', async () => {
+    const sensitiveDetails = 'untrusted log query details';
+    const logError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    LessonPlanLog.find.mockImplementation(() => {
+      throw new Error(sensitiveDetails);
+    });
+
+    const response = await getLogs();
+
+    expect(response.status).toBe(500);
+    expect(logError).toHaveBeenCalledWith('Lesson plan log retrieval failed', 'Error');
+    expect(JSON.stringify(logError.mock.calls)).not.toContain(sensitiveDetails);
+    expect(JSON.stringify(logError.mock.calls)).not.toContain(planId);
+    logError.mockRestore();
+  });
+
+  it('safely handles non-Error exceptions, including a failed ownership lookup', async () => {
+    const logError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    LessonPlan.findById.mockRejectedValue('unexpected failure');
+
+    const response = await getLogs();
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ message: 'Error fetching logs' });
+    expect(logError).toHaveBeenCalledWith('Lesson plan log retrieval failed', 'Unknown');
+    expect(JSON.stringify(logError.mock.calls)).not.toContain('unexpected failure');
+    logError.mockRestore();
+  });
 });
 
 test('the unique index covers only ObjectId subtask assignments, preserving atom and legacy records', () => {

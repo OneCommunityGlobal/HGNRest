@@ -17,6 +17,7 @@ const Atom = require('../models/atom');
 const Progress = require('../models/progress');
 
 const lessonPlanController = require('../controllers/lessonPlanController');
+const { LESSON_PLAN_ROLES, canOnlyUseOwnLessonPlans } = require('../constants/lessonPlanRoles');
 
 const lessonPlans = lessonPlanController();
 // Global JWT middleware supplies requestor; the controller enforces roles and ownership.
@@ -54,6 +55,8 @@ const upsertAssignments = async (operations) => {
     return error.result;
   }
 };
+
+const isObjectIdString = (value) => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
 
 // Resolve raw references before population can hide dangling prerequisite IDs.
 const uniqueReferenceIds = (references) => {
@@ -255,12 +258,33 @@ router.post('/assign-tasks', async (req, res) => {
 /**
  * @route   GET /api/educator/logs/:lessonPlanId
  * @desc    Get all assignment/edit logs for a specific lesson plan
- * @access  Private
+ * @access  Educators and Managers for their own plans, Administrators and Owners for any plan
  */
 router.get('/logs/:lessonPlanId', async (req, res) => {
+  const { requestor } = req.body;
+  const { lessonPlanId } = req.params;
+  if (!requestor || !isObjectIdString(requestor.requestorId) || !requestor.role) {
+    return res.status(401).json({ message: 'Authentication required' });
+  }
+  if (!LESSON_PLAN_ROLES.includes(requestor.role)) {
+    return res.status(403).json({ message: 'You do not have access to lesson plan logs' });
+  }
+  if (!isObjectIdString(lessonPlanId)) {
+    return res.status(400).json({ message: 'Invalid lesson plan ID' });
+  }
   try {
-    const logs = await LessonPlanLog.find({ lessonPlanId: req.params.lessonPlanId })
-      .populate('editorId', 'firstName lastName email')
+    if (canOnlyUseOwnLessonPlans(requestor.role)) {
+      const lessonPlan = await LessonPlan.findById(lessonPlanId);
+      if (!lessonPlan) return res.status(404).json({ message: 'Lesson plan not found' });
+      if (String(lessonPlan.createdBy) !== requestor.requestorId) {
+        return res
+          .status(403)
+          .json({ message: 'You may only view logs for your own lesson plans' });
+      }
+    }
+    // Only names are needed to show who made each change, so editor emails are not returned.
+    const logs = await LessonPlanLog.find({ lessonPlanId })
+      .populate('editorId', 'firstName lastName')
       .sort({ logDateTime: -1 }); // Show newest first
     res.status(200).json(logs);
   } catch (error) {
