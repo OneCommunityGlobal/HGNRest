@@ -252,6 +252,9 @@ const profileInitialSetupController = function (
     if (pronouns === null) {
       return res.status(400).send('Invalid pronouns value');
     }
+    if (!pronouns) {
+      return res.status(400).send('Pronouns are required');
+    }
     const currentMoment = moment.now(); // use UTC for comparison
     try {
       const foundToken = await ProfileInitialSetupToken.findOne({ token });

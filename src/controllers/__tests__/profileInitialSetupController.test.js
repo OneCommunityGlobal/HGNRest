@@ -165,6 +165,7 @@ describe('profileInitialSetupController', () => {
       const req = {
         body: {
           token: 'valid-token',
+          pronouns: 'She/Her',
         },
       };
       const res = {
@@ -180,6 +181,26 @@ describe('profileInitialSetupController', () => {
       await controller.setUpNewUser(req, res);
 
       expect(mockProfileInitialSetupToken.findOne).toHaveBeenCalled();
+    });
+  });
+
+  describe('setUpNewUser pronouns', () => {
+    it.each([
+      [undefined, 'Pronouns are required'],
+      ['', 'Pronouns are required'],
+      ['Xe/Xem', 'Invalid pronouns value'],
+    ])('rejects pronouns %p before looking up the token', async (pronouns, message) => {
+      const req = { body: { token: 'valid-token', pronouns } };
+      const res = {
+        status: jest.fn().mockReturnThis(),
+        send: jest.fn(),
+      };
+
+      await controller.setUpNewUser(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.send).toHaveBeenCalledWith(message);
+      expect(mockProfileInitialSetupToken.findOne).not.toHaveBeenCalled();
     });
   });
 

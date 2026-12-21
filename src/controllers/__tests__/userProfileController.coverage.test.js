@@ -275,6 +275,26 @@ describe('userProfileController targeted coverage tests', () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
+  test('postUserProfile rejects a new user without pronouns', async () => {
+    const req = {
+      body: {
+        requestor: { requestorId: validUserId },
+        role: 'Volunteer',
+        firstName: 'Dev',
+        lastName: 'User',
+        email: 'dev@example.com',
+        pronouns: '',
+      },
+    };
+    const res = makeRes();
+
+    await controller.postUserProfile(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.send).toHaveBeenCalledWith({ error: 'Pronouns are required', type: 'pronouns' });
+    expect(MockUserProfile).not.toHaveBeenCalled();
+  });
+
   test('postUserProfile returns production_verification error for invalid or missing token', async () => {
     mockIsProdIdentityEnforced.mockReturnValue(true);
     mockVerifyToken.mockReturnValue({ ok: false });
@@ -284,6 +304,7 @@ describe('userProfileController targeted coverage tests', () => {
       body: {
         requestor: { requestorId: validUserId },
         role: 'Volunteer',
+        pronouns: 'They/Them',
         firstName: 'Dev',
         lastName: 'User',
         email: 'dev@example.com',
@@ -327,6 +348,7 @@ describe('userProfileController targeted coverage tests', () => {
       body: {
         requestor: { requestorId: validUserId },
         role: 'Volunteer',
+        pronouns: 'They/Them',
         firstName: 'Dev',
         lastName: 'User',
         email: 'person@example.com',
@@ -372,6 +394,7 @@ describe('userProfileController targeted coverage tests', () => {
       body: {
         requestor: { requestorId: validUserId },
         role: 'Volunteer',
+        pronouns: 'They/Them',
         firstName: 'DevName',
         lastName: 'BeforeVerify',
         email: 'verified@example.com',

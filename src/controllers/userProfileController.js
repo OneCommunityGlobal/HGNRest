@@ -1200,8 +1200,13 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       return;
     }
 
-    if (normalizePronouns(req.body.pronouns) === null) {
+    const pronouns = normalizePronouns(req.body.pronouns);
+    if (pronouns === null) {
       res.status(400).send({ error: 'Invalid pronouns value' });
+      return;
+    }
+    if (!pronouns) {
+      res.status(400).send({ error: 'Pronouns are required', type: 'pronouns' });
       return;
     }
 
