@@ -204,7 +204,7 @@ describe('getTasksForTeams dashboard filtering', () => {
     ]);
   });
 
-  test('excludes completed tasks, keeps active tasks, and sets completedTasksCount per user', async () => {
+  test('replaces completed tasks with minimal entries and sets completedTasksCount per user', async () => {
     const result = await getTasksForTeams(userId, requestor);
 
     expect(result).toHaveLength(2);
@@ -212,10 +212,24 @@ describe('getTasksForTeams dashboard filtering', () => {
     const mainUser = result.find((entry) => entry.personId.toString() === userId.toString());
     const teammate = result.find((entry) => entry.personId.toString() === teammateId.toString());
 
-    expect(mainUser.tasks).toHaveLength(1);
-    expect(mainUser.tasks[0].taskName).toBe('Active Task');
+    const active = mainUser.tasks.filter(
+      (task) => !task.resources?.some((resource) => resource.completedTask),
+    );
+    const completedForBadge = mainUser.tasks.filter((task) =>
+      task.resources?.some(
+        (resource) => resource.userID?.toString() === userId.toString() && resource.completedTask,
+      ),
+    );
+
+    expect(active).toHaveLength(1);
+    expect(active[0].taskName).toBe('Active Task');
+    expect(active[0].taskNotifications).toHaveLength(1);
     expect(mainUser.completedTasksCount).toBe(2);
-    expect(mainUser.tasks[0].taskNotifications).toHaveLength(1);
+    expect(completedForBadge).toHaveLength(mainUser.completedTasksCount);
+    completedForBadge.forEach((task) => {
+      expect(task.taskName).toBeUndefined();
+      expect(task.status).toBe('Complete');
+    });
 
     expect(teammate.tasks).toHaveLength(1);
     expect(teammate.tasks[0].taskName).toBe('Shared Task');
@@ -404,7 +418,8 @@ describe('getTasksForSingleUser dashboard filtering', () => {
 
     const addFieldsStage = pipeline.find((stage) => stage.$addFields?.completedTasksCount);
     expect(addFieldsStage).toBeDefined();
-    expect(addFieldsStage.$addFields.tasks.$filter).toBeDefined();
+    expect(addFieldsStage.$addFields.tasks.$map).toBeDefined();
+    expect(JSON.stringify(addFieldsStage.$addFields.tasks)).toContain('"completedTask":true');
     expect(result[0].completedTasksCount).toBe(2);
 
     // completedTasksCount must not be forced as an inclusion alongside exclusions.

@@ -239,6 +239,20 @@ const taskHelper = function () {
           if (isTaskCompletedForUser(_teamMemberTask, resourceIdStr)) {
             completedCountByPerson[resourceIdStr] =
               (completedCountByPerson[resourceIdStr] || 0) + 1;
+            // Keep a minimal completed entry so the existing Dashboard badge,
+            // which counts completed tasks from user.tasks, stays correct
+            // without downloading the full resolved task.
+            const completedPlaceholder = {
+              _id: _teamMemberTask._id,
+              status: 'Complete',
+              isAssigned: 'false',
+              resources: [{ userID: resource.userID, completedTask: true }],
+            };
+            if (taskByPerson[resourceIdStr]) {
+              taskByPerson[resourceIdStr].push(completedPlaceholder);
+            } else {
+              taskByPerson[resourceIdStr] = [completedPlaceholder];
+            }
             return;
           }
 
@@ -756,28 +770,56 @@ const taskHelper = function () {
             },
           },
           tasks: {
-            $filter: {
-              input: '$tasks',
-              as: 'task',
-              cond: {
-                $and: [
-                  { $ne: ['$$task.isActive', false] },
-                  {
-                    $not: {
-                      $anyElementTrue: {
-                        $map: {
-                          input: '$$task.resources',
-                          as: 'res',
-                          in: {
-                            $and: [
-                              { $eq: ['$$res.userID', '$personId'] },
-                              { $eq: ['$$res.completedTask', true] },
-                            ],
+            $map: {
+              input: {
+                $filter: {
+                  input: '$tasks',
+                  as: 'task',
+                  cond: {
+                    $or: [
+                      { $ne: ['$$task.isActive', false] },
+                      {
+                        $anyElementTrue: {
+                          $map: {
+                            input: { $ifNull: ['$$task.resources', []] },
+                            as: 'res',
+                            in: {
+                              $and: [
+                                { $eq: ['$$res.userID', '$personId'] },
+                                { $eq: ['$$res.completedTask', true] },
+                              ],
+                            },
                           },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              as: 'task',
+              in: {
+                $cond: [
+                  {
+                    $anyElementTrue: {
+                      $map: {
+                        input: { $ifNull: ['$$task.resources', []] },
+                        as: 'res',
+                        in: {
+                          $and: [
+                            { $eq: ['$$res.userID', '$personId'] },
+                            { $eq: ['$$res.completedTask', true] },
+                          ],
                         },
                       },
                     },
                   },
+                  {
+                    _id: '$$task._id',
+                    status: 'Complete',
+                    isAssigned: 'false',
+                    resources: [{ userID: '$personId', completedTask: true }],
+                  },
+                  '$$task',
                 ],
               },
             },
