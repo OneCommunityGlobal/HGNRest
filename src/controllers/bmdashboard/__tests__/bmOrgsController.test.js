@@ -38,6 +38,30 @@ describe('BM Organizations Controller', () => {
     return { select, lean };
   };
 
+  const authorizeAs = (role) => {
+    req.body.requestor = { role };
+  };
+
+  const validBody = {
+    orgId: 'PRJ001',
+    name: 'Test Project',
+    description: 'Test description',
+    status: 'active',
+    latitude: 13.0827,
+    longitude: 80.2707,
+    country: 'India',
+    startDate: '2026-01-01',
+    endDate: '2026-12-31',
+  };
+
+  const expectForbidden = () => {
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({
+      success: false,
+      error: 'You are not authorized to manage organization locations.',
+    });
+  };
+
   beforeEach(() => {
     jest.clearAllMocks();
 
@@ -299,20 +323,61 @@ describe('BM Organizations Controller', () => {
   });
 
   describe('createOrg', () => {
-    const validBody = {
-      orgId: 'PRJ001',
-      name: 'Test Project',
-      description: 'Test description',
-      status: 'active',
-      latitude: 13.0827,
-      longitude: 80.2707,
-      country: 'India',
-      startDate: '2026-01-01',
-      endDate: '2026-12-31',
-    };
+    it('should return 403 when requestor is missing', async () => {
+      req.body = validBody;
+
+      await controller.createOrg(req, res);
+
+      expectForbidden();
+      expect(Organizations.findOne).not.toHaveBeenCalled();
+      expect(Organizations.create).not.toHaveBeenCalled();
+    });
+
+    it('should return 403 when requestor role is missing', async () => {
+      req.body = { ...validBody, requestor: {} };
+
+      await controller.createOrg(req, res);
+
+      expectForbidden();
+      expect(Organizations.findOne).not.toHaveBeenCalled();
+      expect(Organizations.create).not.toHaveBeenCalled();
+    });
+
+    it.each(['Volunteer', 'Software Developer'])(
+      'should return 403 when requestor role is %s',
+      async (role) => {
+        req.body = { ...validBody, requestor: { role } };
+
+        await controller.createOrg(req, res);
+
+        expectForbidden();
+        expect(Organizations.findOne).not.toHaveBeenCalled();
+        expect(Organizations.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['Owner', 'Administrator'])(
+      'should allow %s to create an organization',
+      async (role) => {
+        req.body = validBody;
+        authorizeAs(role);
+
+        const createdOrg = createMockOrg();
+
+        Organizations.findOne.mockResolvedValue(null);
+        Organizations.create.mockResolvedValue(createdOrg);
+
+        await controller.createOrg(req, res);
+
+        expect(Organizations.create).toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(201);
+      },
+    );
 
     it('should return 400 when required fields are missing', async () => {
+      authorizeAs('Administrator');
       req.body = {
+        ...req.body,
         orgId: 'PRJ001',
         name: 'Test Project',
       };
@@ -330,10 +395,8 @@ describe('BM Organizations Controller', () => {
     });
 
     it('should return 400 when organization ID is invalid', async () => {
-      req.body = {
-        ...validBody,
-        orgId: '   ',
-      };
+      req.body = { ...validBody, orgId: '   ' };
+      authorizeAs('Administrator');
 
       await controller.createOrg(req, res);
 
@@ -348,10 +411,8 @@ describe('BM Organizations Controller', () => {
     });
 
     it('should trim whitespace from organization ID', async () => {
-      req.body = {
-        ...validBody,
-        orgId: ' PRJ001 ',
-      };
+      req.body = { ...validBody, orgId: ' PRJ001 ' };
+      authorizeAs('Administrator');
 
       Organizations.findOne.mockResolvedValue(null);
       Organizations.create.mockResolvedValue(createMockOrg());
@@ -370,10 +431,8 @@ describe('BM Organizations Controller', () => {
     });
 
     it('should return 400 when latitude is invalid', async () => {
-      req.body = {
-        ...validBody,
-        latitude: 95,
-      };
+      req.body = { ...validBody, latitude: 95 };
+      authorizeAs('Administrator');
 
       await controller.createOrg(req, res);
 
@@ -389,10 +448,8 @@ describe('BM Organizations Controller', () => {
     });
 
     it('should return 400 when longitude is invalid', async () => {
-      req.body = {
-        ...validBody,
-        longitude: 200,
-      };
+      req.body = { ...validBody, longitude: 200 };
+      authorizeAs('Administrator');
 
       await controller.createOrg(req, res);
 
@@ -409,6 +466,7 @@ describe('BM Organizations Controller', () => {
 
     it('should return 409 when organization ID already exists', async () => {
       req.body = validBody;
+      authorizeAs('Administrator');
 
       Organizations.findOne.mockResolvedValue(createMockOrg());
 
@@ -425,6 +483,7 @@ describe('BM Organizations Controller', () => {
 
     it('should create an organization successfully', async () => {
       req.body = validBody;
+      authorizeAs('Administrator');
 
       const createdOrg = createMockOrg();
 
@@ -458,6 +517,7 @@ describe('BM Organizations Controller', () => {
         latitude: '13.0827',
         longitude: '80.2707',
       };
+      authorizeAs('Administrator');
 
       Organizations.findOne.mockResolvedValue(null);
       Organizations.create.mockResolvedValue(createMockOrg());
@@ -478,6 +538,7 @@ describe('BM Organizations Controller', () => {
 
     it('should return 400 when organization creation fails', async () => {
       req.body = validBody;
+      authorizeAs('Administrator');
 
       Organizations.findOne.mockResolvedValue(null);
       Organizations.create.mockRejectedValue(new Error('Creation failed'));
@@ -494,8 +555,67 @@ describe('BM Organizations Controller', () => {
   });
 
   describe('updateOrg', () => {
+    it('should return 403 when requestor is missing', async () => {
+      req.params.id = 'PRJ001';
+      req.body = { name: 'Updated Project' };
+
+      await controller.updateOrg(req, res);
+
+      expectForbidden();
+      expect(Organizations.findOne).not.toHaveBeenCalled();
+    });
+
+    it('should return 403 when requestor role is missing', async () => {
+      req.params.id = 'PRJ001';
+      req.body = { name: 'Updated Project', requestor: {} };
+
+      await controller.updateOrg(req, res);
+
+      expectForbidden();
+      expect(Organizations.findOne).not.toHaveBeenCalled();
+    });
+
+    it.each(['Volunteer', 'Software Developer'])(
+      'should return 403 when requestor role is %s',
+      async (role) => {
+        req.params.id = 'PRJ001';
+        req.body = {
+          name: 'Updated Project',
+          requestor: { role },
+        };
+
+        await controller.updateOrg(req, res);
+
+        expectForbidden();
+        expect(Organizations.findOne).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['Owner', 'Administrator'])(
+      'should allow %s to update an organization',
+      async (role) => {
+        req.params.id = 'PRJ001';
+        req.body = {
+          name: 'Updated Project',
+          requestor: { role },
+        };
+
+        const org = createMockOrg();
+        Organizations.findOne.mockResolvedValue(org);
+
+        await controller.updateOrg(req, res);
+
+        expect(Organizations.findOne).toHaveBeenCalledWith({
+          orgId: 'PRJ001',
+        });
+        expect(org.save).toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(200);
+      },
+    );
+
     it('should return 404 when organization does not exist', async () => {
       req.params.id = 'INVALID';
+      authorizeAs('Administrator');
 
       Organizations.findOne.mockResolvedValue(null);
 
@@ -510,7 +630,6 @@ describe('BM Organizations Controller', () => {
 
     it('should update organization fields successfully', async () => {
       req.params.id = 'PRJ001';
-
       req.body = {
         name: 'Updated Project',
         description: 'Updated description',
@@ -518,6 +637,7 @@ describe('BM Organizations Controller', () => {
         country: 'Japan',
         startDate: '2026-02-01',
         endDate: '2026-11-30',
+        requestor: { role: 'Administrator' },
       };
 
       const org = createMockOrg();
@@ -542,6 +662,7 @@ describe('BM Organizations Controller', () => {
       req.body = {
         latitude: 19.076,
         longitude: 72.8777,
+        requestor: { role: 'Administrator' },
       };
 
       const org = createMockOrg();
@@ -560,7 +681,10 @@ describe('BM Organizations Controller', () => {
 
     it('should update only latitude and preserve longitude', async () => {
       req.params.id = 'PRJ001';
-      req.body = { latitude: 19.076 };
+      req.body = {
+        latitude: 19.076,
+        requestor: { role: 'Administrator' },
+      };
 
       const org = createMockOrg();
 
@@ -573,7 +697,10 @@ describe('BM Organizations Controller', () => {
 
     it('should update only longitude and preserve latitude', async () => {
       req.params.id = 'PRJ001';
-      req.body = { longitude: 72.8777 };
+      req.body = {
+        longitude: 72.8777,
+        requestor: { role: 'Administrator' },
+      };
 
       const org = createMockOrg();
 
@@ -586,11 +713,12 @@ describe('BM Organizations Controller', () => {
 
     it('should return 400 when existing organization coordinates are invalid', async () => {
       req.params.id = 'PRJ001';
-      req.body = { latitude: 19.076 };
+      req.body = {
+        latitude: 19.076,
+        requestor: { role: 'Administrator' },
+      };
 
-      const org = createMockOrg({
-        location: null,
-      });
+      const org = createMockOrg({ location: null });
 
       Organizations.findOne.mockResolvedValue(org);
 
@@ -607,7 +735,10 @@ describe('BM Organizations Controller', () => {
 
     it('should return 400 when new latitude is invalid', async () => {
       req.params.id = 'PRJ001';
-      req.body = { latitude: 95 };
+      req.body = {
+        latitude: 95,
+        requestor: { role: 'Administrator' },
+      };
 
       const org = createMockOrg();
 
@@ -627,7 +758,10 @@ describe('BM Organizations Controller', () => {
 
     it('should return 400 when new longitude is invalid', async () => {
       req.params.id = 'PRJ001';
-      req.body = { longitude: 200 };
+      req.body = {
+        longitude: 200,
+        requestor: { role: 'Administrator' },
+      };
 
       const org = createMockOrg();
 
@@ -647,6 +781,7 @@ describe('BM Organizations Controller', () => {
 
     it('should return 400 when updating fails', async () => {
       req.params.id = 'PRJ001';
+      req.body = { requestor: { role: 'Administrator' } };
 
       Organizations.findOne.mockRejectedValue(new Error('Update failed'));
 
@@ -662,7 +797,10 @@ describe('BM Organizations Controller', () => {
 
     it('should return 400 when saving updated organization fails', async () => {
       req.params.id = 'PRJ001';
-      req.body = { name: 'Updated Project' };
+      req.body = {
+        name: 'Updated Project',
+        requestor: { role: 'Administrator' },
+      };
 
       const org = createMockOrg({
         save: jest.fn().mockRejectedValue(new Error('Save failed')),
@@ -683,26 +821,59 @@ describe('BM Organizations Controller', () => {
   });
 
   describe('deleteOrg', () => {
-    it('should delete an organization successfully', async () => {
+    it('should return 403 when requestor is missing', async () => {
       req.params.id = 'PRJ001';
-
-      Organizations.findOneAndDelete.mockResolvedValue(createMockOrg());
 
       await controller.deleteOrg(req, res);
 
-      expect(Organizations.findOneAndDelete).toHaveBeenCalledWith({
-        orgId: 'PRJ001',
-      });
-
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith({
-        success: true,
-        message: 'Organization deleted successfully.',
-      });
+      expectForbidden();
+      expect(Organizations.findOneAndDelete).not.toHaveBeenCalled();
     });
+
+    it('should return 403 when requestor role is missing', async () => {
+      req.params.id = 'PRJ001';
+      req.body = { requestor: {} };
+
+      await controller.deleteOrg(req, res);
+
+      expectForbidden();
+      expect(Organizations.findOneAndDelete).not.toHaveBeenCalled();
+    });
+
+    it.each(['Volunteer', 'Software Developer'])(
+      'should return 403 when requestor role is %s',
+      async (role) => {
+        req.params.id = 'PRJ001';
+        req.body = { requestor: { role } };
+
+        await controller.deleteOrg(req, res);
+
+        expectForbidden();
+        expect(Organizations.findOneAndDelete).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['Owner', 'Administrator'])(
+      'should allow %s to delete an organization',
+      async (role) => {
+        req.params.id = 'PRJ001';
+        req.body = { requestor: { role } };
+
+        Organizations.findOneAndDelete.mockResolvedValue(createMockOrg());
+
+        await controller.deleteOrg(req, res);
+
+        expect(Organizations.findOneAndDelete).toHaveBeenCalledWith({
+          orgId: 'PRJ001',
+        });
+
+        expect(res.status).toHaveBeenCalledWith(200);
+      },
+    );
 
     it('should return 404 when organization does not exist', async () => {
       req.params.id = 'INVALID';
+      authorizeAs('Administrator');
 
       Organizations.findOneAndDelete.mockResolvedValue(null);
 
@@ -717,6 +888,7 @@ describe('BM Organizations Controller', () => {
 
     it('should return 500 when deletion fails', async () => {
       req.params.id = 'PRJ001';
+      authorizeAs('Administrator');
 
       Organizations.findOneAndDelete.mockRejectedValue(new Error('Delete failed'));
 

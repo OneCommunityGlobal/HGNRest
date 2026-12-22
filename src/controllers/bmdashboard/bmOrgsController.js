@@ -21,6 +21,10 @@ const bmOrgsController = function () {
     isValidCoordinate(location.coordinates[1], -90, 90) &&
     isValidCoordinate(location.coordinates[0], -180, 180);
 
+  // Check whether the user is an Owner or Administrator
+  const isAuthorized = (req) =>
+    req.body.requestor?.role === 'Administrator' || req.body.requestor?.role === 'Owner';
+
   // GET all organizations
   const getAllOrgs = async (req, res) => {
     try {
@@ -116,6 +120,13 @@ const bmOrgsController = function () {
 
   // POST create organization
   const createOrg = async (req, res) => {
+    if (!isAuthorized(req)) {
+      return res.status(403).json({
+        success: false,
+        error: 'You are not authorized to manage organization locations.',
+      });
+    }
+
     try {
       const { orgId, name, description, status, latitude, longitude, country, startDate, endDate } =
         req.body;
@@ -196,6 +207,13 @@ const bmOrgsController = function () {
 
   // PUT update organization
   const updateOrg = async (req, res) => {
+    if (!isAuthorized(req)) {
+      return res.status(403).json({
+        success: false,
+        error: 'You are not authorized to manage organization locations.',
+      });
+    }
+
     try {
       const { id } = req.params;
 
@@ -267,6 +285,13 @@ const bmOrgsController = function () {
 
   // DELETE organization
   const deleteOrg = async (req, res) => {
+    if (!isAuthorized(req)) {
+      return res.status(403).json({
+        success: false,
+        error: 'You are not authorized to manage organization locations.',
+      });
+    }
+
     try {
       const org = await Organizations.findOneAndDelete({
         orgId: req.params.id,
