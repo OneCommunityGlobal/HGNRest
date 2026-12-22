@@ -530,9 +530,11 @@ const timeEntrycontroller = function (TimeEntry) {
     if (isInvalid) return returnErr(res);
 
     // Only allow time entries for today (Pacific Time)
+    // unless the requestor has permission to edit time entry dates.
     const todayPacific = moment().tz(COMPANY_TZ).format('YYYY-MM-DD');
+    const canEditTimeEntryDate = await hasPermission(req.body.requestor, 'editTimeEntryDate');
 
-    if (req.body.dateOfWork !== todayPacific) {
+    if (!canEditTimeEntryDate && req.body.dateOfWork !== todayPacific) {
       return res.status(400).send({
         error: 'Time entries can only be submitted for today',
       });

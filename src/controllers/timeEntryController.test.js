@@ -139,12 +139,14 @@ describe('Unit Tests: timeEntryController', () => {
       assertResMock(400, { error: 'Bad request' }, out, res);
     });
 
-    test('rejects time entry for yesterday', async () => {
+    test('rejects yesterday date for a user without editTimeEntryDate permission', async () => {
       const req = baseReq();
       req.body.dateOfWork = moment()
         .tz('America/Los_Angeles')
         .subtract(1, 'day')
         .format('YYYY-MM-DD');
+
+      hasPermission.mockResolvedValue(false);
 
       const res = mockRes;
       const out = await controller.postTimeEntry(req, res);
@@ -153,15 +155,50 @@ describe('Unit Tests: timeEntryController', () => {
       assertResMock(400, { error: 'Time entries can only be submitted for today' }, out, res);
     });
 
-    test('rejects time entry for tomorrow', async () => {
+    test('rejects tomorrow date for a user without editTimeEntryDate permission', async () => {
       const req = baseReq();
       req.body.dateOfWork = moment().tz('America/Los_Angeles').add(1, 'day').format('YYYY-MM-DD');
+
+      hasPermission.mockResolvedValue(false);
 
       const res = mockRes;
       const out = await controller.postTimeEntry(req, res);
       await flush();
 
       assertResMock(400, { error: 'Time entries can only be submitted for today' }, out, res);
+    });
+
+    test('allows yesterday date for a user with editTimeEntryDate permission', async () => {
+      const req = baseReq();
+      req.body.dateOfWork = moment()
+        .tz('America/Los_Angeles')
+        .subtract(1, 'day')
+        .format('YYYY-MM-DD');
+
+      hasPermission.mockImplementation((requestor, permission) =>
+        Promise.resolve(permission === 'editTimeEntryDate'),
+      );
+
+      const res = mockRes;
+      await controller.postTimeEntry(req, res);
+      await flush();
+
+      expect(res.status).not.toHaveBeenCalledWith(400);
+    });
+
+    test('allows tomorrow date for a user with editTimeEntryDate permission', async () => {
+      const req = baseReq();
+      req.body.dateOfWork = moment().tz('America/Los_Angeles').add(1, 'day').format('YYYY-MM-DD');
+
+      hasPermission.mockImplementation((requestor, permission) =>
+        Promise.resolve(permission === 'editTimeEntryDate'),
+      );
+
+      const res = mockRes;
+      await controller.postTimeEntry(req, res);
+      await flush();
+
+      expect(res.status).not.toHaveBeenCalledWith(400);
     });
 
     test('tangible flow: updates profile category + task hours, commits', async () => {
