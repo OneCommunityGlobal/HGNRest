@@ -15,7 +15,7 @@ const buildingNewLesson = new Schema({
     ],
   },
   content: { type: String, required: true, maxLength: 500 },
-  date: { type: Date, required: true, default: Date.now() },
+  date: { type: Date, required: true, default: Date.now },
   author: { type: mongoose.SchemaTypes.ObjectId, ref: 'userProfile', required: true },
   tags: [{ type: String, required: true, maxLength: 10 }],
   relatedProject: { type: mongoose.SchemaTypes.ObjectId, ref: 'buildingProject', required: true },

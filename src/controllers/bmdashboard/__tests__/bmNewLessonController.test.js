@@ -94,15 +94,29 @@ describe('bmNewLessonController', () => {
 
   describe('bmPostLessonList', () => {
     it('should create a new lesson successfully', async () => {
-      const mockLessonData = { title: 'New Lesson', content: 'Lesson content' };
-      const mockCreatedLesson = { _id: '123', ...mockLessonData };
-
-      mockReq.body = mockLessonData;
+      const allowedLessonData = {
+        title: 'New Lesson',
+        content: 'Lesson content',
+        tags: ['testing'],
+        author: '507f1f77bcf86cd799439011',
+        relatedProject: '507f1f77bcf86cd799439012',
+        allowedRoles: 'All',
+        files: [],
+      };
+      mockReq.body = {
+        ...allowedLessonData,
+        _id: '507f1f77bcf86cd799439013',
+        date: new Date('2026-01-01'),
+        likes: ['507f1f77bcf86cd799439014'],
+        totalLikes: 999,
+        __v: 5,
+      };
+      const mockCreatedLesson = { _id: '123', ...allowedLessonData };
       mockBuildingNewLesson.create.mockResolvedValue(mockCreatedLesson);
 
       await controller.bmPostLessonList(mockReq, mockRes);
 
-      expect(mockBuildingNewLesson.create).toHaveBeenCalledWith(mockLessonData);
+      expect(mockBuildingNewLesson.create).toHaveBeenCalledWith(allowedLessonData);
       expect(mockRes.status).toHaveBeenCalledWith(201);
       expect(mockRes.send).toHaveBeenCalledWith(mockCreatedLesson);
     });
