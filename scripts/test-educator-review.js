@@ -2,7 +2,11 @@
 /**
  * Disposable harness for educator document-review APIs.
  * Always creates its own fixture task and deletes it on exit.
+ * If it has to create a lesson plan, that lesson plan is deleted on exit too.
+ * It signs a JWT for an existing active educator/admin account in the database
+ * configured by .env, and calls the API at TEST_BASE_URL.
  * Set TEST_BASE_URL (default http://localhost:4500) and DB env vars.
+ * Prefer the Jest suites for routine checks; run this only against a disposable database.
  */
 require('dotenv').config();
 const mongoose = require('mongoose');
@@ -67,6 +71,8 @@ const assert = (condition, message) => {
 (async () => {
   const results = [];
   let fixtureTaskId;
+  let createdLessonPlan = false;
+  let createdLessonPlanId;
   let commentId;
   let token;
   let reviewerId;
@@ -87,6 +93,7 @@ const assert = (condition, message) => {
 
     let lessonPlan = await LessonPlan.findOne();
     if (!lessonPlan) {
+      createdLessonPlan = true;
       lessonPlan = await LessonPlan.create({
         title: 'Review Workflow Test Lesson (harness)',
         description: 'Seeded for educator document review API harness — safe to delete',
@@ -94,6 +101,7 @@ const assert = (condition, message) => {
         endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
         createdBy: reviewer._id,
       });
+      createdLessonPlanId = lessonPlan._id;
     }
 
     const student =
@@ -332,6 +340,14 @@ const assert = (condition, message) => {
         console.log('Cleaned up fixture task:', fixtureTaskId);
       } catch (cleanupErr) {
         console.warn('Fixture cleanup failed:', cleanupErr.message);
+      }
+    }
+    if (createdLessonPlan && createdLessonPlanId) {
+      try {
+        await LessonPlan.deleteOne({ _id: createdLessonPlanId });
+        console.log('Cleaned up fixture lesson plan:', createdLessonPlanId);
+      } catch (cleanupErr) {
+        console.warn('Lesson plan cleanup failed:', cleanupErr.message);
       }
     }
     await mongoose.disconnect().catch(() => {});

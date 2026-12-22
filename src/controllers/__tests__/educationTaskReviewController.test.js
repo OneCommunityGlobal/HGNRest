@@ -488,6 +488,25 @@ describe('educationTaskReviewController', () => {
       expect(res.status).toHaveBeenCalledWith(200);
     });
 
+    test('returns 400 when updating a comment to an empty string', async () => {
+      const commentToUpdate = {
+        createdBy: { toString: () => REVIEWER_ID },
+        comment: 'Old',
+        isPrivate: false,
+      };
+      const submission = baseSubmissionDoc();
+      submission.pageComments.id.mockReturnValue(commentToUpdate);
+      mockEducationTask.findById.mockResolvedValue(submission);
+      req.body.comment = '   ';
+
+      await controller.updatePageComment(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Comment cannot be empty' });
+      expect(commentToUpdate.comment).toBe('Old');
+      expect(submission.save).not.toHaveBeenCalled();
+    });
+
     test('returns 500 on error', async () => {
       mockEducationTask.findById.mockRejectedValue(new Error('fail'));
       await controller.updatePageComment(req, res);

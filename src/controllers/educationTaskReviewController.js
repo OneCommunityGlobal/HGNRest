@@ -510,7 +510,12 @@ const educationTaskReviewController = function () {
         return res.status(403).json({ message: 'Unauthorized to update this comment' });
       }
 
-      if (comment !== undefined) commentToUpdate.comment = comment;
+      if (comment !== undefined) {
+        if (typeof comment !== 'string' || comment.trim() === '') {
+          return res.status(400).json({ message: 'Comment cannot be empty' });
+        }
+        commentToUpdate.comment = comment.trim();
+      }
       if (isPrivate !== undefined) commentToUpdate.isPrivate = isPrivate;
       commentToUpdate.updatedAt = new Date();
       submission.lastSavedAt = new Date();

@@ -62,6 +62,27 @@ const sanitizeTaskForStudent = (task) => {
   return obj;
 };
 
+const EDUCATOR_REVIEW_ROLES = new Set([
+  'admin',
+  'educator',
+  'Educator',
+  'teacher',
+  'Teacher',
+  'owner',
+  'Owner',
+  'Administrator',
+  'Manager',
+]);
+
+const requestorCanViewPrivateReview = (req) => {
+  const role = req?.body?.requestor?.role || req?.user?.role;
+  return EDUCATOR_REVIEW_ROLES.has(role);
+};
+
+/** Educators keep private review fields; every other caller gets the sanitized task. */
+const tasksForRequestor = (tasks, req) =>
+  requestorCanViewPrivateReview(req) ? tasks : tasks.map(sanitizeTaskForStudent);
+
 const educationTaskController = () => {
   /**
    * Get all education tasks (admin/educator)
@@ -75,7 +96,7 @@ const educationTaskController = () => {
         .sort({ createdAt: -1 })
         .allowDiskUse(true);
 
-      res.status(200).json(tasks);
+      res.status(200).json(tasksForRequestor(tasks, req));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -113,7 +134,7 @@ const educationTaskController = () => {
         .populate('atomIds', 'name description difficulty')
         .sort({ dueAt: 1 });
 
-      res.status(200).json(tasks);
+      res.status(200).json(tasksForRequestor(tasks, req));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -557,7 +578,7 @@ const educationTaskController = () => {
         .populate('atomIds', 'name description difficulty')
         .sort({ dueAt: 1 });
 
-      res.status(200).json(tasks);
+      res.status(200).json(tasksForRequestor(tasks, req));
     } catch (err) {
       res.status(500).json({ error: err.message });
     }

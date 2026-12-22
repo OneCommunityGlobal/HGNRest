@@ -132,6 +132,82 @@ describe('getTasksByLessonPlan', () => {
   });
 });
 
+describe('private educator feedback on task list endpoints', () => {
+  const privateTask = () => ({
+    _id: 'task-1',
+    name: 'Essay',
+    privateNotes: 'Educator-only note',
+    pageComments: [
+      { pageNumber: 1, comment: 'Visible feedback', isPrivate: false },
+      { pageNumber: 2, comment: 'Private feedback', isPrivate: true },
+    ],
+  });
+
+  const studentReq = (params = {}) => ({
+    params,
+    body: { requestor: { requestorId: 'student-1', role: 'Volunteer' } },
+  });
+
+  const educatorReq = (params = {}) => ({
+    params,
+    body: { requestor: { requestorId: 'educator-1', role: 'Educator' } },
+  });
+
+  const expectSanitized = (res) => {
+    const [payload] = res.json.mock.calls[0];
+    expect(payload).toHaveLength(1);
+    expect(payload[0].privateNotes).toBeUndefined();
+    expect(payload[0].pageComments).toEqual([
+      { pageNumber: 1, comment: 'Visible feedback', isPrivate: false },
+    ]);
+  };
+
+  test.each([
+    ['getEducationTasks', (req, res) => controller.getEducationTasks(req, res), {}],
+    [
+      'getTasksByLessonPlan',
+      (req, res) => controller.getTasksByLessonPlan(req, res),
+      { lessonPlanId: 'lp1' },
+    ],
+    ['getTasksByStatus', (req, res) => controller.getTasksByStatus(req, res), { status: 'graded' }],
+    [
+      'getTasksByStudent',
+      (req, res) => controller.getTasksByStudent(req, res),
+      { studentId: 'student-1' },
+    ],
+  ])('%s hides private notes and private comments from a student', async (_name, call, params) => {
+    EducationTask.find.mockReturnValue(makeChain([privateTask()]));
+    const res = mockRes();
+
+    await call(studentReq(params), res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expectSanitized(res);
+  });
+
+  test('getEducationTasks keeps private feedback for an educator', async () => {
+    EducationTask.find.mockReturnValue(makeChain([privateTask()]));
+    const res = mockRes();
+
+    await controller.getEducationTasks(educatorReq(), res);
+
+    const [payload] = res.json.mock.calls[0];
+    expect(payload[0].privateNotes).toBe('Educator-only note');
+    expect(payload[0].pageComments).toHaveLength(2);
+  });
+
+  test('getTaskById hides private feedback from a student', async () => {
+    EducationTask.findById.mockReturnValue(makeChain(privateTask()));
+    const res = mockRes();
+
+    await controller.getTaskById(studentReq({ id: 'task-1' }), res);
+
+    const [payload] = res.json.mock.calls[0];
+    expect(payload.privateNotes).toBeUndefined();
+    expect(payload.pageComments.map((comment) => comment.comment)).toEqual(['Visible feedback']);
+  });
+});
+
 describe('getTaskById', () => {
   test('returns 404 when task not found', async () => {
     EducationTask.findById.mockReturnValue(makeChain(null));
