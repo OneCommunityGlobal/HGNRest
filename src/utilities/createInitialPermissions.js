@@ -12,6 +12,7 @@ const communityPortalAdminPermissions = [
   CP.MANAGE_OWN_EVENTS,
   CP.MANAGE_ALL_EVENTS,
   CP.MANAGE_ASSIGNED_RESOURCES,
+  CP.CHECK_IN_ATTENDEES,
 ];
 
 const permissionsRoles = [
