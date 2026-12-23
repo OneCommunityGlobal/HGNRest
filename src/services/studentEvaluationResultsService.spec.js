@@ -81,9 +81,9 @@ describe('studentEvaluationResultsService', () => {
     });
 
     StudentEvaluation.find.mockReturnValue({
-      sort: jest.fn().mockReturnValue({
-        lean: jest.fn().mockResolvedValue([]),
-      }),
+      session: jest.fn().mockReturnThis(),
+      sort: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue([]),
     });
 
     Notification.find.mockReturnValue({
@@ -123,20 +123,17 @@ describe('studentEvaluationResultsService', () => {
     expect(Notification.find.mock.calls[0][0].recipient.toString()).toBe(validStudentId);
   });
 
-  test('uses a sanitized ObjectId when marking notifications as viewed', async () => {
-    await service.markEvaluationResultsViewed(validStudentId);
+  test('records the visit without marking notifications as read', async () => {
+    const viewedAt = new Date('2026-12-22T00:00:00Z');
+    await service.markEvaluationResultsViewed(validStudentId, viewedAt);
 
-    expect(Notification.updateMany).toHaveBeenCalledWith(
-      {
-        recipient: expect.any(mongoose.Types.ObjectId),
-        type: 'evaluation_results',
-        isRead: false,
-      },
-      {
-        $set: { isRead: true },
-      },
+    expect(UserProfile.findByIdAndUpdate).toHaveBeenCalledWith(
+      expect.any(mongoose.Types.ObjectId),
+      { $set: { 'educationProfiles.student.lastEvaluationResultsViewedAt': viewedAt } },
+      { new: true },
     );
-    expect(Notification.updateMany.mock.calls[0][0].recipient.toString()).toBe(validStudentId);
+    expect(UserProfile.findByIdAndUpdate.mock.calls[0][0].toString()).toBe(validStudentId);
+    expect(Notification.updateMany).not.toHaveBeenCalled();
   });
 
   test('uses sanitized ObjectIds when publishing evaluation results', async () => {
@@ -492,6 +489,14 @@ describe('evaluation results response contract', () => {
 
 describe('atomic evaluation publishing', () => {
   let session;
+  const mockStoredCategories = (categories) => {
+    const storedQuery = {
+      session: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue(categories),
+    };
+    StudentEvaluation.find.mockReturnValue(storedQuery);
+    return storedQuery;
+  };
   const payload = () => ({
     studentId: validStudentId,
     teacherId: validTeacherId,
@@ -545,6 +550,42 @@ describe('atomic evaluation publishing', () => {
       lean: jest.fn().mockResolvedValue([]),
     });
     Notification.create.mockResolvedValue([]);
+    mockStoredCategories([]);
+  });
+
+  test('scores every stored category in the notification, not only the published one', async () => {
+    const storedQuery = mockStoredCategories([
+      { category: 'Math', weightage: 60, percentage: 90 },
+      { category: 'Science', weightage: 40, percentage: 60 },
+    ]);
+    await service.publishStudentEvaluationResults(payload());
+    expect(StudentEvaluation.find.mock.calls[0][0].studentId.toString()).toBe(validStudentId);
+    expect(storedQuery.session).toHaveBeenCalledWith(session);
+    expect(Notification.create.mock.calls[0][0][0].message).toBe(
+      '<b>Published</b><br />Overall score: 78%',
+    );
+  });
+
+  test.each([
+    ['shows a genuine zero score', 0, '<b>Published</b><br />Overall score: 0%'],
+    ['omits an unavailable score', null, '<b>Published</b>'],
+  ])('%s in the notification', async (_name, percentage, expected) => {
+    mockStoredCategories([{ category: 'Math', weightage: 100, percentage }]);
+    await service.publishStudentEvaluationResults(payload());
+    expect(Notification.create.mock.calls[0][0][0].message).toBe(expected);
+  });
+
+  test('does not repeat the score when the transaction is retried', async () => {
+    mockStoredCategories([{ category: 'Math', weightage: 100, percentage: 80 }]);
+    session.withTransaction.mockImplementation(async (callback) => {
+      await callback(session);
+      await callback(session);
+    });
+    await service.publishStudentEvaluationResults(payload());
+    expect(Notification.create).toHaveBeenCalledTimes(2);
+    expect(Notification.create.mock.calls[1][0][0].message).toBe(
+      '<b>Published</b><br />Overall score: 80%',
+    );
   });
 
   test('awaits a session-bound task read before deletion and replacement', async () => {
