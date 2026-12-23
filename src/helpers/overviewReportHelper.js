@@ -2587,12 +2587,13 @@ const overviewReportHelper = function () {
   }
 
   /**
-   * Matches the Leaderboard's own definition of "completed assigned hours" (the green
-   * dot / star indicator in dashboardhelper.js's getLeaderboard): active users only
-   * (deactivated users never appear on the Leaderboard, even if they worked in the
-   * period), counting only tangible time (isTangible: true) against their weekly
-   * commitment, with Core Team members' missedHours (carried-over make-up hours from
-   * a prior shortfall) added to what they need to hit this period.
+   * For the current week, matches the Leaderboard's own definition of "completed assigned
+   * hours" (the green dot / star indicator in dashboardhelper.js's getLeaderboard): active
+   * users only (deactivated users never appear on the Leaderboard), counting only tangible
+   * time (isTangible: true) against their weekly commitment plus missedHours (Core Team
+   * carried-over make-up hours). Past weeks are historical and must stay stable regardless
+   * of later pauses or missedHours changes, so they instead keep deactivated-but-worked
+   * volunteers (workedDuringPeriodMatch) and leave missedHours out of the comparison.
    */
   async function getVolunteersCompletedAssignedHours(
     isoStartDate,
@@ -2605,9 +2606,22 @@ const overviewReportHelper = function () {
       const startStr = moment(start).format('YYYY-MM-DD');
       const endStr = moment(end).format('YYYY-MM-DD');
 
+      // The Leaderboard only ever shows the current week, so its isActive-only population
+      // and missedHours carryover only apply there. Past weeks must keep deactivated
+      // volunteers who worked in the period (workedDuringPeriodMatch) and leave missedHours
+      // out of the comparison, since it's a live balance the weekly job overwrites, not a
+      // historical snapshot.
+      const currentWeekStart = moment()
+        .tz('America/Los_Angeles')
+        .startOf('week')
+        .format('YYYY-MM-DD');
+      const isCurrentWeek = endStr >= currentWeekStart;
+
       const hoursStats = await UserProfile.aggregate([
         {
-          $match: { isActive: true },
+          $match: isCurrentWeek
+            ? { isActive: true }
+            : await workedDuringPeriodMatch(startStr, endStr),
         },
         {
           $lookup: {
@@ -2661,7 +2675,12 @@ const overviewReportHelper = function () {
             metCommitment: {
               $gte: [
                 { $divide: ['$tangibleSeconds', 3600] },
-                { $add: ['$weeklycommittedHours', { $ifNull: ['$missedHours', 0] }] },
+                {
+                  $add: [
+                    '$weeklycommittedHours',
+                    isCurrentWeek ? { $ifNull: ['$missedHours', 0] } : 0,
+                  ],
+                },
               ],
             },
           },

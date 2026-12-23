@@ -20,9 +20,17 @@ describe('getVolunteersCompletedAssignedHours matches the Leaderboard definition
     zeroCommitment: new ObjectId(),
     inactiveEntryOnly: new ObjectId(),
     comparisonPeriodMet: new ObjectId(),
+    pastWeekDeactivatedMet: new ObjectId(),
+    pastWeekMissedHoursIgnored: new ObjectId(),
   };
 
   beforeAll(async () => {
+    // Fixed "now" inside the 2026-09-20/26 week so that week stays the Leaderboard's
+    // current week for every test, regardless of when the suite actually runs.
+    jest
+      .useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
+      .setSystemTime(new Date('2026-09-24T12:00:00Z'));
+
     // Same pinned binary/engine as toolAvailabilityController.test.js: the library's default
     // MongoDB 4.0 has no build for current Ubuntu CI runners, and MongoDB 7+ dropped the
     // library's default ephemeralForTest engine.
@@ -50,6 +58,15 @@ describe('getVolunteersCompletedAssignedHours matches the Leaderboard definition
       { _id: user.zeroCommitment, isActive: true, weeklycommittedHours: 0 },
       { _id: user.inactiveEntryOnly, isActive: true, weeklycommittedHours: 5 },
       { _id: user.comparisonPeriodMet, isActive: true, weeklycommittedHours: 5 },
+      // Paused after the fact — a past week must still count them (historical stats
+      // shouldn't change just because someone was deactivated later)
+      { _id: user.pastWeekDeactivatedMet, isActive: false, weeklycommittedHours: 8 },
+      {
+        _id: user.pastWeekMissedHoursIgnored,
+        isActive: true,
+        weeklycommittedHours: 10,
+        missedHours: 5,
+      },
     ]);
 
     await db.collection('timeEntries').insertMany([
@@ -119,12 +136,31 @@ describe('getVolunteersCompletedAssignedHours matches the Leaderboard definition
         isTangible: true,
         isActive: true,
       },
+      // Deactivated, but logged tangible hours in this past week — a past-week query must
+      // count them via workedDuringPeriodMatch, unlike the current-week isActive-only rule
+      {
+        personId: user.pastWeekDeactivatedMet,
+        dateOfWork: '2026-09-08',
+        totalSeconds: 8 * HOUR,
+        isTangible: true,
+        isActive: true,
+      },
+      // Meets the base commitment (10h) but not commitment+missedHours (15h) — a past-week
+      // query must ignore missedHours, since it's a live balance, not a historical snapshot
+      {
+        personId: user.pastWeekMissedHoursIgnored,
+        dateOfWork: '2026-09-09',
+        totalSeconds: 10 * HOUR,
+        isTangible: true,
+        isActive: true,
+      },
     ]);
   });
 
   afterAll(async () => {
     await mongoose.disconnect();
     await mongoServer.stop();
+    jest.useRealTimers();
   });
 
   test('counts only active users who met tangible hours against commitment plus missedHours', async () => {
@@ -157,5 +193,19 @@ describe('getVolunteersCompletedAssignedHours matches the Leaderboard definition
     // Comparison week: comparisonPeriodMet = 1
     expect(result.count).toBe(2);
     expect(result.comparisonPercentage).toBe(1); // (2 - 1) / 1 = +100%
+  });
+
+  test('past weeks keep deactivated-but-worked volunteers and ignore missedHours', async () => {
+    const result = await getVolunteersCompletedAssignedHours(
+      '2026-09-06',
+      '2026-09-12',
+      undefined,
+      undefined,
+    );
+
+    // - pastWeekDeactivatedMet: now paused, but still counts for this historical week
+    // - pastWeekMissedHoursIgnored: meets the base 10h commitment; missedHours (5h) must
+    //   NOT be added on top for a past week, unlike the current week's rule
+    expect(result.count).toBe(2);
   });
 });
