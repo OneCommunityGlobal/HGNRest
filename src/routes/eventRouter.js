@@ -35,6 +35,12 @@ eventRouter.put(
   requireEventManager('id'),
   eventsController.updateEvent,
 );
+eventRouter.patch(
+  '/events/:id',
+  requireCommunityEventAccess,
+  requireEventManager('id'),
+  eventsController.updateEvent,
+);
 // Event resources (equipment, rooms, supplies). Organizers/Owners/Administrators add, assign
 // and remove them; the assigned Resource Manager can update only their own items.
 eventRouter.post(

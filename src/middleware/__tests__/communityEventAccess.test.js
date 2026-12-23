@@ -52,6 +52,7 @@ const endpoints = [
   ['get', '/events'],
   ['post', '/events'],
   ['get', '/events/event-id'],
+  ['patch', '/events/event-id'],
   ['post', '/events/event-id/register'],
   ['delete', `/events/event-id/register/${self}`],
   ['post', '/events/event-id/waitlist'],
