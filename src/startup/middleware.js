@@ -52,6 +52,14 @@ module.exports = function (app) {
       next();
       return;
     }
+    // Skip the global HGN JWT check here ONLY because every route under /api/lbdashboard/admin
+    // must be guarded by requireLBAdmin (mounted with router.use('/admin', requireLBAdmin) in
+    // routes/lbdashboard/lbdashboardRoutes.js), which verifies the token and admin role itself.
+    // Never mount an /api/lbdashboard/admin route outside that router.
+    if (req.path.startsWith('/api/lbdashboard/admin')) {
+      next();
+      return;
+    }
     if (req.originalUrl === '/api/production-identity/public-verify' && req.method === 'POST') {
       next();
       return;
@@ -158,6 +166,12 @@ module.exports = function (app) {
 
     if (openPaths.includes(req.path)) {
       return next(); // Allow PayPal requests through
+    }
+
+    // Public server time endpoint
+    if (req.originalUrl === '/api/servertime' && req.method === 'GET') {
+      next();
+      return;
     }
 
     //  HEADER EXTRACTION

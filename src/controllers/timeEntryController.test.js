@@ -1,7 +1,9 @@
 const mongoose = require('mongoose');
+const moment = require('moment');
 const { mockRes, assertResMock } = require('../test');
 
 const oid = () => new mongoose.Types.ObjectId().toString();
+const todayPacific = () => moment().tz('America/Los_Angeles').format('YYYY-MM-DD');
 
 jest.mock('../startup/logger', () => ({
   logException: jest.fn(),
@@ -73,6 +75,7 @@ describe('Unit Tests: timeEntryController', () => {
       findOne: jest.fn(),
       findById: jest.fn(),
       find: jest.fn(),
+      exists: jest.fn().mockResolvedValue(false),
       findOneAndUpdate: jest.fn(),
       findByIdAndUpdate: jest.fn(),
       aggregate: jest.fn(),
@@ -95,7 +98,7 @@ describe('Unit Tests: timeEntryController', () => {
           wbsId: null,
           taskId: null,
           teamId: null,
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 2,
           minutes: 15,
           notes: 'n',
@@ -136,6 +139,68 @@ describe('Unit Tests: timeEntryController', () => {
       assertResMock(400, { error: 'Bad request' }, out, res);
     });
 
+    test('rejects yesterday date for a user without editTimeEntryDate permission', async () => {
+      const req = baseReq();
+      req.body.dateOfWork = moment()
+        .tz('America/Los_Angeles')
+        .subtract(1, 'day')
+        .format('YYYY-MM-DD');
+
+      hasPermission.mockResolvedValue(false);
+
+      const res = mockRes;
+      const out = await controller.postTimeEntry(req, res);
+      await flush();
+
+      assertResMock(400, { error: 'Time entries can only be submitted for today' }, out, res);
+    });
+
+    test('rejects tomorrow date for a user without editTimeEntryDate permission', async () => {
+      const req = baseReq();
+      req.body.dateOfWork = moment().tz('America/Los_Angeles').add(1, 'day').format('YYYY-MM-DD');
+
+      hasPermission.mockResolvedValue(false);
+
+      const res = mockRes;
+      const out = await controller.postTimeEntry(req, res);
+      await flush();
+
+      assertResMock(400, { error: 'Time entries can only be submitted for today' }, out, res);
+    });
+
+    test('allows yesterday date for a user with editTimeEntryDate permission', async () => {
+      const req = baseReq();
+      req.body.dateOfWork = moment()
+        .tz('America/Los_Angeles')
+        .subtract(1, 'day')
+        .format('YYYY-MM-DD');
+
+      hasPermission.mockImplementation((requestor, permission) =>
+        Promise.resolve(permission === 'editTimeEntryDate'),
+      );
+
+      const res = mockRes;
+      await controller.postTimeEntry(req, res);
+      await flush();
+
+      expect(res.status).not.toHaveBeenCalledWith(400);
+    });
+
+    test('allows tomorrow date for a user with editTimeEntryDate permission', async () => {
+      const req = baseReq();
+      req.body.dateOfWork = moment().tz('America/Los_Angeles').add(1, 'day').format('YYYY-MM-DD');
+
+      hasPermission.mockImplementation((requestor, permission) =>
+        Promise.resolve(permission === 'editTimeEntryDate'),
+      );
+
+      const res = mockRes;
+      await controller.postTimeEntry(req, res);
+      await flush();
+
+      expect(res.status).not.toHaveBeenCalledWith(400);
+    });
+
     test('tangible flow: updates profile category + task hours, commits', async () => {
       hasPermission.mockResolvedValue(true);
 
@@ -169,7 +234,7 @@ describe('Unit Tests: timeEntryController', () => {
           wbsId: null,
           taskId: new mongoose.Types.ObjectId().toString(),
           teamId: null,
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 2,
           minutes: 0,
           notes: 'a',
@@ -193,8 +258,9 @@ describe('Unit Tests: timeEntryController', () => {
     test('intangible flow: updates only profile and commits', async () => {
       hasPermission.mockResolvedValue(true);
 
+      const self = oid();
       const userprofileDoc = {
-        _id: 'u1',
+        _id: self,
         hoursByCategory: { unassigned: 0 },
         totalTangibleHrs: 3,
         totalIntangibleHrs: 1,
@@ -208,10 +274,10 @@ describe('Unit Tests: timeEntryController', () => {
 
       const req = {
         body: {
-          requestor: { requestorId: 'u1' },
-          personId: 'u1',
+          requestor: { requestorId: self },
+          personId: self,
           projectId: new mongoose.Types.ObjectId().toString(),
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 0,
           minutes: 30,
           notes: 'b',
@@ -256,7 +322,7 @@ describe('Unit Tests: timeEntryController', () => {
           requestor: { requestorId: self },
           personId: self,
           projectId: new mongoose.Types.ObjectId().toString(),
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 1,
           minutes: 0,
           notes: 'x',
@@ -277,12 +343,13 @@ describe('Unit Tests: timeEntryController', () => {
       UserProfile.findById.mockRejectedValue(new Error('db boom'));
 
       const res = mockRes;
+      const self = oid();
       const req = {
         body: {
-          requestor: { requestorId: 'u1' },
-          personId: 'u1',
+          requestor: { requestorId: self },
+          personId: self,
           projectId: new mongoose.Types.ObjectId().toString(),
-          dateOfWork: '2025-01-02',
+          dateOfWork: todayPacific(),
           hours: 1,
           minutes: 0,
           notes: 'x',
@@ -311,7 +378,7 @@ describe('Unit Tests: timeEntryController', () => {
         projectId: new mongoose.Types.ObjectId().toString(),
         wbsId: null,
         taskId: null,
-        dateOfWork: require('moment')().tz('America/Los_Angeles').format('YYYY-MM-DD'),
+        dateOfWork: todayPacific(),
         entryType: 'default',
       },
     });
@@ -487,6 +554,7 @@ describe('Unit Tests: timeEntryController', () => {
 
       expect(res.status).toHaveBeenCalledWith(200);
       expect(emailSender).toHaveBeenCalled();
+      expect(initial.lastModifiedBy).toBe('u1');
     });
 
     test('catches error and returns 400', async () => {
@@ -535,7 +603,7 @@ describe('Unit Tests: timeEntryController', () => {
         params: { timeEntryId: 'te1' },
         body: { requestor: { requestorId: 'u1' } },
       };
-      const today = require('moment')().tz('America/Los_Angeles').format('YYYY-MM-DD');
+      const today = todayPacific();
       const profile = {
         _id: 'u1',
         hoursByCategory: { unassigned: 0 },
@@ -568,7 +636,7 @@ describe('Unit Tests: timeEntryController', () => {
         params: { timeEntryId: 'te1' },
         body: { requestor: { requestorId: 'u1' } },
       };
-      const today = require('moment')().tz('America/Los_Angeles').format('YYYY-MM-DD');
+      const today = todayPacific();
       const profile = {
         _id: 'u1',
         hoursByCategory: { unassigned: 0 },
@@ -594,6 +662,77 @@ describe('Unit Tests: timeEntryController', () => {
 
       expect(res.status).toHaveBeenCalledWith(200);
     });
+
+    test('emails the owner when someone else deletes their entry, not when they delete their own', async () => {
+      const ownerId = '000000000000000000000001';
+      const profile = {
+        _id: ownerId,
+        firstName: 'Vol',
+        email: 'vol@x.com',
+        hoursByCategory: { unassigned: 0 },
+        totalTangibleHrs: 5,
+        totalIntangibleHrs: 1,
+        save: jest.fn().mockResolvedValue(true),
+      };
+      const entry = () => ({
+        personId: new mongoose.Types.ObjectId(ownerId),
+        totalSeconds: 5400,
+        dateOfWork: '2020-01-01',
+        isTangible: false,
+        projectId: null,
+        taskId: null,
+        notes: 'old notes',
+        remove: jest.fn().mockResolvedValue(true),
+      });
+      hasPermission.mockResolvedValue(true);
+      UserProfile.findById.mockImplementation(async (id) =>
+        id === 'admin1' ? { firstName: 'Jane', lastName: 'Doe', role: 'Administrator' } : profile,
+      );
+      emailSender.mockClear();
+
+      TimeEntry.findById.mockResolvedValue(entry());
+      await controller.deleteTimeEntry(
+        { params: { timeEntryId: 'te1' }, body: { requestor: { requestorId: 'admin1' } } },
+        mockRes,
+      );
+      await flush();
+      expect(emailSender).toHaveBeenCalledTimes(1);
+      const [to, , body] = emailSender.mock.calls[0];
+      expect(to).toBe('vol@x.com');
+      expect(body).toContain('Administrator: Jane Doe');
+      expect(body).toContain('1h 30m');
+
+      // user-entered values are escaped or sanitized before going into the email HTML
+      emailSender.mockClear();
+      TimeEntry.findById.mockResolvedValue({
+        ...entry(),
+        notes: '<p>kept</p><script>alert(1)</script><img src=x onerror="alert(1)">',
+      });
+      UserProfile.findById.mockImplementation(async (id) =>
+        id === 'admin1'
+          ? { firstName: '<b>Jane</b>', lastName: 'Doe', role: 'Administrator' }
+          : profile,
+      );
+      await controller.deleteTimeEntry(
+        { params: { timeEntryId: 'te1' }, body: { requestor: { requestorId: 'admin1' } } },
+        mockRes,
+      );
+      await flush();
+      const [, , unsafeBody] = emailSender.mock.calls[0];
+      expect(unsafeBody).toContain('<p>kept</p>');
+      expect(unsafeBody).not.toContain('<script>');
+      expect(unsafeBody).not.toContain('onerror');
+      expect(unsafeBody).toContain('Administrator: &lt;b&gt;Jane&lt;/b&gt; Doe');
+
+      emailSender.mockClear();
+      TimeEntry.findById.mockResolvedValue(entry());
+      await controller.deleteTimeEntry(
+        { params: { timeEntryId: 'te1' }, body: { requestor: { requestorId: ownerId } } },
+        mockRes,
+      );
+      await flush();
+      expect(emailSender).not.toHaveBeenCalled();
+    });
   });
 
   describe('getTimeEntriesForSpecifiedPeriod()', () => {
@@ -615,7 +754,8 @@ describe('Unit Tests: timeEntryController', () => {
           projectId: new mongoose.Types.ObjectId(),
         }),
       };
-      TimeEntry.find.mockReturnValue({ sort: jest.fn().mockResolvedValue([te]) });
+      const populate = jest.fn().mockReturnThis();
+      TimeEntry.find.mockReturnValue({ populate, sort: jest.fn().mockResolvedValue([te]) });
       Task.findById.mockResolvedValue({ taskName: 'Task A' });
       Project.findById.mockResolvedValue({ projectName: 'Proj A' });
 
@@ -629,6 +769,8 @@ describe('Unit Tests: timeEntryController', () => {
       expect(data[0].minutes).toBe(5);
       expect(data[0].taskName).toBe('Task A');
       expect(data[0].projectName).toBe('Proj A');
+      // editor and creator name and role are sent for the "edited by" / "added by" notices
+      expect(populate).toHaveBeenCalledWith('lastModifiedBy createdBy', 'firstName lastName role');
     });
   });
 

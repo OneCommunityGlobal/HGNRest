@@ -9,7 +9,6 @@ const moment = require('moment-timezone');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 // eslint-disable-next-line import/no-extraneous-dependencies
-const fetch = require('node-fetch');
 const moment_ = require('moment');
 const jwt = require('jsonwebtoken');
 const userHelper = require('../helpers/userHelper')();
@@ -46,8 +45,6 @@ const reportsController = require('./reportsController')();
 const SEARCH_RESULT_LIMIT = 10;
 const MAX_WEEKS_FOR_CACHE_INVALIDATION = 3;
 const MAX_WEEKS_FOR_CACHE_CLEAR = 10;
-const HOURS_TO_ADD_FOR_END_DATE = 7;
-const WEEKS_BEFORE_END_DATE_FOR_EMAIL = 3;
 const MAX_WEEKLY_SUMMARIES = 4;
 
 const getCurrentWeekSummaryTemplate = () => ({
@@ -109,6 +106,7 @@ const {
   InactiveReason,
   UserStatusOperations,
   LifecycleStatus,
+  normalizePronouns,
 } = require('../constants/userProfile');
 const {
   isValidCalendarDate,
@@ -358,6 +356,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     up.firstName = req.body.firstName;
     up.lastName = req.body.lastName;
     up.jobTitle = req.body.jobTitle;
+    up.pronouns = normalizePronouns(req.body.pronouns) || '';
     up.phoneNumber = req.body.phoneNumber;
     up.bio = req.body.bio;
     up.weeklycommittedHours = req.body.weeklycommittedHours;
@@ -438,6 +437,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         firstName: up.firstName,
         lastName: up.lastName,
         email: up.email,
+        pronouns: up.pronouns,
       };
       const allUserCache = JSON.parse(cache.getCache('allusers'));
       allUserCache.push(userCache);
@@ -1027,7 +1027,10 @@ const createControllerMethods = function (UserProfile, Project, cache) {
             timeZone: 1,
             filterColor: 1,
             bioPosted: 1,
+            pronouns: 1,
             infringementCCList: 1,
+            statusNote: 1,
+            statusNoteHistory: 1,
             infringementCount: { $size: { $ifNull: ['$infringements', []] } },
             jobTitle: {
               $cond: {
@@ -1194,6 +1197,11 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
     if (req.body.role === 'Owner' && !(await checkPermission(req, 'addDeleteEditOwners'))) {
       forbidden(res, 'You are not authorized to create new owners');
+      return;
+    }
+
+    if (normalizePronouns(req.body.pronouns) === null) {
+      res.status(400).send({ error: 'Invalid pronouns value' });
       return;
     }
 
@@ -1471,26 +1479,14 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         return res.status(updateResult.status).send(updateResult.error);
       }
 
-      const {
-        originalRecord,
-        originalinfringements,
-        isUserInCache,
-        allUserData: allUserDataFromUpdate,
-        updatedDiff,
-      } = updateResult || {};
+      const { originalRecord, originalinfringements, updatedDiff } = updateResult || {};
 
       const results = await record.save();
 
       await userHelper.notifyInfringements(
         originalinfringements || (record.infringements ? record.infringements : []),
         results.infringements,
-        results.firstName,
-        results.lastName,
-        results.email,
-        results.role,
-        results.startDate,
-        results.jobTitle?.[0],
-        results.weeklycommittedHours,
+        results,
       );
 
       console.log('✅ Saved filterColor in DB:', results.filterColor);
@@ -1689,6 +1685,62 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         return res.status(200).send(user);
       })
       .catch((error) => res.status(404).send(error));
+  };
+
+  /**
+   * PATCH /userProfile/:userId/pronouns
+   * Only the user themselves, or an Administrator/Owner, can change a
+   * user's pronouns. Value must be one of PRONOUN_OPTIONS.
+   */
+  const updatePronouns = async (req, res) => {
+    const { userId } = req.params;
+    const { requestor } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(400).send({ error: 'Invalid user id' });
+    }
+
+    const pronouns = normalizePronouns(req.body.pronouns);
+    if (!pronouns) {
+      return res.status(400).send({ error: 'Invalid pronouns value' });
+    }
+
+    const isSelf = requestor?.requestorId === userId;
+    const isAdminOrOwner = ['Administrator', 'Owner'].includes(requestor?.role);
+    if (!isSelf && !isAdminOrOwner) {
+      return res.status(403).send({ error: 'You are not authorized to update these pronouns' });
+    }
+
+    try {
+      if (!isSelf && !(await canRequestorUpdateUser(requestor.requestorId, userId))) {
+        return res.status(403).send({ error: 'You are not authorized to update this account' });
+      }
+
+      const user = await UserProfile.findByIdAndUpdate(
+        userId,
+        { $set: { pronouns, lastModifiedDate: Date.now() } },
+        { new: true, runValidators: true, projection: { _id: 1, pronouns: 1 } },
+      );
+      if (!user) {
+        return res.status(404).send({ error: 'User not found' });
+      }
+
+      cache.removeCache(`user-${userId}`);
+      cache.clearByPrefix('weeklySummaries');
+      if (cache.hasCache('allusers')) {
+        const allUserData = JSON.parse(cache.getCache('allusers'));
+        const idx = allUserData.findIndex((u) => String(u._id) === userId);
+        if (idx !== -1) {
+          allUserData[idx].pronouns = user.pronouns;
+          cache.setCache('allusers', JSON.stringify(allUserData));
+        }
+      }
+
+      return res.status(200).send({ _id: user._id, pronouns: user.pronouns });
+    } catch (error) {
+      logger.logException(error);
+      return res.status(500).send({ error: 'Failed to update pronouns' });
+    }
   };
 
   const getUserByName = (req, res) => {
@@ -2418,6 +2470,134 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     }
   };
 
+  const STATUS_NOTE_MAX_LENGTH = 2000;
+
+  const getStatusNoteValidationError = (userId, statusNote) => {
+    if (!mongoose.Types.ObjectId.isValid(userId)) return 'Bad Request';
+    if (typeof statusNote !== 'string') return 'statusNote must be a string';
+    if (statusNote.trim().length > STATUS_NOTE_MAX_LENGTH) {
+      return `The note must be ${STATUS_NOTE_MAX_LENGTH} characters or less`;
+    }
+    return null;
+  };
+
+  // Same people who can click the status dot can add or change its note
+  const canChangeStatusNote = async (requestor, requestorId, userId) => {
+    if (!requestorId) return false;
+    if (!(await hasPermission(requestor, 'changeUserStatus'))) return false;
+    return canRequestorUpdateUser(requestorId, userId);
+  };
+
+  const getStatusNoteAction = (currentNote, newNote) => {
+    if (currentNote === newNote) return null;
+    if (!newNote) return 'deleted';
+    return currentNote ? 'edited' : 'added';
+  };
+
+  const createStatusNoteUpdate = (currentNote, newNote, action, requestorProfile) => ({
+    $set: { statusNote: newNote },
+    $push: {
+      statusNoteHistory: {
+        action,
+        // A deleted entry keeps the text that was removed
+        note: action === 'deleted' ? currentNote : newNote,
+        changedAt: new Date(),
+        changedBy: {
+          userId: requestorProfile._id,
+          username: requestorProfile.email,
+          firstName: requestorProfile.firstName,
+          lastName: requestorProfile.lastName,
+        },
+      },
+    },
+  });
+
+  const syncStatusNoteCache = (userId, updatedUser) => {
+    cache.removeCache(`user-${userId}`);
+
+    if (!cache.hasCache('allusers')) return;
+
+    const allUserData = JSON.parse(cache.getCache('allusers') || '[]');
+    if (!Array.isArray(allUserData)) return;
+
+    const userIdx = allUserData.findIndex((user) => String(user._id) === String(userId));
+    if (userIdx < 0) return;
+
+    allUserData[userIdx] = {
+      ...allUserData[userIdx],
+      statusNote: updatedUser.statusNote,
+      statusNoteHistory: updatedUser.statusNoteHistory,
+    };
+    cache.setCache('allusers', JSON.stringify(allUserData));
+  };
+
+  const updateStatusNote = async function (req, res) {
+    const { userId } = req.params;
+    const { statusNote, requestor } = req.body;
+    const requestorId = requestor?.requestorId;
+
+    const validationError = getStatusNoteValidationError(userId, statusNote);
+    if (validationError) {
+      return res.status(400).send({ error: validationError });
+    }
+
+    const isAuthorized = await canChangeStatusNote(requestor, requestorId, userId);
+    if (!isAuthorized) {
+      return res.status(403).send('You are not authorized to change notes for this user');
+    }
+
+    try {
+      const currentUser = await UserProfile.findById(userId).select('statusNote statusNoteHistory');
+      if (!currentUser) return res.status(404).send({ error: 'User not found' });
+
+      const currentNote = currentUser.statusNote || '';
+      const newNote = statusNote.trim();
+      const action = getStatusNoteAction(currentNote, newNote);
+      if (!action) {
+        return res.status(200).send({
+          message: 'Note unchanged',
+          statusNote: currentNote,
+          statusNoteHistory: currentUser.statusNoteHistory || [],
+        });
+      }
+
+      const requestorProfile = await UserProfile.findById(requestorId).select(
+        'email firstName lastName',
+      );
+      if (!requestorProfile) {
+        return res.status(404).send({ error: 'Requestor not found' });
+      }
+
+      const updatedUser = await UserProfile.findByIdAndUpdate(
+        userId,
+        createStatusNoteUpdate(currentNote, newNote, action, requestorProfile),
+        { new: true, runValidators: true },
+      );
+      if (!updatedUser) return res.status(404).send({ error: 'User not found' });
+
+      syncStatusNoteCache(userId, updatedUser);
+
+      // The note is already saved, so a failed audit is logged instead of failing the request
+      auditIfProtectedAccountUpdated({
+        requestorId,
+        updatedRecordEmail: updatedUser.email,
+        originalRecord: null,
+        updatedRecord: null,
+        updateDiffPaths: null,
+        actionPerformed: 'UserStatusNoteUpdate',
+      }).catch((error) => logger.logException(error));
+
+      return res.status(200).send({
+        message: `Note ${action}`,
+        statusNote: updatedUser.statusNote,
+        statusNoteHistory: updatedUser.statusNoteHistory,
+      });
+    } catch (error) {
+      logger.logException(error);
+      return res.status(500).send({ error: 'Internal Error' });
+    }
+  };
+
   const resetPassword = async function (req, res) {
     try {
       await ValidatePassword(req);
@@ -2737,12 +2917,10 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       // find userData in cache
       const isUserInCache = cache.hasCache('allusers');
       let allUserData;
-      let userData;
       let userIdx;
       if (isUserInCache) {
         allUserData = JSON.parse(cache.getCache('allusers'));
         userIdx = allUserData.findIndex((users) => users._id === userid);
-        userData = allUserData[userIdx];
       }
 
       const originalinfringements = record?.infringements ?? [];
@@ -2761,17 +2939,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
           $set: { infringementCount: status.infringements.length },
         });
 
-        await userHelper.notifyInfringements(
-          originalinfringements,
-          status.infringements,
-          status.firstName,
-          status.lastName,
-          status.email,
-          status.role,
-          status.startDate,
-          status.jobTitle[0],
-          status.weeklycommittedHours,
-        );
+        await userHelper.notifyInfringements(originalinfringements, status.infringements, status);
 
         res.status(200).json({
           _id: status._id,
@@ -2843,17 +3011,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
       if (!status) return res.status(404).send('No valid records found');
 
-      await userHelper.notifyInfringements(
-        originalinfringements,
-        status.infringements,
-        status.firstName,
-        status.lastName,
-        status.email,
-        status.role,
-        status.startDate,
-        status.jobTitle[0],
-        status.weeklycommittedHours,
-      );
+      await userHelper.notifyInfringements(originalinfringements, status.infringements, status);
 
       return res.status(200).json({
         _id: status._id,
@@ -2909,17 +3067,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         $set: { infringementCount: updated.infringements.length },
       });
 
-      await userHelper.notifyInfringements(
-        originalinfringements,
-        updated.infringements,
-        updated.firstName,
-        updated.lastName,
-        updated.email,
-        updated.role,
-        updated.startDate,
-        updated.jobTitle[0],
-        updated.weeklycommittedHours,
-      );
+      await userHelper.notifyInfringements(originalinfringements, updated.infringements, updated);
 
       return res.status(200).json({
         _id: updated._id,
@@ -3345,12 +3493,14 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     getUserById,
     getreportees,
     updateOneProperty,
+    updatePronouns,
     updateAllMembersTeamCode,
     updatepassword,
     getUserName,
     getTeamMembersofUser,
     getProjectMembers,
     changeUserStatus,
+    updateStatusNote,
     pauseResumeUser,
     resetPassword,
     getUserByName,
