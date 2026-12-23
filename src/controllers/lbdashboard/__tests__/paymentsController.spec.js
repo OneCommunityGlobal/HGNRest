@@ -87,16 +87,13 @@ describe('paymentsController', () => {
       });
     });
 
-    // The controller writes authorizationsId and purchase_units.payments.expirationTime.
-    // The schema has neither, so Mongoose drops both without an error.
-    it('loses the authorization id and expiry because the field names are not in the schema', async () => {
+    // orderCapture and the PayPal webhook find the payment by this id.
+    it('saves the authorization id and expiry', async () => {
       await controller.postPayments({}, cardOrder(), bid);
 
       const payment = await stored();
-      expect(payment).not.toHaveProperty('authorizationsId');
-      expect(payment).not.toHaveProperty('paypalAuthorizationsId');
-      expect(payment).not.toHaveProperty('paypalExpirationTime');
-      expect(Object.keys(payment.purchase_units.payments)).toEqual(['amount']);
+      expect(payment.paypalAuthorizationsId).toBe('AUTH-1');
+      expect(payment.paypalExpirationTime).toEqual(new Date(EXPIRES));
     });
 
     it.each([
@@ -284,18 +281,19 @@ describe('paymentsController', () => {
       expect((await stored('AUTH-1')).status).toBe('Payment.Order.Created');
     });
 
-    // bidsController.orderCapture passes (status, req) and no id. The empty id matches
-    // any payment that has no authorization yet, so the wrong payment is marked captured.
-    it('marks an unrelated payment when it is called the way orderCapture calls it', async () => {
+    // An empty id would match any payment that has no authorization yet.
+    it.each([
+      ['A', undefined],
+      ['A', null],
+      ['A', ''],
+      ['O', undefined],
+    ])('changes no payment for type %s when the id is %s', async (type, id) => {
       await seed({ paypalOrderId: 'SOMEONE-ELSE' });
 
-      const result = await controller.postPaymentStatusWithoutCard('PAYMENT.CAPTURE.COMPLETED', {
-        body: { authorId: 'AUTH-1' },
-      });
+      const result = await controller.postPaymentStatusWithoutCard('NEW.STATUS', type, id);
 
-      expect(result.status).toBe(200);
-      expect((await stored('SOMEONE-ELSE')).status).toBe('PAYMENT.CAPTURE.COMPLETED');
-      expect((await stored('ORDER-1')).status).toBe('Payment.Order.Created');
+      expect(result).toEqual({ status: 400, error: 'Invalid Payment details' });
+      expect(await Payments.countDocuments({ status: 'NEW.STATUS' })).toBe(0);
     });
   });
 
