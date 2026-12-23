@@ -88,6 +88,8 @@ const permissionsRoles = [
       'manageJobForms',
       // Announcements: YouTube Auto-Poster
       'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster
+      'postImgurContent',
     ],
   },
   {
@@ -251,6 +253,8 @@ const permissionsRoles = [
       'totalValidWeeklySummaries',
       // Announcements: YouTube Auto-Poster
       'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster
+      'postImgurContent',
     ],
   },
   {

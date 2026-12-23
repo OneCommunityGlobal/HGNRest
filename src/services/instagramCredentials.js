@@ -4,7 +4,8 @@ const { decryptToken } = require('./instagramTokenStorage');
 const getInstagramCredentials = async () => {
   const tokenDoc = await MetaToken.findOne({ platform: 'instagram' });
 
-  if (!tokenDoc?.accessToken || !(tokenDoc.expiresAt > new Date())) {
+  const expiresAt = new Date(tokenDoc?.expiresAt).getTime();
+  if (!tokenDoc?.accessToken || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
     throw new Error('Instagram access token is missing or expired. Refresh required.');
   }
 

@@ -153,6 +153,18 @@ describe('createPost', () => {
     });
   });
 
+  test.each([undefined, 'invalid', new Date(0)])(
+    'rejects unusable token expiry %s before uploading',
+    async (expiresAt) => {
+      MetaToken.findOne.mockResolvedValue({ accessToken: 'test-token', expiresAt });
+      const req = buildReq({ body: { caption: 'Hello', media: { base64: VALID_MEDIA_BASE64 } } });
+      const res = buildRes();
+      await createPost(req, res);
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(saveBase64Media).not.toHaveBeenCalled();
+    },
+  );
+
   test('returns 500 when Instagram token is expired', async () => {
     MetaToken.findOne.mockResolvedValue({
       accessToken: 'expired-token',
