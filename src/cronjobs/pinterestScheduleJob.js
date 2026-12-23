@@ -4,6 +4,34 @@ const { postPinImmediately } = require('../controllers/socialMediaControllers');
 const notifyFailure = require('../utilities/pinterestFailure');
 
 const MAX_ATTEMPTS = 3;
+const PROCESSING_TIMEOUT_MS = 15 * 60 * 1000;
+const RECOVERY_BATCH_SIZE = 50;
+
+// A stopped worker may have published before losing its database connection.
+// Only the worker that transitions the original claim may notify Owners.
+async function recoverInterruptedPins(now) {
+  const cutoff = new Date(now.getTime() - PROCESSING_TIMEOUT_MS);
+  const stale = await pinterestSchedule.find(
+    { status: 'processing', processingStartedAt: { $lte: cutoff } },
+    '_id processingStartedAt',
+    { limit: RECOVERY_BATCH_SIZE, sort: { processingStartedAt: 1 } },
+  );
+  for (const pin of stale) {
+    // eslint-disable-next-line no-await-in-loop
+    const result = await pinterestSchedule.updateOne(
+      { _id: pin._id, status: 'processing', processingStartedAt: pin.processingStartedAt },
+      {
+        $set: {
+          status: 'failed',
+          lastError: 'Publication interrupted. Check Pinterest before retrying.',
+        },
+        $unset: { retryAt: 1 },
+      },
+    );
+    // eslint-disable-next-line no-await-in-loop
+    if (result.modifiedCount) await notifyFailure('Scheduled pin ' + pin._id, true);
+  }
+}
 
 async function processDuePins() {
   const now = new Date();
@@ -22,6 +50,11 @@ async function processDuePins() {
 
     if (!scheduledPin) break; // nothing left to do
 
+    const claim = {
+      _id: scheduledPin._id,
+      status: 'processing',
+      processingStartedAt: scheduledPin.processingStartedAt,
+    };
     let postData;
     try {
       postData = JSON.parse(scheduledPin.postData);
@@ -33,24 +66,19 @@ async function processDuePins() {
       const uncertain = Boolean(err?.request && !err.response) || err?.response?.status >= 500;
       const attempts = (scheduledPin.attempts || 0) + 1;
       const terminal = uncertain || attempts >= MAX_ATTEMPTS;
-      await pinterestSchedule.updateOne(
-        { _id: scheduledPin._id },
-        {
-          $set: {
-            status: terminal ? 'failed' : 'pending',
-            attempts,
-            lastError: uncertain
-              ? 'Check Pinterest before retrying'
-              : 'Pinterest publishing failed',
-            retryAt: new Date(Date.now() + 60000),
-          },
+      const result = await pinterestSchedule.updateOne(claim, {
+        $set: {
+          status: terminal ? 'failed' : 'pending',
+          attempts,
+          lastError: uncertain ? 'Check Pinterest before retrying' : 'Pinterest publishing failed',
+          retryAt: new Date(Date.now() + 60000),
         },
-      );
-      if (terminal) await notifyFailure(postData?.title, uncertain);
+      });
+      if (terminal && result.modifiedCount) await notifyFailure(postData?.title, uncertain);
       continue;
     }
     // Never retry a successful post if database cleanup fails.
-    await pinterestSchedule.deleteOne({ _id: scheduledPin._id });
+    await pinterestSchedule.deleteOne(claim);
   }
 }
 
@@ -61,6 +89,7 @@ function pinterestScheduleJob() {
     if (running) return;
     running = true;
     try {
+      await recoverInterruptedPins(new Date());
       await processDuePins();
     } catch (err) {
       console.error('Pinterest schedule job error:', err);

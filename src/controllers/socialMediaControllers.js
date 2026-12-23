@@ -327,26 +327,26 @@ async function schedulePin(req, res) {
 
 async function publishScheduledPin(req, res) {
   let pin;
+  const claim = { _id: req.params.id, status: 'processing', processingStartedAt: new Date() };
   try {
     pin = await pinterestSchedule.findOneAndUpdate(editable(req.params.id), {
-      $set: { status: 'processing', processingStartedAt: new Date() },
+      $set: { status: claim.status, processingStartedAt: claim.processingStartedAt },
     });
     if (!pin) return res.sendStatus(409);
     await postPinImmediately(JSON.parse(pin.postData));
   } catch (error) {
     if (pin) {
-      await notifyFailure(`Scheduled pin ${pin._id}`, true);
-      await pinterestSchedule
-        .updateOne(
-          { _id: pin._id },
-          { $set: { status: 'failed', lastError: 'Check Pinterest before retrying' } },
-        )
+      const result = await pinterestSchedule
+        .updateOne(claim, {
+          $set: { status: 'failed', lastError: 'Check Pinterest before retrying' },
+        })
         .catch(() => console.error('Pinterest queue update failed'));
+      if (result?.modifiedCount) await notifyFailure('Scheduled pin ' + pin._id, true);
     }
     return pinError(res, error);
   }
   await pinterestSchedule
-    .deleteOne({ _id: pin._id })
+    .deleteOne(claim)
     .catch(() => console.error('Published pin cleanup failed'));
   return res.sendStatus(204);
 }

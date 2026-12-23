@@ -7,6 +7,7 @@ jest.mock('cron', () => ({
 }));
 
 jest.mock('../../models/pinterestSchedule', () => ({
+  find: jest.fn(),
   findOneAndUpdate: jest.fn(),
   deleteOne: jest.fn(),
   updateOne: jest.fn(),
@@ -25,6 +26,7 @@ const pinterestScheduleJob = require('../pinterestScheduleJob');
 
 const makePin = (overrides = {}) => ({
   _id: 'pin-1',
+  processingStartedAt: new Date(12345),
   postData: JSON.stringify({ title: 'Hello', board: 'b1' }),
   attempts: 0,
   ...overrides,
@@ -49,6 +51,7 @@ describe('pinterestScheduleJob', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     // clearAllMocks keeps implementations queued via mockResolvedValue, so reset them
+    pinterestSchedule.find.mockReset().mockResolvedValue([]);
     pinterestSchedule.findOneAndUpdate.mockReset();
     pinterestSchedule.deleteOne.mockReset();
     pinterestSchedule.updateOne.mockReset();
@@ -122,7 +125,11 @@ describe('pinterestScheduleJob', () => {
 
       expect(postPinImmediately).toHaveBeenCalledTimes(1);
       expect(postPinImmediately).toHaveBeenCalledWith({ title: 'Hello', board: 'b1' });
-      expect(pinterestSchedule.deleteOne).toHaveBeenCalledWith({ _id: 'abc' });
+      expect(pinterestSchedule.deleteOne).toHaveBeenCalledWith({
+        _id: 'abc',
+        status: 'processing',
+        processingStartedAt: new Date(12345),
+      });
       expect(pinterestSchedule.updateOne).not.toHaveBeenCalled();
       expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
@@ -166,7 +173,7 @@ describe('pinterestScheduleJob', () => {
 
       expect(pinterestSchedule.deleteOne).not.toHaveBeenCalled();
       expect(pinterestSchedule.updateOne).toHaveBeenCalledWith(
-        { _id: 'x' },
+        { _id: 'x', status: 'processing', processingStartedAt: new Date(12345) },
         {
           $set: {
             status: 'pending',
@@ -240,7 +247,11 @@ describe('pinterestScheduleJob', () => {
       expect(pinterestSchedule.deleteOne).not.toHaveBeenCalled();
 
       const [filter, update] = pinterestSchedule.updateOne.mock.calls[0];
-      expect(filter).toEqual({ _id: 'pin-1' });
+      expect(filter).toEqual({
+        _id: 'pin-1',
+        status: 'processing',
+        processingStartedAt: new Date(12345),
+      });
       expect(update.$set.status).toBe('pending');
       expect(update.$set.lastError).toBe('Pinterest publishing failed');
     });
@@ -277,7 +288,11 @@ describe('pinterestScheduleJob', () => {
       expect(postPinImmediately).toHaveBeenCalledTimes(3);
       expect(pinterestSchedule.deleteOne.mock.calls.map(([f]) => f._id)).toEqual(['a', 'c']);
       expect(pinterestSchedule.updateOne).toHaveBeenCalledTimes(1);
-      expect(pinterestSchedule.updateOne.mock.calls[0][0]).toEqual({ _id: 'b' });
+      expect(pinterestSchedule.updateOne.mock.calls[0][0]).toEqual({
+        _id: 'b',
+        status: 'processing',
+        processingStartedAt: new Date(12345),
+      });
     });
   });
 
@@ -317,23 +332,70 @@ describe('pinterestScheduleJob', () => {
     });
   });
 
+  describe('interrupted publications', () => {
+    it('quarantines an abandoned claim without republishing and continues processing due pins', async () => {
+      const started = new Date(Date.now() - 20 * 60 * 1000);
+      const before = Date.now();
+      pinterestSchedule.find.mockResolvedValueOnce([{ _id: 'old', processingStartedAt: started }]);
+      queuePins(makePin({ _id: 'other' }));
+      await getTick()();
+      const [query, fields] = pinterestSchedule.find.mock.calls[0];
+      expect(query.status).toBe('processing');
+      expect(fields).toBe('_id processingStartedAt');
+      const cutoff = query.processingStartedAt.$lte.getTime();
+      expect(cutoff).toBeGreaterThanOrEqual(before - 900000);
+      expect(cutoff).toBeLessThanOrEqual(Date.now() - 900000);
+      expect(pinterestSchedule.updateOne).toHaveBeenCalledWith(
+        { _id: 'old', status: 'processing', processingStartedAt: started },
+        {
+          $set: { status: 'failed', lastError: expect.stringContaining('Check Pinterest') },
+          $unset: { retryAt: 1 },
+        },
+      );
+      expect(notifyFailure).toHaveBeenCalledWith('Scheduled pin old', true);
+      expect(postPinImmediately).toHaveBeenCalledTimes(1);
+      expect(pinterestSchedule.deleteOne).toHaveBeenCalledWith(
+        expect.objectContaining({ _id: 'other' }),
+      );
+    });
+    it('skips alerts if another worker already recovered the same claim', async () => {
+      pinterestSchedule.find.mockResolvedValueOnce([
+        { _id: 'old', processingStartedAt: new Date(0) },
+      ]);
+      pinterestSchedule.updateOne.mockResolvedValueOnce({ modifiedCount: 0 });
+      await getTick()();
+      expect(notifyFailure).not.toHaveBeenCalled();
+      expect(postPinImmediately).not.toHaveBeenCalled();
+      expect(pinterestSchedule.deleteOne).not.toHaveBeenCalled();
+    });
+    it('ignores a late failure after recovery', async () => {
+      queuePins(makePin({ attempts: 2 }));
+      postPinImmediately.mockRejectedValueOnce(new Error('late'));
+      pinterestSchedule.updateOne.mockResolvedValueOnce({ modifiedCount: 0 });
+      await getTick()();
+      expect(notifyFailure).not.toHaveBeenCalled();
+    });
+  });
+
   describe('overlap protection', () => {
     it('skips a tick while the previous run is still in progress', async () => {
       let releaseFirstRun;
-      pinterestSchedule.findOneAndUpdate.mockReturnValueOnce(
+      pinterestSchedule.find.mockReturnValueOnce(
         new Promise((resolve) => {
           releaseFirstRun = resolve;
         }),
       );
       const tick = getTick();
 
-      const firstRun = tick(); // hangs on findOneAndUpdate
+      const firstRun = tick(); // pause at the initial recovery scan
       await tick(); // should return immediately
 
-      expect(pinterestSchedule.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(pinterestSchedule.find).toHaveBeenCalledTimes(1);
+      expect(pinterestSchedule.findOneAndUpdate).not.toHaveBeenCalled();
 
-      releaseFirstRun(null);
+      releaseFirstRun([]);
       await firstRun;
+      expect(pinterestSchedule.findOneAndUpdate).toHaveBeenCalledTimes(1);
     });
 
     it('allows a new run once the previous one has finished', async () => {

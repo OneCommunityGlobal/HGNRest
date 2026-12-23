@@ -164,6 +164,21 @@ describe('socialMediaControllers (Pinterest)', () => {
     });
     expect(Model).not.toHaveBeenCalled();
   });
+  it('only removes the original manual claim after Pinterest accepts the pin', async () => {
+    Model.findOneAndUpdate.mockResolvedValue({ _id: 'abc', postData: '{"title":"Herbs"}' });
+    Model.deleteOne.mockResolvedValue({ deletedCount: 0 });
+    axios.post.mockResolvedValue({ data: { id: 'published' } });
+    const res = mockRes();
+    await c.publishScheduledPin({ params: { id: 'abc' } }, res);
+    const update = Model.findOneAndUpdate.mock.calls[0][1];
+    expect(Model.deleteOne).toHaveBeenCalledWith({
+      _id: 'abc',
+      status: 'processing',
+      processingStartedAt: update.$set.processingStartedAt,
+    });
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(res.sendStatus).toHaveBeenCalledWith(204);
+  });
   it('does not publish an already claimed pin', async () => {
     Model.findOneAndUpdate.mockResolvedValue(null);
     const res = mockRes();

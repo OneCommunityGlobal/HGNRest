@@ -13,7 +13,7 @@ Use Announcements > Pinterest with the existing sendEmails permission. Only an O
 
 1. Use an existing sandbox board and a publicly accessible image URL. Check title, link, description, keyword and alt text on a test pin. The keyword is appended to the description. The special OneCommunity board is created publicly if missing, including during scheduling.
 2. Schedule a pin a few minutes ahead. Refresh the queue and confirm local time. Edit and save again. Only one entry should remain. Check removal and immediate publication separately.
-3. The worker checks every minute and retries eligible failures up to three total attempts. A lost response or server error stops automatic retries. Check Pinterest before resubmitting a failed pin, especially after network errors. If a process stops after claiming a pin, verify publication before an operator reconciles the processing record. It is not automatically replayed.
+3. The worker checks every minute and retries eligible failures up to three total attempts. A lost response or server error stops automatic retries. Check Pinterest before resubmitting a failed pin, especially after network errors. Each minute the worker marks up to 50 pins stuck in processing for at least 15 minutes as failed and alerts active Owners. Check Pinterest before publishing again. If the pin already exists, remove its queue entry. Interrupted posts are never automatically replayed.
 
 ## Phase 1 acceptance checks
 
