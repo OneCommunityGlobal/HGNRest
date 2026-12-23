@@ -568,14 +568,27 @@ const timeEntrycontroller = function (TimeEntry) {
    * Post a time entry
    */
   const postTimeEntry = async function (req, res) {
+    const returnErr = (result) => {
+      result.status(400).send({ error: 'Bad request' });
+    };
+
     const isInvalid =
       !req.body.dateOfWork ||
       !moment(req.body.dateOfWork).isValid() ||
       !(req.body.hours || req.body.minutes);
 
-    const returnErr = (result) => {
-      result.status(400).send({ error: 'Bad request' });
-    };
+    if (isInvalid) return returnErr(res);
+
+    // Only allow time entries for today (Pacific Time)
+    // unless the requestor has permission to edit time entry dates.
+    const todayPacific = moment().tz(COMPANY_TZ).format('YYYY-MM-DD');
+    const canEditTimeEntryDate = await hasPermission(req.body.requestor, 'editTimeEntryDate');
+
+    if (!canEditTimeEntryDate && req.body.dateOfWork !== todayPacific) {
+      return res.status(400).send({
+        error: 'Time entries can only be submitted for today',
+      });
+    }
 
     const isPostingForSelf = req.body.personId === req.body.requestor.requestorId;
     const canPostTimeEntriesForOthers = await hasPermission(req.body.requestor, 'postTimeEntry');

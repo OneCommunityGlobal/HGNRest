@@ -493,6 +493,7 @@ const resourceRequestRouter = require('../routes/resourceRequestRouter')(
   userProfile,
   resourceRequestController,
 );
+const serverTimeRouter = require('../routes/serverTimeRouter');
 
 //education portal
 
@@ -792,6 +793,7 @@ module.exports = function (app) {
 
   app.use('/api/analytics', analyticsRouter);
 
+  app.use('/api', serverTimeRouter);
   // Kitchen and Inventory - Garden Management
   app.use('/api/kitchenandinventory/gardenmanagement/calendar', gardenCalendarRouter);
   app.use('/api/kitchenandinventory/gardenmanagement/seeds', seedInventoryRouter);
