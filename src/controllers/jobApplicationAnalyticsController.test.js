@@ -8,10 +8,18 @@ jest.mock('../models/JobFormsModel', () => {
 jest.mock('../utilities/jobFormPermissions', () => ({
   canManageJobForms: jest.fn(),
 }));
+jest.mock('../utilities/jobApplicationRetention', () => ({
+  collectApplicationFiles: jest.fn(() => ({ blobNames: [], invalidReferences: [] })),
+}));
+jest.mock('../utilities/AzureBlobImages', () => ({
+  deleteApplicationBlob: jest.fn().mockResolvedValue(true),
+}));
 
 const Response = require('../models/jobApplicationsModel');
 const Form = require('../models/JobFormsModel');
 const { canManageJobForms } = require('../utilities/jobFormPermissions');
+const { collectApplicationFiles } = require('../utilities/jobApplicationRetention');
+const { deleteApplicationBlob } = require('../utilities/AzureBlobImages');
 const {
   listJobApplications,
   getJobApplicationsSummary,
@@ -31,6 +39,10 @@ const {
     normalizeIncomingAnswers,
     mergeAnswers,
     escapeRegex,
+    parseDateOnlyUtc,
+    parseQueryBound,
+    parseSubmittedAt,
+    buildListMatch,
   },
 } = require('./jobApplicationAnalyticsController');
 
@@ -48,6 +60,7 @@ describe('jobApplicationAnalyticsController', () => {
     jest.clearAllMocks();
     res = createMockRes();
     canManageJobForms.mockResolvedValue(true);
+    collectApplicationFiles.mockReturnValue({ blobNames: [], invalidReferences: [] });
   });
 
   describe('listJobApplications', () => {
@@ -158,6 +171,24 @@ describe('jobApplicationAnalyticsController', () => {
       expect(invalidMatch.submittedAt).toBeUndefined();
     });
 
+    it('treats a date-only to bound as the end of that UTC day', async () => {
+      Response.countDocuments = jest.fn().mockResolvedValue(0);
+      Response.aggregate = jest.fn().mockResolvedValue([]);
+
+      await listJobApplications(
+        {
+          query: { from: '2026-11-16', to: '2026-11-16' },
+          user: { role: 'Owner' },
+        },
+        res,
+      );
+
+      const rangeMatch = Response.countDocuments.mock.calls[0][0];
+      expect(rangeMatch.submittedAt.$gte).toEqual(new Date('2026-11-16T00:00:00.000Z'));
+      expect(rangeMatch.submittedAt.$lt).toEqual(new Date('2026-11-17T00:00:00.000Z'));
+      expect(rangeMatch.submittedAt.$lte).toBeUndefined();
+    });
+
     it('supports from-only and to-only filters and falls back to req.user', async () => {
       Response.countDocuments = jest.fn().mockResolvedValue(0);
       Response.aggregate = jest.fn().mockResolvedValue([]);
@@ -262,6 +293,10 @@ describe('jobApplicationAnalyticsController', () => {
       expect(payload.applicationsByWeekday).toHaveLength(7);
       expect(payload.applicationsByHour).toHaveLength(24);
       expect(payload.applicationsByWeekday.find((d) => d.label === 'Mon').count).toBe(4);
+
+      const joiningPipeline = Response.aggregate.mock.calls[7][0];
+      expect(joiningPipeline[0].$lookup).toBeDefined();
+      expect(joiningPipeline[2]).toEqual({ $unwind: '$answers' });
     });
 
     it('defaults uniqueApplicants to 0 when aggregate is empty and uses req.user', async () => {
@@ -386,6 +421,36 @@ describe('jobApplicationAnalyticsController', () => {
 
       await createJobApplication({ user: { role: 'Owner' }, body: { formId } }, res);
       expect(res.status).toHaveBeenCalledWith(400);
+    });
+
+    it('returns 400 for an invalid email or submittedAt', async () => {
+      Form.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({ _id: formId, title: 'Software' }),
+        }),
+      });
+      await createJobApplication(
+        { user: { role: 'Owner' }, body: { formId, email: 'not-an-email' } },
+        res,
+      );
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Please enter a valid email address.' });
+
+      Form.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({ _id: formId, title: 'Software' }),
+        }),
+      });
+      await createJobApplication(
+        {
+          user: { role: 'Owner' },
+          body: { formId, email: 'ada@example.com', submittedAt: 'not-a-date' },
+        },
+        res,
+      );
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ message: 'submittedAt must be a valid date.' });
+      expect(Response.create).not.toHaveBeenCalled();
     });
 
     it('creates an application for authorized users', async () => {
@@ -516,6 +581,9 @@ describe('jobApplicationAnalyticsController', () => {
     });
 
     it('deletes an application for authorized users', async () => {
+      Response.findById = jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({ _id: validId, resumeUrl: '', answers: [] }),
+      });
       Response.findByIdAndDelete = jest.fn().mockReturnValue({
         lean: jest.fn().mockResolvedValue({ _id: validId }),
       });
@@ -529,8 +597,134 @@ describe('jobApplicationAnalyticsController', () => {
       expect(res.json).toHaveBeenCalledWith({ _id: validId, deleted: true });
     });
 
-    it('returns 404 when the application is missing', async () => {
+    it('deletes unshared resume blobs before removing the application', async () => {
+      const originalOrigin = process.env.JOB_APPLICATION_BLOB_ORIGIN;
+      const originalContainer = process.env.AZURE_STORAGE_CONTAINER_NAME;
+      process.env.JOB_APPLICATION_BLOB_ORIGIN = 'https://storage.example.com';
+      process.env.AZURE_STORAGE_CONTAINER_NAME = 'uploads';
+      collectApplicationFiles.mockReturnValue({
+        blobNames: ['resumes/resume.pdf'],
+        invalidReferences: [],
+      });
+      Response.findById = jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          _id: validId,
+          resumeUrl: 'https://storage.example.com/uploads/resumes/resume.pdf',
+          answers: [],
+        }),
+      });
+      Response.find = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue([]),
+        }),
+      });
       Response.findByIdAndDelete = jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({ _id: validId }),
+      });
+
+      await deleteJobApplication(
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
+        res,
+      );
+
+      expect(deleteApplicationBlob).toHaveBeenCalledWith('resumes/resume.pdf');
+      expect(Response.findByIdAndDelete).toHaveBeenCalledWith(validId);
+      expect(res.status).toHaveBeenCalledWith(200);
+
+      process.env.JOB_APPLICATION_BLOB_ORIGIN = originalOrigin;
+      process.env.AZURE_STORAGE_CONTAINER_NAME = originalContainer;
+    });
+
+    it('keeps a shared resume blob and still deletes the application', async () => {
+      const originalOrigin = process.env.JOB_APPLICATION_BLOB_ORIGIN;
+      const originalContainer = process.env.AZURE_STORAGE_CONTAINER_NAME;
+      process.env.JOB_APPLICATION_BLOB_ORIGIN = 'https://storage.example.com';
+      process.env.AZURE_STORAGE_CONTAINER_NAME = 'uploads';
+      collectApplicationFiles.mockReturnValue({
+        blobNames: ['resumes/resume.pdf'],
+        invalidReferences: [],
+      });
+      Response.findById = jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          _id: validId,
+          resumeUrl: 'https://storage.example.com/uploads/resumes/resume.pdf',
+          answers: [],
+        }),
+      });
+      Response.find = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue([
+            {
+              _id: '507f1f77bcf86cd799439099',
+              resumeUrl: 'https://storage.example.com/uploads/resumes/resume.pdf',
+              answers: [],
+            },
+          ]),
+        }),
+      });
+      Response.findByIdAndDelete = jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({ _id: validId }),
+      });
+
+      await deleteJobApplication(
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
+        res,
+      );
+
+      expect(deleteApplicationBlob).not.toHaveBeenCalled();
+      expect(Response.findByIdAndDelete).toHaveBeenCalledWith(validId);
+      expect(res.status).toHaveBeenCalledWith(200);
+
+      process.env.JOB_APPLICATION_BLOB_ORIGIN = originalOrigin;
+      process.env.AZURE_STORAGE_CONTAINER_NAME = originalContainer;
+    });
+
+    it('returns 409 and keeps the record when upload ownership cannot be proven', async () => {
+      const originalOrigin = process.env.JOB_APPLICATION_BLOB_ORIGIN;
+      const originalContainer = process.env.AZURE_STORAGE_CONTAINER_NAME;
+      process.env.JOB_APPLICATION_BLOB_ORIGIN = 'https://storage.example.com';
+      process.env.AZURE_STORAGE_CONTAINER_NAME = 'uploads';
+      collectApplicationFiles.mockImplementation((application) => {
+        if (String(application._id) === validId) {
+          return { blobNames: ['resumes/resume.pdf'], invalidReferences: [] };
+        }
+        return { blobNames: [], invalidReferences: [{ questionId: null }] };
+      });
+      Response.findById = jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({
+          _id: validId,
+          resumeUrl: 'https://storage.example.com/uploads/resumes/resume.pdf',
+          answers: [],
+        }),
+      });
+      Response.find = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue([
+            {
+              _id: '507f1f77bcf86cd799439099',
+              resumeUrl: 'https://storage.example.com/uploads/resumes/legacy?sig=1',
+              answers: [],
+            },
+          ]),
+        }),
+      });
+      Response.findByIdAndDelete = jest.fn();
+
+      await deleteJobApplication(
+        { params: { applicationId: validId }, user: { role: 'Owner' } },
+        res,
+      );
+
+      expect(deleteApplicationBlob).not.toHaveBeenCalled();
+      expect(Response.findByIdAndDelete).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(409);
+
+      process.env.JOB_APPLICATION_BLOB_ORIGIN = originalOrigin;
+      process.env.AZURE_STORAGE_CONTAINER_NAME = originalContainer;
+    });
+
+    it('returns 404 when the application is missing', async () => {
+      Response.findById = jest.fn().mockReturnValue({
         lean: jest.fn().mockResolvedValue(null),
       });
 
@@ -549,6 +743,9 @@ describe('jobApplicationAnalyticsController', () => {
       );
       expect(res.status).toHaveBeenCalledWith(400);
 
+      Response.findById = jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue({ _id: validId, resumeUrl: '', answers: [] }),
+      });
       Response.findByIdAndDelete = jest.fn().mockReturnValue({
         lean: jest.fn().mockRejectedValue(new Error('delete failed')),
       });
@@ -565,6 +762,19 @@ describe('jobApplicationAnalyticsController', () => {
   describe('helper coverage', () => {
     it('escapes regex metacharacters safely', () => {
       expect(escapeRegex('a+b*c?')).toBe('a\\+b\\*c\\?');
+    });
+
+    it('parses date-only bounds and submittedAt values', () => {
+      expect(parseDateOnlyUtc('2026-11-16')).toEqual(new Date('2026-11-16T00:00:00.000Z'));
+      expect(parseDateOnlyUtc('2026-02-31')).toBeNull();
+      expect(parseQueryBound('2026-11-16', { endOfDay: true })).toEqual({
+        operator: '$lt',
+        value: new Date('2026-11-17T00:00:00.000Z'),
+      });
+      expect(parseSubmittedAt('not-a-date').error).toBe('submittedAt must be a valid date.');
+      expect(buildListMatch({ to: '2026-11-16' }).submittedAt.$lt).toEqual(
+        new Date('2026-11-17T00:00:00.000Z'),
+      );
     });
 
     it('fills weekday and hour buckets with zeros for missing rows', () => {
@@ -778,6 +988,17 @@ describe('jobApplicationAnalyticsController', () => {
         res,
       );
       expect(res.status).toHaveBeenCalledWith(400);
+
+      await updateJobApplication(
+        {
+          params: { applicationId: validId },
+          user: { role: 'Owner' },
+          body: { email: 'not-an-email' },
+        },
+        res,
+      );
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Please enter a valid email address.' });
 
       await updateJobApplication(
         {

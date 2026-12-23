@@ -2,9 +2,14 @@ const mongoose = require('mongoose');
 const Response = require('../models/jobApplicationsModel');
 const Form = require('../models/JobFormsModel');
 const { canManageJobForms } = require('../utilities/jobFormPermissions');
+const { isValidEmailAddress } = require('../utilities/emailValidators');
+const { collectApplicationFiles } = require('../utilities/jobApplicationRetention');
+const { deleteApplicationBlob } = require('../utilities/AzureBlobImages');
 
 const MAX_LIMIT = 100;
 const DEFAULT_LIMIT = 25;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const DELETE_CONFLICT_STATUS = 409;
 
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -18,6 +23,43 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
+function parseDateOnlyUtc(value) {
+  const raw = String(value || '').trim();
+  if (!DATE_ONLY.test(raw)) return null;
+  const date = new Date(`${raw}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== raw) return null;
+  return date;
+}
+
+function parseQueryBound(value, { endOfDay = false } = {}) {
+  if (value == null || String(value).trim() === '') return null;
+  const dateOnly = parseDateOnlyUtc(value);
+  if (dateOnly) {
+    if (!endOfDay) return { operator: '$gte', value: dateOnly };
+    const endExclusive = new Date(dateOnly);
+    endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
+    return { operator: '$lt', value: endExclusive };
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return { operator: endOfDay ? '$lte' : '$gte', value: parsed };
+}
+
+function parseSubmittedAt(value) {
+  if (value == null || value === '') return { date: new Date() };
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return { error: 'submittedAt must be a valid date.' };
+  }
+  return { date };
+}
+
+function getEmailValidationError(email, { requiredMessage }) {
+  if (!email) return requiredMessage;
+  if (!isValidEmailAddress(email)) return 'Please enter a valid email address.';
+  return '';
+}
+
 function buildListMatch(query = {}) {
   const match = {};
 
@@ -25,12 +67,12 @@ function buildListMatch(query = {}) {
     match.formId = new mongoose.Types.ObjectId(query.formId);
   }
 
-  const from = query.from ? new Date(query.from) : null;
-  const to = query.to ? new Date(query.to) : null;
-  if ((from && !Number.isNaN(from.getTime())) || (to && !Number.isNaN(to.getTime()))) {
+  const from = parseQueryBound(query.from);
+  const to = parseQueryBound(query.to, { endOfDay: true });
+  if (from || to) {
     match.submittedAt = {};
-    if (from && !Number.isNaN(from.getTime())) match.submittedAt.$gte = from;
-    if (to && !Number.isNaN(to.getTime())) match.submittedAt.$lte = to;
+    if (from) match.submittedAt[from.operator] = from.value;
+    if (to) match.submittedAt[to.operator] = to.value;
   }
 
   const q = String(query.q || '').trim();
@@ -192,6 +234,105 @@ function sanitizeResumeUrl(value) {
   return '';
 }
 
+function getCrmBlobStorageConfig() {
+  const expectedOrigin = process.env.JOB_APPLICATION_BLOB_ORIGIN;
+  const containerName = process.env.AZURE_STORAGE_CONTAINER_NAME;
+  if (!expectedOrigin || !containerName) return null;
+  try {
+    const parsed = new URL(expectedOrigin);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return null;
+    }
+    if (!/^[a-z0-9-]+$/.test(containerName)) return null;
+    return { expectedOrigin: parsed.origin, containerName };
+  } catch {
+    return null;
+  }
+}
+
+function collectApplicationFileUrls(application) {
+  const urls = [];
+  if (application?.resumeUrl) urls.push(application.resumeUrl);
+  const answers = Array.isArray(application?.answers) ? application.answers : [];
+  answers.forEach((entry) => {
+    const answer = entry?.answer;
+    if (answer && typeof answer === 'object' && !Array.isArray(answer) && answer.url) {
+      urls.push(answer.url);
+    }
+  });
+  return urls;
+}
+
+function hasUnresolvedOwnedUploads(application, storage) {
+  const { invalidReferences } = collectApplicationFiles(
+    application,
+    storage.expectedOrigin,
+    storage.containerName,
+  );
+  if (!invalidReferences.length) return false;
+  return collectApplicationFileUrls(application).some((url) =>
+    String(url).startsWith(`${storage.expectedOrigin}/`),
+  );
+}
+
+async function classifyBlobUsage(applicationId, blobName, storage) {
+  const others = await Response.find({
+    _id: { $ne: applicationId },
+    $or: [{ resumeUrl: { $exists: true, $ne: '' } }, { 'answers.answer.url': { $exists: true } }],
+  })
+    .select('_id resumeUrl answers')
+    .lean();
+
+  const classified = others.map((other) => ({
+    blobNames: collectApplicationFiles(other, storage.expectedOrigin, storage.containerName)
+      .blobNames,
+    unresolved: hasUnresolvedOwnedUploads(other, storage),
+  }));
+  if (classified.some((other) => other.blobNames.includes(blobName))) return 'shared';
+  if (classified.some((other) => other.unresolved)) return 'uncertain';
+  return 'unused';
+}
+
+async function deleteApplicationUploads(application) {
+  const storage = getCrmBlobStorageConfig();
+  if (!storage || !application) return;
+
+  if (hasUnresolvedOwnedUploads(application, storage)) {
+    const err = new Error('Unable to delete application uploads safely.');
+    err.status = DELETE_CONFLICT_STATUS;
+    throw err;
+  }
+
+  const { blobNames } = collectApplicationFiles(
+    application,
+    storage.expectedOrigin,
+    storage.containerName,
+  );
+
+  await blobNames.reduce(
+    (chain, blobName) =>
+      chain.then(async () => {
+        const usage = await classifyBlobUsage(application._id, blobName, storage);
+        if (usage === 'uncertain') {
+          const err = new Error('Unable to delete application uploads safely.');
+          err.status = DELETE_CONFLICT_STATUS;
+          throw err;
+        }
+        if (usage !== 'shared') {
+          await deleteApplicationBlob(blobName);
+        }
+      }),
+    Promise.resolve(),
+  );
+}
+
 async function toApplicationDetail(application) {
   const form = application.formId
     ? await Form.findById(application.formId).select('title questions').lean()
@@ -320,8 +461,14 @@ exports.createJobApplication = async (req, res) => {
     }
 
     const email = String(req.body?.email || '').trim();
-    if (!email) {
-      return res.status(400).json({ message: 'email is required.' });
+    const emailError = getEmailValidationError(email, { requiredMessage: 'email is required.' });
+    if (emailError) {
+      return res.status(400).json({ message: emailError });
+    }
+
+    const submittedAt = parseSubmittedAt(req.body?.submittedAt);
+    if (submittedAt.error) {
+      return res.status(400).json({ message: submittedAt.error });
     }
 
     let answers;
@@ -337,7 +484,7 @@ exports.createJobApplication = async (req, res) => {
       email,
       resumeUrl: sanitizeResumeUrl(req.body?.resumeUrl),
       answers,
-      submittedAt: req.body?.submittedAt ? new Date(req.body.submittedAt) : new Date(),
+      submittedAt: submittedAt.date,
     });
 
     return res.status(201).json(await toApplicationDetail(created.toObject()));
@@ -375,8 +522,11 @@ exports.updateJobApplication = async (req, res) => {
     }
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'email')) {
       const email = String(req.body.email || '').trim();
-      if (!email) {
-        return res.status(400).json({ message: 'email cannot be empty.' });
+      const emailError = getEmailValidationError(email, {
+        requiredMessage: 'email cannot be empty.',
+      });
+      if (emailError) {
+        return res.status(400).json({ message: emailError });
       }
       application.email = email;
     }
@@ -419,6 +569,14 @@ exports.deleteJobApplication = async (req, res) => {
       return res.status(400).json({ message: 'Invalid application id.' });
     }
 
+    const application = await Response.findById(applicationId).lean();
+    if (!application) {
+      return res.status(404).json({ message: 'Application not found.' });
+    }
+
+    // Remove uploaded resume files that are not referenced by another application.
+    await deleteApplicationUploads(application);
+
     const deleted = await Response.findByIdAndDelete(applicationId).lean();
     if (!deleted) {
       return res.status(404).json({ message: 'Application not found.' });
@@ -426,6 +584,9 @@ exports.deleteJobApplication = async (req, res) => {
 
     return res.status(200).json({ _id: deleted._id, deleted: true });
   } catch (error) {
+    if (error?.status === DELETE_CONFLICT_STATUS) {
+      return res.status(DELETE_CONFLICT_STATUS).json({ message: error.message });
+    }
     console.error('deleteJobApplication failed:', error);
     return res.status(500).json({ message: 'Error deleting job application.' });
   }
@@ -609,7 +770,6 @@ exports.getJobApplicationsSummary = async (req, res) => {
         { $sort: { count: -1 } },
       ]),
       Response.aggregate([
-        { $unwind: '$answers' },
         {
           $lookup: {
             from: Form.collection.name,
@@ -619,6 +779,7 @@ exports.getJobApplicationsSummary = async (req, res) => {
           },
         },
         { $unwind: { path: '$form', preserveNullAndEmptyArrays: false } },
+        { $unwind: '$answers' },
         {
           $addFields: {
             matchedQuestion: {
@@ -715,4 +876,9 @@ exports._test = {
   normalizeIncomingAnswers,
   mergeAnswers,
   escapeRegex,
+  parseDateOnlyUtc,
+  parseQueryBound,
+  parseSubmittedAt,
+  buildListMatch,
+  getCrmBlobStorageConfig,
 };
