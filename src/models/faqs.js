@@ -7,6 +7,10 @@ const { Schema } = mongoose;
 const faqSchema = new Schema({
   question: { type: String, required: true },
   answer: { type: String },
+  // null/missing = site-wide FAQ (FAQ Management, /collaboration). Set = FAQ of one Community
+  // Portal event, managed only by that event's organizer or Owners/Administrators.
+  eventId: { type: Schema.Types.ObjectId, ref: 'Event', default: null, index: true },
+  category: { type: String, trim: true, default: 'General' },
   createdBy: { type: Schema.Types.ObjectId, ref: 'userProfile' },
   updatedBy: { type: Schema.Types.ObjectId, ref: 'userProfile' },
   createdAt: { type: Date, default: Date.now },
@@ -130,7 +134,7 @@ const insertDefaultFAQs = async () => {
   try {
     await Promise.all(
       defaultFAQs.map(async (faq) => {
-        const existingFAQ = await FAQ.findOne({ question: faq.question });
+        const existingFAQ = await FAQ.findOne({ question: faq.question, eventId: null });
         if (!existingFAQ) {
           await FAQ.create(faq);
           console.log(`Inserted FAQ: ${faq.question}`);
