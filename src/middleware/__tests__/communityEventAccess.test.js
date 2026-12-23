@@ -6,6 +6,10 @@ jest.mock('../../controllers/eventController', () => {
     'getEvents',
     'createEvent',
     'getEventById',
+    'updateEvent',
+    'addManagedResource',
+    'updateManagedResource',
+    'removeManagedResource',
     'registerForEvent',
     'unregisterFromEvent',
     'joinWaitlist',
@@ -16,6 +20,22 @@ jest.mock('../../controllers/eventController', () => {
     handlers.map((handler) => [handler, jest.fn((_req, res) => res.sendStatus(200))]),
   );
 });
+
+// This suite covers the secondary-login gate only; role permissions and event ownership are
+// covered end to end in src/test/integration/phase3Permissions.test.js.
+jest.mock('../../utilities/permissions', () => ({
+  hasPermission: jest.fn().mockResolvedValue(true),
+}));
+jest.mock('../../utilities/communityEventAuthorization', () => ({
+  requireEventManager: () => (_req, _res, next) => next(),
+  requireCommunityPermission: () => (_req, _res, next) => next(),
+}));
+jest.mock('../../controllers/eventFaqController', () => ({
+  getEventFaqs: jest.fn((_req, res) => res.sendStatus(200)),
+  createEventFaq: jest.fn((_req, res) => res.sendStatus(200)),
+  updateEventFaq: jest.fn((_req, res) => res.sendStatus(200)),
+  deleteEventFaq: jest.fn((_req, res) => res.sendStatus(200)),
+}));
 
 const express = require('express');
 const request = require('supertest');
@@ -37,6 +57,10 @@ const endpoints = [
   ['post', '/events/event-id/waitlist'],
   ['delete', '/events/event-id/waitlist'],
   ['post', '/events/event-id/leave'],
+  ['put', '/events/event-id'],
+  ['post', '/events/event-id/managed-resources'],
+  ['put', '/events/event-id/managed-resources/resource-id'],
+  ['delete', '/events/event-id/managed-resources/resource-id'],
 ];
 
 function token(overrides = {}) {
@@ -116,6 +140,25 @@ describe('event API secondary login', () => {
       .get('/api/unrelated')
       .set('Authorization', token({ access: undefined }));
     expect(response.status).toBe(200);
+  });
+});
+
+describe('event FAQ routes secondary login', () => {
+  // eslint-disable-next-line global-require
+  const faqControllers = require('../../controllers/eventFaqController');
+  test.each([
+    ['get', '/events/event-id/faqs'],
+    ['post', '/events/event-id/faqs'],
+    ['put', '/events/event-id/faqs/faq-id'],
+    ['delete', '/events/event-id/faqs/faq-id'],
+  ])('denies main-only tokens on %s %s', async (method, route) => {
+    const response = await request(app())
+      [method](`/api${route}`)
+      .set('Authorization', token({ access: { canAccessBMPortal: false } }));
+    expect(response.status).toBe(403);
+    Object.values(faqControllers).forEach((controller) =>
+      expect(controller).not.toHaveBeenCalled(),
+    );
   });
 });
 
