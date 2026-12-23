@@ -57,33 +57,67 @@ describe('HgnSkillsDashboardController', () => {
   TeamNotes.find.mockReturnValue(mockQuery([]));
   TeamNotes.findOne.mockReturnValue(mockQuery(null));
 
-  it('should return the new team notes when a volunteer changes teams', async () => {
-    FormResponse.find.mockReturnValue(mockQuery([{ user_id: userId }]));
+  it.each([
+    ['TEAM02', 'New team notes'],
+    ['team01', 'Case-sensitive team notes'],
+    ['TEAM03', ''],
+  ])('should display the correct notes after moving to %s', async (newTeamCode, newNotes) => {
+    const otherUserId = '507f1f77bcf86cd799439013';
 
-    UserProfile.find.mockReturnValueOnce(mockSelectQuery([{ _id: userId, teamCode: 'TEAM01' }]));
+    FormResponse.find.mockReturnValue(mockQuery([{ user_id: userId }, { user_id: otherUserId }]));
 
-    TeamNotes.find.mockReturnValueOnce(
-      mockQuery([{ teamCode: 'TEAM01', teamNotes: 'Original team notes' }]),
+    UserProfile.find.mockReturnValueOnce(
+      mockSelectQuery([
+        { _id: userId, teamCode: 'TEAM01' },
+        { _id: otherUserId, teamCode: 'TEAM01' },
+      ]),
     );
+
+    const originalNotes = {
+      teamCode: 'TEAM01',
+      teamNotes: 'Original team notes',
+    };
+
+    TeamNotes.find.mockReturnValueOnce(mockQuery([originalNotes]));
 
     await controller.getSkillsSummary(req, res);
 
     expect(res.json.mock.calls[0][0].members[0].teamNotes).toBe('Original team notes');
 
-    UserProfile.find.mockReturnValueOnce(mockSelectQuery([{ _id: userId, teamCode: 'TEAM02' }]));
-
-    TeamNotes.find.mockReturnValueOnce(
-      mockQuery([{ teamCode: 'TEAM02', teamNotes: 'New team notes' }]),
+    UserProfile.find.mockReturnValueOnce(
+      mockSelectQuery([
+        { _id: userId, teamCode: newTeamCode },
+        { _id: otherUserId, teamCode: 'TEAM01' },
+      ]),
     );
+
+    const notes = [originalNotes];
+
+    if (newNotes) {
+      notes.push({ teamCode: newTeamCode, teamNotes: newNotes });
+    }
+
+    TeamNotes.find.mockReturnValueOnce(mockQuery(notes));
 
     await controller.getSkillsSummary(req, res);
 
-    expect(res.json.mock.calls[1][0].members[0]).toEqual(
+    const { members } = res.json.mock.calls[1][0];
+
+    expect(members.find((member) => member.userId === userId)).toEqual(
       expect.objectContaining({
-        teamCode: 'TEAM02',
-        teamNotes: 'New team notes',
+        teamCode: newTeamCode,
+        teamNotes: newNotes,
       }),
     );
+
+    expect(members.find((member) => member.userId === otherUserId)).toEqual(
+      expect.objectContaining({
+        teamCode: 'TEAM01',
+        teamNotes: 'Original team notes',
+      }),
+    );
+
+    expect(TeamNotes.findOneAndUpdate).not.toHaveBeenCalled();
   });
   it('should return the same notes for members of the same team', async () => {
     const otherUserId = '507f1f77bcf86cd799439013';
