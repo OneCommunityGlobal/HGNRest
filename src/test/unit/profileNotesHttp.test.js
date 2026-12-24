@@ -4,28 +4,33 @@ const request = require('supertest');
 const { Types } = require('mongoose');
 const createRouter = require('../../routes/profileNotesRouter');
 
-test('an authenticated subject clears only the displayed revision for all viewers', async () => {
+test('acknowledgment is independent across viewers and becomes stale after editing', async () => {
   const subjectId = new Types.ObjectId().toHexString();
   const editorId = new Types.ObjectId().toHexString();
   const noteId = new Types.ObjectId().toHexString();
-  const record = { _id: noteId, revision: 2, acknowledgedRevision: 0, classification: 'negative' };
+  const record = { _id: noteId, revision: 2, readRevisions: {}, classification: 'negative' };
   const users = {
     findById: () => ({ select: () => ({ lean: async () => ({ isActive: true }) }) }),
   };
   const notes = {
     exists: async () => true,
-    distinct: async () =>
-      record.acknowledgedRevision < record.revision ? [record.classification] : [],
+    distinct: async (_field, filter) => {
+      const path = filter.$expr.$lt[0].$ifNull[0];
+      return (record.readRevisions[path.slice('$readRevisions.'.length)] || 0) < record.revision
+        ? [record.classification]
+        : [];
+    },
     bulkWrite: async (operations) => {
       operations.forEach(({ updateOne }) => {
         const { filter } = updateOne;
         if (
           filter.subjectId.toHexString() === subjectId &&
           filter._id === noteId &&
-          filter.revision === record.revision &&
-          record.acknowledgedRevision < filter.acknowledgedRevision.$lt
+          filter.revision === record.revision
         ) {
-          Object.assign(record, updateOne.update.$set);
+          const [[path, revision]] = Object.entries(updateOne.update.$max);
+          const viewer = path.slice('readRevisions.'.length);
+          record.readRevisions[viewer] = Math.max(record.readRevisions[viewer] || 0, revision);
         }
       });
     },
@@ -58,11 +63,18 @@ test('an authenticated subject clears only the displayed revision for all viewer
       unreadClassification: 'negative',
       canEdit: true,
     });
-    await acknowledge(editorId, 2).expect(403);
+    const subjectSummary = () =>
+      request(server).get(`${endpoint}/summary`).set('X-Fixture-Viewer', subjectId);
     await acknowledge(subjectId, 1).expect(204);
     expect((await editorSummary()).body.unreadClassification).toBe('negative');
     await acknowledge(subjectId, 2).expect(204);
+    expect((await subjectSummary()).body.unreadClassification).toBeNull();
+    expect((await editorSummary()).body.unreadClassification).toBe('negative');
+    await acknowledge(editorId, 2).expect(204);
     expect((await editorSummary()).body.unreadClassification).toBeNull();
+    record.revision += 1;
+    expect((await editorSummary()).body.unreadClassification).toBe('negative');
+    expect((await subjectSummary()).body.unreadClassification).toBe('negative');
   } finally {
     await new Promise((resolve) => {
       server.close(resolve);

@@ -8,13 +8,13 @@ function highestUnreadClassification(classifications) {
   );
 }
 
-function acknowledgementFilter(subjectId, noteId, revision) {
+function acknowledgementFilter(subjectId, noteId, revision, actorId) {
   return {
     _id: noteId,
     subjectId,
     deletedAt: null,
     revision,
-    acknowledgedRevision: { $lt: revision },
+    $expr: { $lt: [{ $ifNull: [`$readRevisions.${actorId}`, 0] }, revision] },
   };
 }
 

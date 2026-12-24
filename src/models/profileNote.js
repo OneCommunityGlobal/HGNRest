@@ -12,7 +12,7 @@ const profileNoteSchema = new Schema(
     body: { type: String, trim: true, required: true, maxlength: MAX_BODY_LENGTH },
     classification: { type: String, enum: CLASSIFICATIONS, required: true },
     revision: { type: Number, min: 1, default: 1, required: true },
-    acknowledgedRevision: { type: Number, min: 0, default: 0, required: true },
+    readRevisions: { type: Map, of: Number, select: false },
     confirmedAt: { type: Date, required: true },
     deletedAt: { type: Date, default: null },
     deletedBy: { type: Schema.Types.ObjectId, ref: 'userProfile' },

@@ -5,11 +5,15 @@ const actorId = new Types.ObjectId().toHexString();
 const subjectId = new Types.ObjectId();
 const noteId = new Types.ObjectId().toHexString();
 
-function setup({ canEdit = true, active = true, notes = {} } = {}) {
+function setup({ canEdit = true, active = true, role = 'Manager', notes = {} } = {}) {
   const users = {
-    findById: () => ({ select: () => ({ lean: async () => ({ isActive: active }) }) }),
+    findById: () => ({ select: () => ({ lean: async () => ({ isActive: active, role }) }) }),
   };
-  const router = createRouter({ users, canEditNotes: async () => canEdit, notes });
+  const router = createRouter({
+    users,
+    canEditNotes: async (_actor, _target, isSubject) => canEdit && !isSubject,
+    notes,
+  });
   return async (method, path, { viewer = actorId, body, query } = {}) => {
     const req = {
       user: viewer ? { requestorId: viewer } : undefined,
@@ -54,17 +58,19 @@ test('subjects cannot delete their own notes', async () => {
 
 test('deletes across the correct subject and expected revision only', async () => {
   const findOneAndUpdate = jest.fn().mockResolvedValue({ _id: noteId });
-  const request = setup({ notes: { findOneAndUpdate } });
+  const request = setup({ role: 'Owner', notes: { findOneAndUpdate } });
   const response = await request('delete', '/:noteId', { body: { revision: 2 } });
   expect(response.sendStatus).toHaveBeenCalledWith(204);
   expect(findOneAndUpdate).toHaveBeenCalledWith(
     { _id: noteId, subjectId, deletedAt: null, revision: 2 },
     { $set: { deletedAt: expect.any(Date), deletedBy: actorId }, $inc: { revision: 1 } },
+    { timestamps: false },
   );
 });
 
 test('returns a conflict for a stale delete on a live note', async () => {
   const request = setup({
+    role: 'Owner',
     notes: { findOneAndUpdate: async () => null, exists: async () => true },
   });
   expect(
@@ -72,14 +78,11 @@ test('returns a conflict for a stale delete on a live note', async () => {
   ).toHaveBeenCalledWith(409);
 });
 
-test('only the subject can acknowledge a specific live revision', async () => {
+test('records the displayed revision against the authenticated viewer only', async () => {
   const bulkWrite = jest.fn().mockResolvedValue({});
   const request = setup({ notes: { bulkWrite } });
   const body = { notes: [{ id: noteId, revision: 2 }] };
-  expect((await request('post', '/read', { body })).sendStatus).toHaveBeenCalledWith(403);
-  expect(bulkWrite).not.toHaveBeenCalled();
-  const response = await request('post', '/read', { viewer: subjectId.toHexString(), body });
-  expect(response.sendStatus).toHaveBeenCalledWith(204);
+  expect((await request('post', '/read', { body })).sendStatus).toHaveBeenCalledWith(204);
   expect(bulkWrite).toHaveBeenCalledWith([
     {
       updateOne: {
@@ -88,13 +91,17 @@ test('only the subject can acknowledge a specific live revision', async () => {
           subjectId,
           deletedAt: null,
           revision: 2,
-          acknowledgedRevision: { $lt: 2 },
+          $expr: { $lt: [{ $ifNull: [`$readRevisions.${actorId}`, 0] }, 2] },
         },
-        update: { $set: { acknowledgedRevision: 2 } },
+        update: { $max: { [`readRevisions.${actorId}`]: 2 } },
         timestamps: false,
       },
     },
   ]);
+});
+
+test('rejects direct audit requests by a non-Owner', async () => {
+  expect((await setup()('get', '/audit')).sendStatus).toHaveBeenCalledWith(403);
 });
 
 function queryResult(record) {
@@ -119,7 +126,7 @@ test('returns the most severe unread classification across live notes', async ()
   expect(distinct).toHaveBeenCalledWith('classification', {
     subjectId,
     deletedAt: null,
-    $expr: { $lt: ['$acknowledgedRevision', '$revision'] },
+    $expr: { $lt: [{ $ifNull: [`$readRevisions.${actorId}`, 0] }, '$revision'] },
   });
 });
 
@@ -129,7 +136,10 @@ test('lists filtered live notes for the selected subject', async () => {
   const request = setup({ notes: { find } });
   const response = await request('get', '/', { query: { classification: 'neutral' } });
   expect(find).toHaveBeenCalledWith({ subjectId, deletedAt: null, classification: 'neutral' });
-  expect(response.json).toHaveBeenCalledWith({ notes: [record], nextCursor: null });
+  expect(response.json).toHaveBeenCalledWith({
+    notes: [{ ...record, acknowledgedRevision: 0, canEdit: false }],
+    nextCursor: null,
+  });
 });
 
 test('requires confirmation and sets the creator from the signed-in identity', async () => {
@@ -159,7 +169,7 @@ test('edits only the submitted revision and records the editor', async () => {
   });
   expect(response.json).toHaveBeenCalledWith(record);
   expect(findOneAndUpdate).toHaveBeenCalledWith(
-    { _id: noteId, subjectId, deletedAt: null, revision: 2 },
+    { _id: noteId, subjectId, deletedAt: null, revision: 2, createdBy: actorId },
     {
       $set: {
         body: 'Edited note',
@@ -199,7 +209,7 @@ test('returns 404 for an edit targeting a note outside the profile', async () =>
   const response = await request('patch', '/:noteId', {
     body: { body: 'Fixture', classification: 'neutral', revision: 1, confirmed: true },
   });
-  const filter = { _id: noteId, subjectId, deletedAt: null };
+  const filter = { _id: noteId, subjectId, deletedAt: null, createdBy: actorId };
   expect(findOneAndUpdate).toHaveBeenCalledWith(
     { ...filter, revision: 1 },
     expect.any(Object),

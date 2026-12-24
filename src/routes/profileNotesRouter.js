@@ -10,8 +10,9 @@ const HTTP_NO_CONTENT = 204;
 const HTTP_CONFLICT = 409;
 const PAGE_SIZE = 25;
 const MAX_ACKNOWLEDGEMENTS = 25;
-const NOTE_FIELDS =
-  'body classification createdBy editedBy createdAt updatedAt revision acknowledgedRevision';
+const DELETION_FIELDS =
+  'body classification createdBy createdAt editedBy updatedAt deletedBy deletedAt';
+const NOTE_FIELDS = 'body classification createdBy editedBy createdAt updatedAt revision';
 const isId = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/i.test(value);
 const isRevision = (value) => Number.isSafeInteger(value) && value >= 1;
 
@@ -30,8 +31,8 @@ function handle(handler) {
       .catch(next);
 }
 
-function noteDetails(query) {
-  return query.select(NOTE_FIELDS).populate('createdBy editedBy', 'firstName lastName').lean();
+function noteDetails(query, fields = NOTE_FIELDS) {
+  return query.select(fields).populate('createdBy editedBy', 'firstName lastName').lean();
 }
 
 function registerNoteMutations(router, notes) {
@@ -67,9 +68,10 @@ function registerNoteMutations(router, notes) {
       ) {
         return res.sendStatus(400);
       }
+      const target = { _id: noteId, subjectId, deletedAt: null, createdBy: actorId };
       const note = await noteDetails(
         notes.findOneAndUpdate(
-          { _id: noteId, subjectId, deletedAt: null, revision: req.body.revision },
+          { ...target, revision: req.body.revision },
           {
             $set: { ...content, editedBy: actorId, confirmedAt: new Date() },
             $inc: { revision: 1 },
@@ -78,17 +80,15 @@ function registerNoteMutations(router, notes) {
         ),
       );
       if (note) return res.json(note);
-      return res.sendStatus(
-        (await notes.exists({ _id: noteId, subjectId, deletedAt: null })) ? HTTP_CONFLICT : 404,
-      );
+      return res.sendStatus((await notes.exists(target)) ? HTTP_CONFLICT : 404);
     }),
   );
 
   router.delete(
     '/:noteId',
     handle(async (req, res) => {
-      const { actorId, subjectId, canEdit } = res.locals.profileNotes;
-      if (!canEdit) return res.sendStatus(403);
+      const { actorId, subjectId, canDelete } = res.locals.profileNotes;
+      if (!canDelete) return res.sendStatus(403);
       const { noteId } = req.params;
       const revision = req.body?.revision;
       if (!isId(noteId) || !isRevision(revision)) return res.sendStatus(400);
@@ -97,6 +97,7 @@ function registerNoteMutations(router, notes) {
       const deleted = await notes.findOneAndUpdate(
         { ...target, revision },
         { $set: { deletedAt: new Date(), deletedBy: actorId }, $inc: { revision: 1 } },
+        { timestamps: false },
       );
       if (deleted) return res.sendStatus(HTTP_NO_CONTENT);
       return res.sendStatus((await notes.exists(target)) ? HTTP_CONFLICT : 404);
@@ -106,8 +107,7 @@ function registerNoteMutations(router, notes) {
   router.post(
     '/read',
     handle(async (req, res) => {
-      const { subjectId, isSubject } = res.locals.profileNotes;
-      if (!isSubject) return res.sendStatus(403);
+      const { subjectId, actorId } = res.locals.profileNotes;
       const entries = req.body?.notes;
       if (
         !Array.isArray(entries) ||
@@ -120,13 +120,38 @@ function registerNoteMutations(router, notes) {
       await notes.bulkWrite(
         entries.map(({ id, revision }) => ({
           updateOne: {
-            filter: acknowledgementFilter(subjectId, id, revision),
-            update: { $set: { acknowledgedRevision: revision } },
+            filter: acknowledgementFilter(subjectId, id, revision, actorId),
+            update: { $max: { [`readRevisions.${actorId}`]: revision } },
             timestamps: false,
           },
         })),
       );
       return res.sendStatus(HTTP_NO_CONTENT);
+    }),
+  );
+}
+
+function registerAudit(router, notes) {
+  router.get(
+    '/audit',
+    handle(async (req, res) => {
+      const { canDelete, subjectId } = res.locals.profileNotes;
+      if (!canDelete) return res.sendStatus(403);
+      const { before } = req.query;
+      if (before !== undefined && !isId(before)) return res.sendStatus(400);
+      const filter = { subjectId, deletedAt: { $ne: null } };
+      if (before) filter._id = { $lt: before };
+      const records = await notes
+        .find(filter)
+        .select(DELETION_FIELDS)
+        .populate('createdBy editedBy deletedBy', 'firstName lastName')
+        .sort({ _id: -1 })
+        .limit(PAGE_SIZE + 1)
+        .lean();
+      return res.json({
+        notes: records.slice(0, PAGE_SIZE),
+        nextCursor: records.length > PAGE_SIZE ? records[PAGE_SIZE - 1]._id : null,
+      });
     }),
   );
 }
@@ -138,19 +163,21 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
   router.use(
     handle(async (req, res, next) => {
       res.set('Cache-Control', 'private, no-store');
-      const actorId = req.user?.requestorId;
+      const requestorId = req.user?.requestorId;
       const { subjectId } = req.params;
-      if (!isId(actorId)) return res.sendStatus(401);
+      if (!isId(requestorId)) return res.sendStatus(401);
+      const actorId = requestorId.toLowerCase();
       if (!isId(subjectId)) return res.sendStatus(400);
 
       const subject = new mongoose.Types.ObjectId(subjectId);
       const isSubject = subject.equals(actorId);
       const actor = await users.findById(actorId).select('role isActive permissions email').lean();
       if (!actor?.isActive) return res.sendStatus(403);
-      const target = isSubject ? actor : await users.findById(subject).select('email').lean();
-      const canEdit = !isSubject && Boolean(target) && (await canEditNotes(actor, target));
+      const target = isSubject ? actor : await users.findById(subject).select('email role').lean();
+      const canEdit = Boolean(target) && (await canEditNotes(actor, target, isSubject));
       if (!isSubject && !canEdit) return res.sendStatus(403);
-      res.locals.profileNotes = { actorId, subjectId: subject, isSubject, canEdit };
+      const canDelete = actor.role === 'Owner';
+      res.locals.profileNotes = { actorId, subjectId: subject, isSubject, canEdit, canDelete };
       return next();
     }),
   );
@@ -158,19 +185,21 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
   router.get(
     '/summary',
     handle(async (_req, res) => {
-      const { subjectId, canEdit } = res.locals.profileNotes;
-      const [exists, unread] = await Promise.all([
+      const { subjectId, actorId, canEdit, canDelete } = res.locals.profileNotes;
+      const [exists, unread, deleted] = await Promise.all([
         notes.exists({ subjectId, deletedAt: null }),
         notes.distinct('classification', {
           deletedAt: null,
           subjectId,
-          $expr: { $lt: ['$acknowledgedRevision', '$revision'] },
+          $expr: { $lt: [{ $ifNull: [`$readRevisions.${actorId}`, 0] }, '$revision'] },
         }),
+        canDelete && notes.exists({ subjectId, deletedAt: { $ne: null } }),
       ]);
       return res.json({
         hasNotes: Boolean(exists),
         unreadClassification: highestUnreadClassification(unread),
         canEdit,
+        ...(canDelete ? { canDelete, hasDeletedNotes: Boolean(deleted) } : {}),
       });
     }),
   );
@@ -184,7 +213,8 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
         (before !== undefined && !isId(before))
       )
         return res.sendStatus(400);
-      const filter = { subjectId: res.locals.profileNotes.subjectId, deletedAt: null };
+      const { actorId, subjectId, canEdit } = res.locals.profileNotes;
+      const filter = { subjectId, deletedAt: null };
       if (classification) filter.classification = classification;
       if (before) filter._id = { $lt: before };
       const records = await noteDetails(
@@ -192,15 +222,21 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
           .find(filter)
           .sort({ _id: -1 })
           .limit(PAGE_SIZE + 1),
+        `${NOTE_FIELDS} readRevisions.${actorId}`,
       );
       const page = records.slice(0, PAGE_SIZE);
       return res.json({
-        notes: page,
+        notes: page.map(({ readRevisions, ...note }) => ({
+          ...note,
+          acknowledgedRevision: readRevisions?.[actorId] ?? 0,
+          canEdit: canEdit && String(note.createdBy?._id) === actorId,
+        })),
         nextCursor: records.length > PAGE_SIZE ? page[PAGE_SIZE - 1]._id : null,
       });
     }),
   );
 
+  registerAudit(router, notes);
   registerNoteMutations(router, notes);
 
   // Keep database errors and sensitive request context out of the app-wide error handler.
