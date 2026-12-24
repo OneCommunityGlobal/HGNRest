@@ -22,6 +22,8 @@ const student = {
   email: 'alice@example.com',
   location: { city: 'Austin', country: 'USA' },
   educationProfiles: { student: { learningLevel: 'grade_5' } },
+  createdDate: new Date('2026-01-15'),
+  timeZone: 'America/New_York',
 };
 
 const makeAtom = (_id, name) => ({
@@ -64,6 +66,17 @@ const mockAtomFind = (atoms) =>
       select: jest.fn().mockResolvedValue(atoms),
     }),
   });
+
+// Mocks UserProfile.findOne for getTeacherAndSupportMember's two sequential lookups: the
+// teacher call always happens, the support-member call only happens when a teacher was found.
+const mockTeacherAndSupportLookup = (teacherValue, supportValue = null) => {
+  const spy = jest.spyOn(UserProfile, 'findOne');
+  spy.mockReturnValueOnce({ select: jest.fn().mockResolvedValue(teacherValue) });
+  if (teacherValue) {
+    spy.mockReturnValueOnce({ select: jest.fn().mockResolvedValue(supportValue) });
+  }
+  return spy;
+};
 
 beforeEach(() => {
   mockReq.params = {};
@@ -110,6 +123,10 @@ describe('getEducatorStudentProgress', () => {
 
     mockFindByIdLean(null);
     mockStudentLookup(student);
+    mockTeacherAndSupportLookup(
+      { _id: new mongoose.Types.ObjectId(), firstName: 'Sarah', lastName: 'Wilson' },
+      { firstName: 'Michael', lastName: 'Chen' },
+    );
     mockProgressFind([
       { atomId: atom1, status: 'completed', grade: 'A', updatedAt: new Date() },
       { atomId: atom2, status: 'in_progress', grade: 'pending', updatedAt: new Date() },
@@ -138,6 +155,10 @@ describe('getEducatorStudentProgress', () => {
       firstName: 'Alice',
       location: 'Austin, USA',
       educationProfile: { learningLevel: 'grade_5' },
+      teacher: 'Sarah Wilson',
+      supportMember: 'Michael Chen',
+      joinedDate: student.createdDate,
+      timezone: 'America/New_York',
     });
     expect(body.progress.completed).toHaveLength(1);
     expect(body.progress.completed[0]).toMatchObject({
@@ -157,9 +178,28 @@ describe('getEducatorStudentProgress', () => {
     });
   });
 
+  test('leaves teacher and supportMember null when the student has no assigned teacher', async () => {
+    mockFindByIdLean(null);
+    mockStudentLookup(student);
+    const findOneSpy = mockTeacherAndSupportLookup(null);
+    mockProgressFind([]);
+    mockTaskFind([]);
+    mockAtomFind([]);
+    mockReq.params.studentId = STUDENT_ID;
+
+    await ctrl.getEducatorStudentProgress(mockReq, mockRes);
+
+    const body = mockRes.json.mock.calls[0][0];
+    expect(body.student.teacher).toBeNull();
+    expect(body.student.supportMember).toBeNull();
+    // No teacher found means the support-member lookup must never run.
+    expect(findOneSpy).toHaveBeenCalledTimes(1);
+  });
+
   test('returns 200 with everything not started for a student with no assigned tasks', async () => {
     mockFindByIdLean(null);
     mockStudentLookup(student);
+    mockTeacherAndSupportLookup(null);
     mockProgressFind([]);
     mockTaskFind([]);
     mockAtomFind([makeAtom(ATOM_ID_1, 'Fractions'), makeAtom(ATOM_ID_2, 'Decimals')]);
@@ -187,6 +227,7 @@ describe('getEducatorStudentProgress', () => {
     mockFindByIdLean({
       _id: STUDENT_ID,
       subjects: [{ name: 'Science', molecules: [{ label: 'Cells', status: 'completed' }] }],
+      createdAt: new Date('2026-02-01'),
     });
     const userSpy = jest.spyOn(UserProfile, 'findById');
     mockReq.params.studentId = STUDENT_ID;
@@ -195,7 +236,15 @@ describe('getEducatorStudentProgress', () => {
 
     expect(mockRes.status).toHaveBeenCalledWith(200);
     expect(userSpy).not.toHaveBeenCalled();
-    expect(mockRes.json.mock.calls[0][0].progress.completed[0]).toMatchObject({ name: 'Cells' });
+    const body = mockRes.json.mock.calls[0][0];
+    expect(body.progress.completed[0]).toMatchObject({ name: 'Cells' });
+    // Manual/mock profiles have no teacher-assignment relationship to resolve.
+    expect(body.student).toMatchObject({
+      teacher: null,
+      supportMember: null,
+      timezone: null,
+      joinedDate: new Date('2026-02-01'),
+    });
   });
 
   test('returns 500 when the database throws', async () => {

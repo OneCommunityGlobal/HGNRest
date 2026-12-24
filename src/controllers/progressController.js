@@ -4,6 +4,29 @@ const UserProfile = require('../models/userProfile');
 const Atom = require('../models/atom');
 const EducationStudentProfile = require('../models/educationStudentProfile');
 
+// A student's teacher is found via the reverse assignedStudents link, then that teacher's own
+// support member via assignedTeachers - there is no direct student-to-support-member reference.
+// Matches activityLogController's version of this lookup, not educationUserProfileController's
+// getStudentProfile - that one additionally filters by role: 'Educator'/'Learning Support',
+// but real profiles store role as 'teacher' (lowercase), so that filter never matches.
+const getTeacherAndSupportMember = async (studentId) => {
+  const teacher = await UserProfile.findOne({
+    'educationProfiles.teacher.assignedStudents': studentId,
+  }).select('firstName lastName');
+
+  let supportMember = null;
+  if (teacher) {
+    supportMember = await UserProfile.findOne({
+      'educationProfiles.learningSupport.assignedTeachers': teacher._id,
+    }).select('firstName lastName');
+  }
+
+  return {
+    teacher: teacher ? `${teacher.firstName} ${teacher.lastName}` : null,
+    supportMember: supportMember ? `${supportMember.firstName} ${supportMember.lastName}` : null,
+  };
+};
+
 const normalizeToArray = (value) => {
   if (Array.isArray(value)) {
     return value;
@@ -81,7 +104,13 @@ const buildManualStudentProgressResponse = (profile) => {
         profile?.lastName || (profile?.name ? profile.name.split(' ').slice(1).join(' ') : ''),
       email: profile?.email || '',
       profilePic: profile?.avatarUrl || null,
-      location: profile?.location || '',
+      location: profile?.location || null,
+      // Manual/mock profiles live outside userProfiles and have no teacher/support
+      // assignment relationship to resolve - these are always unset for them.
+      teacher: null,
+      supportMember: null,
+      joinedDate: profile?.createdAt || null,
+      timezone: null,
       educationProfile: {
         learningLevel: profile?.gradeLevel || profile?.learningLevel || null,
         strengths: normalizeToArray(
@@ -460,7 +489,7 @@ const progressController = function () {
 
       // Validate student exists
       const student = await UserProfile.findById(studentId).select(
-        'firstName lastName email educationProfiles profilePic location',
+        'firstName lastName email educationProfiles profilePic location createdDate timeZone',
       );
 
       if (!student) {
@@ -564,6 +593,8 @@ const progressController = function () {
         locationParts.push(student.location.country);
       }
 
+      const { teacher, supportMember } = await getTeacherAndSupportMember(student._id);
+
       const response = {
         student: {
           id: student._id,
@@ -571,7 +602,11 @@ const progressController = function () {
           lastName: student.lastName,
           email: student.email,
           profilePic: student.profilePic || null,
-          location: locationParts.join(', '),
+          location: locationParts.join(', ') || null,
+          teacher,
+          supportMember,
+          joinedDate: student.createdDate || null,
+          timezone: student.timeZone || null,
           educationProfile: student.educationProfiles?.student || null,
         },
         progress: {
