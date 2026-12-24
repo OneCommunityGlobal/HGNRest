@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
+const Joi = require('joi');
 const moment = require('moment');
 const {
   fetchImagesFromAzureBlobStorage,
@@ -9,6 +10,14 @@ const userProfile = require('../../models/userProfile');
 const config = require('../../config');
 const Role = require('../../models/role');
 const Village = require('../../models/lbdashboard/villages');
+
+const emailSchema = Joi.string().email({ tlds: { allow: false } });
+
+const getHostEmail = (host) => {
+  if (host?.privacySettings?.email === false || typeof host?.email !== 'string') return null;
+  const email = host.email.trim();
+  return emailSchema.validate(email).error ? null : email;
+};
 
 const verifyToken = async (req) => {
   const token = req.headers.authorization;
@@ -156,7 +165,7 @@ const listingsController = (ListingHome) => {
 
       const listing = await ListingHome.findById(id)
         .populate([
-          { path: 'createdBy', select: '_id firstName lastName' },
+          { path: 'createdBy', select: '_id firstName lastName email privacySettings.email' },
           { path: 'updatedBy', select: '_id firstName lastName' },
         ])
         .lean();
@@ -182,10 +191,16 @@ const listingsController = (ListingHome) => {
         }
       }
 
+      // Keep profile contact details out of the nested creator, even for private hosts.
+      const { createdBy: host, ...details } = listing;
       res.json({
         status: 200,
         data: {
-          ...listing,
+          ...details,
+          createdBy: host
+            ? { _id: host._id, firstName: host.firstName, lastName: host.lastName }
+            : null,
+          hostEmail: getHostEmail(host),
           unitAmenities: listing.amenities || [],
           villageAmenities,
           villageName,
