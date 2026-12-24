@@ -2,6 +2,19 @@ const Role = require('../models/role');
 const RolePreset = require('../models/rolePreset');
 const User = require('../models/userProfile');
 const { NOTES_PERMISSION } = require('./profileNotesPermission');
+const {
+  PHASE3_ROLES,
+  COMMUNITY_PORTAL_PERMISSIONS: CP,
+} = require('../constants/communityPortalRoles');
+
+// Community Portal permissions every Administrator and Owner keeps for all events.
+const communityPortalAdminPermissions = [
+  CP.CREATE_EVENTS,
+  CP.MANAGE_OWN_EVENTS,
+  CP.MANAGE_ALL_EVENTS,
+  CP.MANAGE_ASSIGNED_RESOURCES,
+  CP.CHECK_IN_ATTENDEES,
+];
 
 const permissionsRoles = [
   {
@@ -10,6 +23,7 @@ const permissionsRoles = [
       NOTES_PERMISSION,
       // Reports
       'getWeeklySummaries',
+      'getVolunteerWeeklySummary',
       'getReports', // Doesn't do anything on back-end.
       'totalValidWeeklySummaries',
       'requestBio',
@@ -106,6 +120,7 @@ const permissionsRoles = [
       'addNewTitle',
       'editTitle',
       'assignTitle',
+      'deleteTitle',
 
       'seeUsersInDashboard',
       'editTeamCode',
@@ -122,8 +137,14 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      // Community Portal (Phase 3)
+      ...communityPortalAdminPermissions,
       // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
       'listingAndBiddingAdvancedAccess',
+      // Announcements: YouTube Auto-Poster OAuth connection and video uploads
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
   },
   {
@@ -135,6 +156,7 @@ const permissionsRoles = [
     permissions: [
       'getReports',
       'getWeeklySummaries',
+      'getVolunteerWeeklySummary',
       'getUserProfiles',
       'getProjectMembers',
       'getAllInvInProjectWBS',
@@ -294,6 +316,7 @@ const permissionsRoles = [
       'getAllInvType',
       'postInvType',
       'getWeeklySummaries',
+      'getVolunteerWeeklySummary',
       'getReports',
       'getTimeZoneAPIKey',
       'checkLeadTeamOfXplus',
@@ -307,6 +330,7 @@ const permissionsRoles = [
       'addNewTitle',
       'editTitle',
       'assignTitle',
+      'deleteTitle',
 
       'seeUsersInDashboard',
 
@@ -314,6 +338,7 @@ const permissionsRoles = [
       'toggleInvisibility',
       'manageAdminLinks',
       'removeUserFromTask',
+      'canDeleteTask',
       'editHeaderMessage',
       'accessHgnSkillsDashboard',
       'manageFAQs',
@@ -326,13 +351,51 @@ const permissionsRoles = [
       'deleteFormQuestions',
       'manageJobForms',
       'interactWithPauseUserButton',
+      // Community Portal (Phase 3)
+      ...communityPortalAdminPermissions,
       // Project Management > Misc/Unsorted: Listing and Bidding admin write operations
       'listingAndBiddingAdvancedAccess',
+      // Announcements: YouTube Auto-Poster OAuth connection and video uploads
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster publishing and scheduled posts
+      'postImgurContent',
     ],
+  },
+  // Community Portal (Phase 3) roles. Community Members are ordinary HGN accounts signed in to
+  // the portal; see src/constants/communityPortalRoles.js for the account mapping.
+  {
+    // Register and submit issues need no extra permission keys.
+    roleName: PHASE3_ROLES.VISITOR,
+    permissions: [],
+  },
+  {
+    roleName: PHASE3_ROLES.ACTIVITY_ORGANIZER,
+    permissions: [CP.CREATE_EVENTS, CP.MANAGE_OWN_EVENTS],
+  },
+  {
+    roleName: PHASE3_ROLES.RESOURCE_MANAGER,
+    permissions: [CP.MANAGE_ASSIGNED_RESOURCES],
   },
 ];
 
+/**
+ * Throws if a role name appears more than once (case-insensitive), so a second definition of an
+ * existing role can never be seeded.
+ */
+const assertUniqueRoleNames = (roles) => {
+  const seen = new Set();
+  roles.forEach(({ roleName }) => {
+    const key = roleName.trim().toLowerCase();
+    if (seen.has(key)) {
+      throw new Error(`Duplicate role definition: ${roleName}`);
+    }
+    seen.add(key);
+  });
+};
+
 const createInitialPermissions = async () => {
+  assertUniqueRoleNames(permissionsRoles);
+
   // Create Initial Owner
   const userEmail = { email: 'jae@onecommunityglobal.org' };
   const update = { role: 'Owner' };
@@ -361,7 +424,10 @@ const createInitialPermissions = async () => {
     const repeatableDefaults = permissions.filter((permission) => permission !== NOTES_PERMISSION);
 
     if (!onlyUpdateOwner || roleName === 'Owner') {
-      const roleDataBase = allRoles.find((role) => role.roleName === roleName);
+      // Match case-insensitively so an existing 'visitor' role is reused, not duplicated.
+      const roleDataBase = allRoles.find(
+        (role) => role.roleName?.trim().toLowerCase() === roleName.toLowerCase(),
+      );
 
       // If role does not exist in db, create it
       if (!roleDataBase) {
@@ -396,7 +462,9 @@ const createInitialPermissions = async () => {
     const defaultName = 'hard-coded default';
 
     const presetDataBase = allPresets.find(
-      (preset) => preset.roleName === roleName && preset.presetName === defaultName,
+      (preset) =>
+        preset.roleName?.trim().toLowerCase() === roleName.toLowerCase() &&
+        preset.presetName === defaultName,
     );
 
     // If role does not exist in db, create it
@@ -447,3 +515,5 @@ const createInitialPermissions = async () => {
   );
 };
 module.exports = createInitialPermissions;
+module.exports.permissionsRoles = permissionsRoles;
+module.exports.assertUniqueRoleNames = assertUniqueRoleNames;

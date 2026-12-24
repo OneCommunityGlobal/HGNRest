@@ -443,10 +443,13 @@ const progressController = function () {
     try {
       const { studentId } = req.params;
 
-      let manualProfile = null;
-      if (mongoose.Types.ObjectId.isValid(studentId)) {
-        manualProfile = await EducationStudentProfile.findById(studentId).lean();
+      // Reject non-ObjectId values (e.g. a static segment like "tasks") up front,
+      // otherwise Mongoose throws a CastError that surfaces as a 500.
+      if (!mongoose.Types.ObjectId.isValid(studentId)) {
+        return res.status(400).json({ error: 'Invalid student ID' });
       }
+
+      const manualProfile = await EducationStudentProfile.findById(studentId).lean();
 
       if (manualProfile) {
         const response = buildManualStudentProgressResponse(manualProfile);
