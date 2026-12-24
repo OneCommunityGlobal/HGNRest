@@ -7,14 +7,13 @@ const getTeamMembers = (actor) => require('../helpers/userHelper')().getTeamMemb
 
 function createProfileNotesPermissionCheck(roles, getReportees = getTeamMembers) {
   return async function canEditNotes(actor, subject, isSubject) {
-    const individualGrant = (actor.permissions?.frontPermissions || []).includes(NOTES_PERMISSION);
-    if (isSubject) return individualGrant;
+    const individual = actor.permissions?.frontPermissions || [];
+    if (isSubject) return individual.includes(NOTES_PERMISSION);
     if (!subject?.email) return false;
 
     const role = await roles.findOne({ roleName: actor.role }).select('permissions').lean();
     const grants = role?.permissions || [];
     const removed = actor.permissions?.removedDefaultPermissions || [];
-    const individual = actor.permissions?.frontPermissions || [];
     const has = (key) =>
       individual.includes(key) || (grants.includes(key) && !removed.includes(key));
     if (!has(NOTES_PERMISSION)) return false;
