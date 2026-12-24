@@ -252,6 +252,58 @@ describe('certificationController', () => {
       });
     });
 
+    const assignmentId = '69d08c9a65bc4308c78cacec';
+    const edit = async (changes) => {
+      const res = makeRes();
+      await assignOrUpdateCertification(
+        makeReq({ params: { educatorId }, body: { assignmentId, certificationId, ...changes } }),
+        res,
+      );
+      return res;
+    };
+
+    it.each(['2027-04-01', null])(
+      'updates status and sets expiry to %s in place',
+      async (expiryDate) => {
+        const assignment = {
+          _id: assignmentId,
+          assignedBy: 'original',
+          expiryDate: '2026-01-01',
+          save: jest.fn(),
+          populate: jest.fn().mockReturnThis(),
+          execPopulate: jest.fn(),
+        };
+        EducatorCertification.findOne.mockResolvedValue(assignment);
+        Certification.findById.mockResolvedValue({ _id: certificationId });
+        const res = await edit({ status: 'active', expiryDate });
+        expect(EducatorCertification.findOne).toHaveBeenCalledWith({
+          _id: assignmentId,
+          educatorId,
+          certificationId,
+        });
+        expect(assignment).toMatchObject({ status: 'active', expiryDate, assignedBy: 'original' });
+        expect(assignment.save).toHaveBeenCalledTimes(1);
+        expect(EducatorCertification.create).not.toHaveBeenCalled();
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.json).toHaveBeenCalledWith(assignment);
+      },
+    );
+
+    it('does not create or change a certification for an unmatched edit', async () => {
+      EducatorCertification.findOne.mockResolvedValue(null);
+      const res = await edit({ description: 'Changed' });
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(Certification.findById).not.toHaveBeenCalled();
+      expect(EducatorCertification.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a malformed edit without falling back to creation', async () => {
+      const res = await edit({ assignmentId: null });
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(EducatorCertification.findOne).not.toHaveBeenCalled();
+      expect(EducatorCertification.create).not.toHaveBeenCalled();
+    });
+
     it('returns 409 when the certification is already assigned to the educator', async () => {
       const cert = { _id: certificationId, description: '' };
       Certification.findById.mockResolvedValue(cert);

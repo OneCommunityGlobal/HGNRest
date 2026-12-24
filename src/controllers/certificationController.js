@@ -37,6 +37,40 @@ const authorizePmCertificationAccess = (req, res) => {
   return decoded;
 };
 
+const updateAssignment = async (educatorId, body, res) => {
+  const { assignmentId, certificationId, status, expiryDate, description } = body;
+  const validId = (id) => typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id);
+  if (![assignmentId, educatorId, certificationId].every(validId)) {
+    return res.status(400).json({ error: 'Invalid assignment, educator or certification ID' });
+  }
+
+  const assignment = await EducatorCertification.findOne({
+    _id: assignmentId,
+    educatorId,
+    certificationId,
+  });
+  if (!assignment) return res.status(404).json({ error: 'Certification assignment not found' });
+
+  const cert = await Certification.findById(certificationId);
+  if (!cert) return res.status(404).json({ error: 'Certification not found' });
+
+  if (status !== undefined) assignment.status = status;
+  if (expiryDate !== undefined) assignment.expiryDate = expiryDate;
+  await assignment.save();
+  if (description && description !== cert.description) {
+    cert.description = description;
+    await cert.save();
+  }
+
+  await assignment
+    .populate([
+      { path: 'certificationId', select: 'name description' },
+      { path: 'assignedBy', select: 'name email' },
+    ])
+    .execPopulate();
+  return res.status(200).json(assignment);
+};
+
 const certificationController = function () {
   // Get all Certifications
 
@@ -97,12 +131,6 @@ const certificationController = function () {
       throw new Error('Either certificationId or certificationName must be provided');
     }
 
-    // Common logic: Update description if it differs
-    if (description && description !== cert.description) {
-      cert.description = description;
-      await cert.save();
-    }
-
     return cert;
   };
 
@@ -119,6 +147,10 @@ const certificationController = function () {
       // 1. Authorization Handling
       const decoded = authorizePmCertificationAccess(req, res);
       if (!decoded) return;
+
+      if (req.body.assignmentId !== undefined) {
+        return await updateAssignment(educatorId, req.body, res);
+      }
 
       const assignedBy = decoded.userid;
 
@@ -156,6 +188,7 @@ const certificationController = function () {
 
       return res.status(201).json(populated);
     } catch (error) {
+      if (error.name === 'ValidationError') return res.status(400).json({ error: error.message });
       console.error('SERVER ERROR:', error);
       res.status(500).json({ error: error.message });
     }
