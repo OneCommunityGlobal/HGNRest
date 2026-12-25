@@ -1,4 +1,3 @@
-// File version: 1.0.2
 const mongoose = require('mongoose');
 const logger = require('../../startup/logger');
 const materialCostCache = require('../../utilities/cache');

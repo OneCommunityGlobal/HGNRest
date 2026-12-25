@@ -1,4 +1,3 @@
-// File version: 1.0.3
 // Run from HGNRest: node --no-deprecation src/scripts/seedStockOutRiskReadiness.js
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');

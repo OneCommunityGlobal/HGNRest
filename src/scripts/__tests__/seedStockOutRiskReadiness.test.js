@@ -1,4 +1,3 @@
-// File version: 1.0.2
 jest.mock('../../controllers/bmdashboard/bmMaterialsController', () => jest.fn());
 
 const mongoose = require('mongoose');
