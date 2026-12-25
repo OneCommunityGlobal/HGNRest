@@ -34,9 +34,14 @@ const bmRentalChartController = function () {
 
   const getRentalCostOverTime = async (req, res) => {
     try {
-      const { projectId, startDate, endDate } = req.query;
+      const { projectId, toolName, startDate, endDate } = req.query;
 
       const match = {};
+
+      // String() keeps a crafted query object (e.g. toolName[$ne]=x) from becoming an operator
+      if (toolName) {
+        match.toolName = String(toolName);
+      }
 
       if (projectId) {
         if (!mongoose.Types.ObjectId.isValid(projectId)) {
