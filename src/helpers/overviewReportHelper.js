@@ -2631,6 +2631,15 @@ const overviewReportHelper = function () {
     return { count: volunteersOverAssignedTime[0]?.volunteersOverAssignedTime || 0 };
   }
 
+  /**
+   * For the current week, matches the Leaderboard's own definition of "completed assigned
+   * hours" (the green dot / star indicator in dashboardhelper.js's getLeaderboard): active
+   * users only (deactivated users never appear on the Leaderboard), counting only tangible
+   * time (isTangible: true) against their weekly commitment plus missedHours (Core Team
+   * carried-over make-up hours). Past weeks are historical and must stay stable regardless
+   * of later pauses or missedHours changes, so they instead keep deactivated-but-worked
+   * volunteers (workedDuringPeriodMatch) and leave missedHours out of the comparison.
+   */
   async function getVolunteersCompletedAssignedHours(
     isoStartDate,
     isoEndDate,
@@ -2639,14 +2648,25 @@ const overviewReportHelper = function () {
   ) {
     // Helper function to get count of volunteers meeting their commitment.
     const getCompletedHoursData = async (start, end) => {
+      const startStr = moment(start).format('YYYY-MM-DD');
+      const endStr = moment(end).format('YYYY-MM-DD');
+
+      // The Leaderboard only ever shows the current week, so its isActive-only population
+      // and missedHours carryover only apply there. Past weeks must keep deactivated
+      // volunteers who worked in the period (workedDuringPeriodMatch) and leave missedHours
+      // out of the comparison, since it's a live balance the weekly job overwrites, not a
+      // historical snapshot.
+      const currentWeekStart = moment()
+        .tz('America/Los_Angeles')
+        .startOf('week')
+        .format('YYYY-MM-DD');
+      const isCurrentWeek = endStr >= currentWeekStart;
+
       const hoursStats = await UserProfile.aggregate([
         {
-          $match: {
-            ...(await workedDuringPeriodMatch(
-              moment(start).format('YYYY-MM-DD'),
-              moment(end).format('YYYY-MM-DD'),
-            )),
-          },
+          $match: isCurrentWeek
+            ? { isActive: true }
+            : await workedDuringPeriodMatch(startStr, endStr),
         },
         {
           $lookup: {
@@ -2658,21 +2678,17 @@ const overviewReportHelper = function () {
         },
         {
           $project: {
-            firstName: 1,
-            lastName: 1,
             weeklycommittedHours: 1,
+            missedHours: 1,
             timeEntries: {
               $filter: {
                 input: '$timeEntries',
                 as: 'entry',
                 cond: {
                   $and: [
-                    {
-                      $gte: ['$$entry.dateOfWork', moment(start).format('YYYY-MM-DD')],
-                    },
-                    {
-                      $lte: ['$$entry.dateOfWork', moment(end).format('YYYY-MM-DD')],
-                    },
+                    { $gte: ['$$entry.dateOfWork', startStr] },
+                    { $lte: ['$$entry.dateOfWork', endStr] },
+                    { $ne: ['$$entry.isActive', false] },
                   ],
                 },
               },
@@ -2681,19 +2697,35 @@ const overviewReportHelper = function () {
         },
         {
           $addFields: {
-            totalSeconds: { $sum: '$timeEntries.totalSeconds' },
+            tangibleSeconds: {
+              $sum: {
+                $map: {
+                  input: {
+                    $filter: {
+                      input: '$timeEntries',
+                      as: 'entry',
+                      cond: { $eq: ['$$entry.isTangible', true] },
+                    },
+                  },
+                  as: 'tangibleEntry',
+                  in: '$$tangibleEntry.totalSeconds',
+                },
+              },
+            },
           },
         },
         {
           $project: {
-            name: { $concat: ['$firstName', ' ', '$lastName'] },
-            totalHours: { $divide: ['$totalSeconds', 3600] },
             weeklycommittedHours: 1,
             metCommitment: {
-              $cond: [
-                { $gte: [{ $divide: ['$totalSeconds', 3600] }, '$weeklycommittedHours'] },
-                true,
-                false,
+              $gte: [
+                { $divide: ['$tangibleSeconds', 3600] },
+                {
+                  $add: [
+                    '$weeklycommittedHours',
+                    isCurrentWeek ? { $ifNull: ['$missedHours', 0] } : 0,
+                  ],
+                },
               ],
             },
           },
