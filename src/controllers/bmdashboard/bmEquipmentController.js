@@ -46,7 +46,7 @@ const validateAndUploadImage = async (file, equipmentId) => {
 
 // Canonical status values match the buildingEquipment updateRecord.condition enum.
 const CANONICAL_STATUSES = ['Good', 'Needs Repair', 'Out of Order'];
-// Display labels sent by older clients map onto the canonical values.
+// These compatibility mappings require product approval; they do not imply equivalent meanings.
 const LEGACY_STATUS_LABELS = {
   'Working well': 'Good',
   'Broken/Needs repair': 'Needs Repair',
@@ -63,8 +63,23 @@ const normalizeStatus = (value) => {
     : null;
 };
 
+const isValidStatusLabel = (label, condition, normalizedCondition) => {
+  if (label === undefined) return true;
+  if (
+    typeof label !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(LEGACY_STATUS_LABELS, label)
+  ) {
+    return false;
+  }
+  if (LEGACY_STATUS_LABELS[label] !== normalizedCondition) return false;
+  return (
+    !Object.prototype.hasOwnProperty.call(LEGACY_STATUS_LABELS, condition) || condition === label
+  );
+};
+
 const validateEquipmentStatusUpdate = ({
   condition,
+  statusLabel,
   createdBy,
   replacementRequired,
   replacementReason,
@@ -82,6 +97,13 @@ const validateEquipmentStatusUpdate = ({
     return {
       status: 400,
       body: { error: `Condition must be one of: ${CANONICAL_STATUSES.join(', ')}.` },
+    };
+  }
+
+  if (!isValidStatusLabel(statusLabel, condition, normalizedCondition)) {
+    return {
+      status: 400,
+      body: { error: 'statusLabel must be a supported label matching the condition.' },
     };
   }
 
@@ -113,7 +135,14 @@ const validateEquipmentStatusUpdate = ({
     };
   }
 
-  return { normalizedCondition };
+  return {
+    normalizedCondition,
+    statusLabel:
+      statusLabel ||
+      (Object.prototype.hasOwnProperty.call(LEGACY_STATUS_LABELS, condition)
+        ? condition
+        : undefined),
+  };
 };
 
 /**
@@ -126,13 +155,11 @@ const buildUpdateRecord = (fields, imageUrl) => ({
   date: new Date(),
   createdBy: new mongoose.Types.ObjectId(fields.createdBy),
   condition: fields.condition,
+  ...(fields.statusLabel && { statusLabel: fields.statusLabel }),
   lastUsedBy: fields.lastUsedBy || '',
   lastUsedFor: fields.lastUsedFor || '',
   replacementRequired: fields.replacementRequired || '',
-  replacementReason:
-  fields.replacementRequired === 'yes'
-    ? fields.replacementReason.trim()
-    : '',
+  replacementReason: fields.replacementRequired === 'yes' ? fields.replacementReason.trim() : '',
   description: fields.description || '',
   notes: fields.notes || '',
   ...(imageUrl && { imageUrl }),
@@ -429,7 +456,7 @@ const bmEquipmentController = (BuildingEquipment) => {
   const updateEquipmentStatus = async (req, res) => {
     const { equipmentId } = req.params;
 
-    const { condition, replacementRequired, replacementReason } = req.body;
+    const { condition, statusLabel, replacementRequired, replacementReason } = req.body;
     const createdBy = req.user?.requestorId;
 
     try {
@@ -441,6 +468,7 @@ const bmEquipmentController = (BuildingEquipment) => {
       // Validate authentication, status, and replacement reason
       const validation = validateEquipmentStatusUpdate({
         condition,
+        statusLabel,
         createdBy,
         replacementRequired,
         replacementReason,
@@ -471,6 +499,7 @@ const bmEquipmentController = (BuildingEquipment) => {
           ...req.body,
           createdBy,
           condition: validation.normalizedCondition,
+          statusLabel: validation.statusLabel,
         },
         imageUrl,
       );
@@ -485,11 +514,9 @@ const bmEquipmentController = (BuildingEquipment) => {
       let updatedEquipment;
 
       try {
-        updatedEquipment = await BuildingEquipment.findByIdAndUpdate(
-          equipmentId,
-          dbUpdate,
-          { new: true },
-        ).populate(equipmentPopulateConfig);
+        updatedEquipment = await BuildingEquipment.findByIdAndUpdate(equipmentId, dbUpdate, {
+          new: true,
+        }).populate(equipmentPopulateConfig);
       } catch (dbError) {
         // Remove uploaded image if database update fails
         if (uploadedBlobName) {
@@ -497,7 +524,6 @@ const bmEquipmentController = (BuildingEquipment) => {
         }
         throw dbError;
       }
-
 
       if (!updatedEquipment) {
         if (uploadedBlobName) {
