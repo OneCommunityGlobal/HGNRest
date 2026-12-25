@@ -1,4 +1,4 @@
-// File version: 1.0.1
+// File version: 1.0.2
 const mongoose = require('mongoose');
 const logger = require('../../startup/logger');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
@@ -224,6 +224,50 @@ const getStockOutRiskErrorResponse = function (err) {
     return { statusCode: 503, errorMessage: 'Database error' };
   }
   return { statusCode: 500, errorMessage: 'Internal Server Error' };
+};
+
+const createReadinessEntry = (projectId) => ({
+  projectId,
+  materialCount: 0,
+  readyMaterialCount: 0,
+  missingInputs: new Set(),
+});
+
+// Uses the same inputs and usage calculation as the chart, so readiness cannot disagree with it.
+const evaluateMaterialReadiness = (material, periodStart, now) => {
+  const { totalUsage } = computeUsageFromUpdateRecords(material.updateRecord, periodStart, now);
+  const { averageDailyUsage, daysUntilStockOut } = computeAverageDailyAndDaysOut(
+    material,
+    totalUsage,
+  );
+
+  const missingInputs = [];
+  if (!material.itemType?._id) missingInputs.push('Material type mapping is missing.');
+  if (!(typeof material.stockAvailable === 'number' && material.stockAvailable > 0)) {
+    missingInputs.push('Positive available stock is missing.');
+  }
+  if (!(averageDailyUsage > 0)) {
+    missingInputs.push(
+      'Usage data is missing: record consumption within the last 30 days or total stock used.',
+    );
+  }
+  // The range only means something once every input is present.
+  const isInChartRange = daysUntilStockOut >= 0 && daysUntilStockOut < SENTINEL_NO_USAGE_DATA;
+  if (missingInputs.length === 0 && !isInChartRange) {
+    missingInputs.push('An estimate is outside the chart range of 0–998 days.');
+  }
+
+  return { averageDailyUsage, daysUntilStockOut, missingInputs };
+};
+
+const formatProjectReadiness = (project) => {
+  const missingInputs = Array.from(project.missingInputs);
+  if (project.materialCount === 0) {
+    missingInputs.push('No materials are mapped to this project.');
+    return { ...project, status: 'Not Configured', missingInputs };
+  }
+  const status = project.readyMaterialCount === project.materialCount ? 'Ready' : 'Partial';
+  return { ...project, status, missingInputs };
 };
 
 // eslint-disable-next-line max-lines-per-function
@@ -774,12 +818,7 @@ const bmMaterialsController = function (BuildingMaterial) {
       const readiness = new Map(
         (queryResult.query.project?.$in || []).map((id) => [
           id.toString(),
-          {
-            projectId: id.toString(),
-            materialCount: 0,
-            readyMaterialCount: 0,
-            missingInputs: new Set(),
-          },
+          createReadinessEntry(id.toString()),
         ]),
       );
 
@@ -788,49 +827,23 @@ const bmMaterialsController = function (BuildingMaterial) {
 
         const projectId = material.project._id.toString();
         if (!readiness.has(projectId)) {
-          readiness.set(projectId, {
-            projectId,
-            materialCount: 0,
-            readyMaterialCount: 0,
-            missingInputs: new Set(),
-          });
+          readiness.set(projectId, createReadinessEntry(projectId));
         }
         const projectReadiness = readiness.get(projectId);
         projectReadiness.materialCount += 1;
-        const hasStock = typeof material.stockAvailable === 'number' && material.stockAvailable > 0;
-        const hasMapping = Boolean(material.itemType?._id);
 
-        const { totalUsage } = computeUsageFromUpdateRecords(
-          material.updateRecord,
+        const { averageDailyUsage, daysUntilStockOut, missingInputs } = evaluateMaterialReadiness(
+          material,
           thirtyDaysAgo,
           now,
         );
-        const { averageDailyUsage, daysUntilStockOut } = computeAverageDailyAndDaysOut(
-          material,
-          totalUsage,
+        missingInputs.forEach((input) => projectReadiness.missingInputs.add(input));
+        if (missingInputs.length > 0) continue;
+
+        projectReadiness.readyMaterialCount += 1;
+        stockOutRiskData.push(
+          buildStockOutRiskItem(material, averageDailyUsage, daysUntilStockOut),
         );
-
-        // Readiness uses the same inputs and usage calculation as the chart.
-        const hasUsage = averageDailyUsage > 0;
-        if (!hasMapping) projectReadiness.missingInputs.add('Material type mapping is missing.');
-        if (!hasStock) projectReadiness.missingInputs.add('Positive available stock is missing.');
-        if (!hasUsage) {
-          projectReadiness.missingInputs.add(
-            'Usage data is missing: record consumption within the last 30 days or total stock used.',
-          );
-        }
-        if (!hasMapping || !hasStock || !hasUsage) continue;
-
-        if (daysUntilStockOut >= 0 && daysUntilStockOut < SENTINEL_NO_USAGE_DATA) {
-          projectReadiness.readyMaterialCount += 1;
-          stockOutRiskData.push(
-            buildStockOutRiskItem(material, averageDailyUsage, daysUntilStockOut),
-          );
-        } else {
-          projectReadiness.missingInputs.add(
-            'An estimate is outside the chart range of 0–998 days.',
-          );
-        }
       }
 
       stockOutRiskData.sort((a, b) => {
@@ -840,17 +853,10 @@ const bmMaterialsController = function (BuildingMaterial) {
       });
 
       if (includeReadiness === 'true') {
-        const projectReadiness = Array.from(readiness.values()).map((project) => {
-          let status = 'Partial';
-          if (project.materialCount === 0) {
-            status = 'Not Configured';
-            project.missingInputs.add('No materials are mapped to this project.');
-          } else if (project.readyMaterialCount === project.materialCount) {
-            status = 'Ready';
-          }
-          return { ...project, status, missingInputs: Array.from(project.missingInputs) };
+        return res.status(200).json({
+          chartData: stockOutRiskData,
+          readiness: Array.from(readiness.values(), formatProjectReadiness),
         });
-        return res.status(200).json({ chartData: stockOutRiskData, readiness: projectReadiness });
       }
       return res.status(200).json(stockOutRiskData);
     } catch (err) {
