@@ -7,6 +7,8 @@ const StudentGroup = require('../models/studentGroup');
 const StudentGroupMember = require('../models/studentGroupMember');
 require('../models/intermediateTask');
 
+const HTTP_CONFLICT = 409;
+
 const toObjectId = (value) => {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -225,9 +227,35 @@ const educationTaskController = () => {
         }
       }
 
+      // Skip students who already have this task (same name, lesson, type and atoms),
+      // so a double click or a repeated group assignment doesn't create duplicates.
+      const atomKey = (ids) => (ids || []).map(String).sort().join(',');
+      const requestedAtoms = atomKey(atomIds);
+      const taskName = name.trim();
+      const existingTasks = await EducationTask.find({
+        name: taskName,
+        lessonPlanId,
+        type,
+        studentId: { $in: targetStudents },
+      }).select('studentId atomIds');
+      const alreadyAssigned = new Set(
+        existingTasks
+          .filter((task) => atomKey(task.atomIds) === requestedAtoms)
+          .map((task) => String(task.studentId)),
+      );
+      const newStudents = targetStudents.filter((id) => !alreadyAssigned.has(String(id)));
+      const skippedStudents = targetStudents.filter((id) => alreadyAssigned.has(String(id)));
+
+      if (!newStudents.length) {
+        return res.status(HTTP_CONFLICT).json({
+          error: 'This task is already assigned to the selected student(s)',
+          skipped_students: skippedStudents,
+        });
+      }
+
       // Insert tasks
-      const tasksToInsert = targetStudents.map((id) => ({
-        name: name.trim(),
+      const tasksToInsert = newStudents.map((id) => ({
+        name: taskName,
         suggestedTotalHours,
         loggedHours: 0,
         lessonPlanId,
@@ -254,6 +282,7 @@ const educationTaskController = () => {
         message: 'Tasks created successfully',
         tasks: populatedTasks,
         group_name: groupName,
+        skipped_students: skippedStudents,
       });
     } catch (err) {
       console.error('Error creating tasks:', err);
