@@ -2,7 +2,9 @@ const express = require('express');
 const mongoose = require('mongoose');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const LegacyEquipment = require('../../../models/bmdashboard/buildingEquipment');
 const { buildingEquipment } = require('../../../models/bmdashboard/buildingInventoryItem');
+const equipmentUpdateRecordFields = require('../../../models/bmdashboard/equipmentUpdateRecordFields');
 const equipmentRouter = require('../../../routes/bmdashboard/bmEquipmentRouter');
 
 describe('equipment status with the active discriminator schema', () => {
@@ -163,5 +165,36 @@ describe('equipment status with the active discriminator schema', () => {
     expect(second.updateRecord[0].date.getTime()).toBeGreaterThan(
       first.updateRecord[0].date.getTime(),
     );
+  });
+
+  it('keeps update history compatible across both models while preserving subdocument ids', () => {
+    const history = { ...body, createdBy: userId, imageUrl: 'https://example.test/tool.png' };
+    const legacy = new LegacyEquipment({ updateRecord: [history, { condition: 'Good' }] });
+    const active = new Equipment({ updateRecord: [history, { condition: 'Good' }] });
+
+    [legacy, active].forEach((model) => {
+      expect(model.validateSync()).toBeUndefined();
+      expect(model.updateRecord[0].toObject()).toMatchObject(history);
+      expect(model.updateRecord[0].date).toBeInstanceOf(Date);
+      expect(model.updateRecord[1].statusLabel).toBeUndefined();
+      expect(model.schema.path('updateRecord').schema.path('createdBy').options.ref).toBe(
+        'userProfile',
+      );
+      model.updateRecord[0].statusLabel = 'Unknown';
+      expect(model.validateSync().errors['updateRecord.0.statusLabel']).toBeDefined();
+    });
+
+    expect(legacy.updateRecord[0]._id).toBeUndefined();
+    expect(active.updateRecord[0]._id).toBeDefined();
+  });
+
+  it('creates independent update field definitions for each schema', () => {
+    const first = equipmentUpdateRecordFields();
+    const second = equipmentUpdateRecordFields();
+    first.statusLabel.enum.push('Temporary');
+    first.createdBy.ref = 'OtherModel';
+
+    expect(second.statusLabel.enum).not.toContain('Temporary');
+    expect(second.createdBy.ref).toBe('userProfile');
   });
 });
