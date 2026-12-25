@@ -1,12 +1,9 @@
 const LessonPlanDraft = require('../models/lessonPlanDraft');
 const { hasPermission } = require('../utilities/permissions');
 
-// Matches the case-variant convention used elsewhere (e.g. taskCommentController.js).
-// NOTE: hasPermission() cannot be used for the student check below because no
-// 'Student' Role document currently exists in this database, so any
-// hasPermission(studentRequestor, ...) call would always resolve to false.
-// This mirrors the same constraint already worked around in taskCommentController.js.
-const studentRoles = ['student', 'Student'];
+// Submitting a draft is open to any logged-in user, saved under their own ID. There is no
+// 'Student' role in the database, so a role check here blocked every real account. A draft has
+// no effect until someone with the reviewLessonPlanDrafts permission approves it.
 
 /**
  * POST /student/lesson-plan-drafts
@@ -18,10 +15,6 @@ exports.createLessonPlanDraft = async (req, res) => {
 
     if (!requestor?.requestorId) {
       return res.status(401).json({ message: 'Authentication required' });
-    }
-
-    if (!studentRoles.includes(requestor.role)) {
-      return res.status(403).json({ message: 'Only students can submit a lesson plan draft' });
     }
 
     const { goals, topics, suggestedTasks } = req.body;

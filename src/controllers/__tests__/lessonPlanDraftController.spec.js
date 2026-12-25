@@ -89,13 +89,21 @@ describe('createLessonPlanDraft', () => {
     expect(res.status).toHaveBeenCalledWith(401);
   });
 
-  test('returns 403 when requestor is not a student', async () => {
+  test('lets any logged-in user submit a draft under their own ID', async () => {
+    // There is no 'Student' role in the database, so submission is not limited by role
+    LessonPlanDraft.create.mockResolvedValue({
+      _id: 'draft-2',
+      studentId: educatorRequestor.requestorId,
+    });
     const req = { body: { requestor: educatorRequestor, topics: ['Math'] } };
     const res = mockRes();
 
     await controller.createLessonPlanDraft(req, res);
 
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(LessonPlanDraft.create).toHaveBeenCalledWith(
+      expect.objectContaining({ studentId: educatorRequestor.requestorId, topics: ['Math'] }),
+    );
+    expect(res.status).toHaveBeenCalledWith(201);
   });
 
   test('returns 400 when no topics are selected', async () => {
