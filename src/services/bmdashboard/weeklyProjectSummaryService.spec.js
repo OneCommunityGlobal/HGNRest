@@ -543,7 +543,7 @@ describe('weeklyProjectSummaryService', () => {
     });
   });
 
-  test('material aggregation uses updateRecord and approved purchaseRecord date ranges', async () => {
+  test('material aggregation includes approved and received purchases within date ranges', async () => {
     mockAggregates();
 
     await getWeeklyProjectSummaryProjectStatus({
@@ -570,7 +570,7 @@ describe('weeklyProjectSummaryService', () => {
         { $unwind: '$purchaseRecord' },
         {
           $match: expect.objectContaining({
-            'purchaseRecord.status': 'Approved',
+            'purchaseRecord.status': { $in: ['Approved', 'Received'] },
             'purchaseRecord.date': expect.objectContaining({
               $gte: expect.any(Date),
               $lte: expect.any(Date),

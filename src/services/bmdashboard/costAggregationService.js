@@ -30,7 +30,7 @@ function calculateProjectLaborCost(project, hourlyRate = DEFAULT_HOURLY_RATE) {
  * @param {Array} inventoryDocs - Array of buildingMaterial or buildingTool documents
  * @returns {Map<string, number>} Map of ISO date string → summed cost for that date
  */
-function aggregateApprovedPurchasesByDate(inventoryDocs) {
+function aggregateApprovedPurchasesByDate(inventoryDocs, includeReceived = false) {
   const costsByDate = new Map();
 
   inventoryDocs.forEach((doc) => {
@@ -38,7 +38,7 @@ function aggregateApprovedPurchasesByDate(inventoryDocs) {
 
     doc.purchaseRecord.forEach((record) => {
       const status = (record.status || '').trim().toLowerCase();
-      if (status !== 'approved') return;
+      if (status !== 'approved' && !(includeReceived && status === 'received')) return;
 
       const quantity = record.quantity || 0;
       const unitPrice = record.unitPrice || 0;
@@ -148,7 +148,7 @@ async function runCostAggregation(projectIds) {
 
         // --- Materials ---
         const materials = await BuildingMaterial.find({ project: projectId });
-        const materialCostsByDate = aggregateApprovedPurchasesByDate(materials);
+        const materialCostsByDate = aggregateApprovedPurchasesByDate(materials, true);
         if (materialCostsByDate.size > 0) {
           projectOps.push(
             ...buildUpsertOps(

@@ -22,13 +22,13 @@ module.exports = () => ({
         return res.json(cachedData);
       }
 
-      const costs = await getMaterialPurchaseCostByProject({
-        projectIds: projectId ? normalizedIds.split(',') : undefined,
-      });
-      const data = costs.map(({ project, totalCost }) => ({
-        project,
-        totalCostK: totalCost / COST_IN_THOUSANDS,
-      }));
+const costs = await getMaterialPurchaseCostByProject({
+  projectIds: projectId ? normalizedIds.split(',') : undefined,
+});
+const data = costs.map(({ project, totalCost }) => ({
+  project,
+  totalCostK: totalCost / COST_IN_THOUSANDS,
+}));
       cache.set(cacheKey, data);
       res.status(200).json(data);
     } catch (err) {

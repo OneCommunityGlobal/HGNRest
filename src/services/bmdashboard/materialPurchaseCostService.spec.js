@@ -18,10 +18,12 @@ describe('materialPurchaseCostService.getMaterialPurchaseCostByProject', () => {
     BuildingMaterial.aggregate.mockResolvedValue([]);
   });
 
-  it('only counts approved purchases when no filters are given', async () => {
+  it('counts approved and received purchases when no filters are given', async () => {
     await getMaterialPurchaseCostByProject();
 
-    expect(getMatchStage()).toEqual({ 'purchaseRecord.status': 'Approved' });
+    expect(getMatchStage()).toEqual({
+      'purchaseRecord.status': { $in: ['Approved', 'Received'] },
+    });
   });
 
   it('filters by the given projects', async () => {

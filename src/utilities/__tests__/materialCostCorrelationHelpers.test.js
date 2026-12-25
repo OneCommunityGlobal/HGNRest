@@ -274,7 +274,9 @@ describe('materialCostCorrelationHelpers', () => {
 
         expect(result).toEqual(earliestDate);
         const purchaseCall = mockBuildingMaterial.aggregate.mock.calls[1][0];
-        expect(purchaseCall[2].$match['purchaseRecord.status']).toBe('Approved');
+        expect(purchaseCall[2].$match['purchaseRecord.status']).toEqual({
+          $in: ['Approved', 'Received'],
+        });
       });
 
       it('should return null when only pending purchaseRecords exist', async () => {
@@ -286,14 +288,16 @@ describe('materialCostCorrelationHelpers', () => {
         expect(result).toBeNull();
       });
 
-      it('should only count approved records', async () => {
+      it('should only count approved and received records', async () => {
         mockAggregateExec.mockResolvedValueOnce([]);
         mockAggregateExec.mockResolvedValueOnce([]);
 
         await getEarliestRelevantMaterialDate([], [], mockBuildingMaterial);
 
         const purchaseCall = mockBuildingMaterial.aggregate.mock.calls[1][0];
-        expect(purchaseCall[2].$match['purchaseRecord.status']).toBe('Approved');
+        expect(purchaseCall[2].$match['purchaseRecord.status']).toEqual({
+          $in: ['Approved', 'Received'],
+        });
       });
     });
 
@@ -565,7 +569,9 @@ describe('materialCostCorrelationHelpers', () => {
         await aggregateMaterialCost(mockBuildingMaterial, DEFAULT_FILTERS, DEFAULT_DATE_RANGE);
 
         const pipeline = mockBuildingMaterial.aggregate.mock.calls[0][0];
-        expect(pipeline[2].$match['purchaseRecord.status']).toBe('Approved');
+        expect(pipeline[2].$match['purchaseRecord.status']).toEqual({
+          $in: ['Approved', 'Received'],
+        });
       });
 
       it('should verify $group stage with cost calculation', async () => {
@@ -584,13 +590,15 @@ describe('materialCostCorrelationHelpers', () => {
     });
 
     describe('Status Filtering', () => {
-      it('should only include Approved status', async () => {
+      it('should include Approved and Received statuses', async () => {
         mockAggregateExec.mockResolvedValue([]);
 
         await aggregateMaterialCost(mockBuildingMaterial, DEFAULT_FILTERS, DEFAULT_DATE_RANGE);
 
         const pipeline = mockBuildingMaterial.aggregate.mock.calls[0][0];
-        expect(pipeline[2].$match['purchaseRecord.status']).toBe('Approved');
+        expect(pipeline[2].$match['purchaseRecord.status']).toEqual({
+          $in: ['Approved', 'Received'],
+        });
       });
     });
 
