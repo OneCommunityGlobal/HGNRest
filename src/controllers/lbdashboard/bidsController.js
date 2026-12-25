@@ -7,6 +7,7 @@ const Listings = require('../../models/lbdashboard/listings');
 const BidDeadlines = require('../../models/lbdashboard/bidDeadline');
 const { getIO } = require('../../sockets/BiddingService/connServer');
 const emailSender = require('../../utilities/emailSender');
+const logger = require('../../startup/logger');
 const paymentController = require('./paymentsController');
 
 const paymentControllerInstance = paymentController(Payments);
@@ -596,7 +597,19 @@ const bidsController = function (Bids) {
         if (res.headersSent) return;
         return res.status(500).json({ success: false, error: orderCap?.error });
       }
-      await postPaymentStatusWithoutCard('PAYMENT.CAPTURE.COMPLETED', req);
+      const paymentUpdate = await postPaymentStatusWithoutCard(
+        'PAYMENT.CAPTURE.COMPLETED',
+        'A',
+        req.body?.authorId,
+      );
+      // PayPal has already taken the money, so still answer 200. Log it so the record can be fixed.
+      if (paymentUpdate.status !== 200) {
+        logger.logException(
+          new Error(`Payment captured but its record was not updated: ${paymentUpdate.error}`),
+          'bidsController.orderCapture',
+          { authorizationId: req.body?.authorId },
+        );
+      }
       return res.status(200).json({ success: true, data: orderCap.data });
     } catch (error) {
       return res.status(500).json({

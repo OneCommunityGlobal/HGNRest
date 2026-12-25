@@ -8,20 +8,34 @@ const {
   resolvePrsNeeded,
   summariseWeeks,
   mongoWeekOf,
+  getCurrentWeekReviews,
+  reconcileWeeklyReviewCounts,
+  resolveTotalReviews,
 } = require('../helpers/promotionEligibilityHelper');
 const { DEFAULT_REVIEWER_GROUPS, isReviewerInGroup } = require('../helpers/reviewerGroupHelper');
 const { placeReviewer, isPlaceableTeam } = require('../helpers/teamPlacementHelper');
 const {
   PR_RATINGS,
+  QUALIFYING_REVIEW_RATINGS,
   normalisePrNumber,
   extractPrNumbersFromSummary,
   isValidRating,
   groupEntriesByWeek,
+  resolvePrEntryWeek,
 } = require('../helpers/prEntryHelper');
+const {
+  TEAM_LEADER_ROLES,
+  formatWeeklyPRs,
+  resolveTeamLeaderNames,
+} = require('../helpers/promotionPendingHelper');
+const PromotionDetail = require('../models/promotionDetail');
+const FormResponse = require('../models/hgnFormResponse');
 
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 const PROMOTED_ROLE = 'Promoted Reviewer';
+
+const PENDING_EXCLUDED_ROLES = ['Owner', 'Administrator', PROMOTED_ROLE];
 
 /**
  * Upper bound on a single bulk PR entries read. The active table is about
@@ -29,6 +43,89 @@ const PROMOTED_ROLE = 'Promoted Reviewer';
  * produced.
  */
 const MAX_REVIEWERS_PER_READ = 2000;
+
+const toValidObjectIds = (ids) =>
+  (ids || [])
+    .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => mongoose.Types.ObjectId(id));
+
+const upsertPendingPromotionDetails = async (rows) => {
+  if (!rows.length) return;
+  await PromotionDetail.bulkWrite(
+    rows.map((row) => ({
+      updateOne: {
+        filter: { _id: row.reviewerId },
+        update: {
+          $set: {
+            reviewerName: row.prReviewer,
+            teamCode: row.teamCode,
+            teamReviewerName: row.teamLeaderName,
+            weeklyPRs: row.weeklyPRs,
+          },
+        },
+        upsert: true,
+      },
+    })),
+    { ordered: false },
+  );
+};
+
+const buildHistoryRows = (weeklyCounts, currentWeek, prsNeeded) =>
+  weeklyCounts
+    .filter((entry) => !(entry.year === currentWeek.year && entry.week === currentWeek.week))
+    .slice()
+    .reverse()
+    .map((entry) => ({
+      year: entry.year,
+      week: entry.week,
+      reviewCount: entry.reviewCount,
+      belowRequirement: prsNeeded > 0 && entry.reviewCount < prsNeeded,
+    }));
+
+const buildEligibilityDataEntry = ({
+  user,
+  existingRecord,
+  weeklyCounts,
+  totalReviews,
+  currentWeek,
+  now,
+}) => {
+  const pledgedHours = user.weeklycommittedHours || 0;
+  const { prsNeeded, prsNeededSource, committedHoursChanged } = resolvePrsNeeded({
+    committedHours: pledgedHours,
+    existingRecord,
+  });
+
+  const { successfulWeeks, remainingWeeks, weeklyRequirementsMet } = summariseWeeks({
+    weeklyCounts,
+    prsNeeded,
+    currentWeek,
+  });
+  const currentWeekReviews = getCurrentWeekReviews(weeklyCounts, currentWeek);
+  const history = buildHistoryRows(weeklyCounts, currentWeek, prsNeeded);
+  const isNewMember = now - new Date(user.createdDate) <= ONE_WEEK_MS;
+
+  return {
+    reviewerId: user._id,
+    reviewerName: `${user.firstName} ${user.lastName}`,
+    pledgedHours,
+    requiredPRs: prsNeeded,
+    prsNeeded,
+    prsNeededSource,
+    committedHoursChanged,
+    totalReviews,
+    currentWeek: { year: currentWeek.year, week: currentWeek.week },
+    currentWeekReviews,
+    reviewsThisWeek: currentWeekReviews,
+    history,
+    successfulWeeks,
+    remainingWeeks,
+    isNewMember,
+    weeklyRequirementsMet,
+    isPromoted: user.role === PROMOTED_ROLE,
+    calculatedAt: now,
+  };
+};
 
 /**
  * `Team` and `HgnFormResponses` are optional and only used by the promotion
@@ -46,31 +143,39 @@ const promotionEligibilityController = function (
   PromotionPrEntry,
 ) {
   /**
-   * How many PRs a reviewer reviewed in each week they logged review work.
+   * Batched per-reviewer, per-week review task counts across `userIds`.
    *
-   * The spec counts weeks where the reviewer "met or exceeded PR requirement",
-   * so this has to be a count of reviews, not the hours the old version summed.
-   * Actual PR review records exist (`pullRequestReview`) but store GitHub's
-   * numeric account id, which cannot be joined to an HGN profile yet, so the
-   * count stays on the same review-task proxy the rest of this page uses: one
-   * review task worked on in a week counts as one PR reviewed that week.
-   * `$addToSet` rather than a plain count, so several time entries against the
-   * same task in one week are still one review.
+   * One review task worked on in a week counts as one PR reviewed that week
+   * (`$addToSet` deduplicates multiple time entries against the same task in
+   * the same week). Grouped by `personId`, `year`, and `week` in a single
+   * aggregation so loading the dashboard does not issue O(N) queries.
    *
-   * Grouped by year as well as week. `$week` alone repeats every year, which
-   * would have folded the same week number from different years together.
-   *
-   * @returns {Promise<Array<{year: number, week: number, reviewCount: number}>>} newest first
+   * @param {Array<mongoose.Types.ObjectId|string>} userIds
+   * @returns {Promise<Map<string, Array<{year: number, week: number, reviewCount: number}>>>}
    */
-  const weeklyReviewCounts = async (userId) =>
-    TimeEntry.aggregate([
-      { $match: { personId: mongoose.Types.ObjectId(userId), isTangible: true } },
+  const weeklyReviewCountsByUserIds = async (userIds) => {
+    const objectIds = toValidObjectIds(userIds);
+
+    const countsByUserId = new Map();
+    if (!objectIds.length || !TimeEntry || typeof TimeEntry.aggregate !== 'function') {
+      return countsByUserId;
+    }
+
+    const rows = await TimeEntry.aggregate([
+      {
+        $match: {
+          personId: { $in: objectIds },
+          isTangible: true,
+          taskId: { $ne: null },
+        },
+      },
       { $lookup: { from: 'tasks', localField: 'taskId', foreignField: '_id', as: 'taskInfo' } },
       { $unwind: '$taskInfo' },
       { $match: { 'taskInfo.taskName': { $regex: /review|pr/i } } },
       {
         $group: {
           _id: {
+            personId: '$personId',
             year: { $year: { $toDate: '$dateOfWork' } },
             week: { $week: { $toDate: '$dateOfWork' } },
           },
@@ -80,13 +185,209 @@ const promotionEligibilityController = function (
       {
         $project: {
           _id: 0,
+          personId: '$_id.personId',
           year: '$_id.year',
           week: '$_id.week',
           reviewCount: { $size: '$reviewedTaskIds' },
         },
       },
-      { $sort: { year: -1, week: -1 } },
+      { $sort: { personId: 1, year: -1, week: -1 } },
     ]);
+
+    rows.forEach((row) => {
+      const resolvedId = row.personId || (objectIds.length === 1 ? objectIds[0] : null);
+      if (!resolvedId) return;
+      const key = String(resolvedId);
+      const list = countsByUserId.get(key) || [];
+      list.push({
+        year: row.year,
+        week: row.week,
+        reviewCount: row.reviewCount,
+      });
+      countsByUserId.set(key, list);
+    });
+
+    return countsByUserId;
+  };
+
+  /**
+   * Batched completed review-task counts per user from `Task`, falling back to
+   * `countDocuments` when a test double does not expose `Task.aggregate`.
+   *
+   * @param {Array<mongoose.Types.ObjectId|string>} userIds
+   * @returns {Promise<Map<string, number>>}
+   */
+  const taskReviewCountsByUserIds = async (userIds) => {
+    const objectIds = toValidObjectIds(userIds);
+    if (!objectIds.length || !Task) return new Map();
+
+    if (typeof Task.aggregate === 'function') {
+      const rows = await Task.aggregate([
+        {
+          $match: {
+            taskName: { $regex: /review|pr/i },
+            resources: { $elemMatch: { userID: { $in: objectIds }, completedTask: true } },
+          },
+        },
+        { $unwind: '$resources' },
+        {
+          $match: {
+            'resources.userID': { $in: objectIds },
+            'resources.completedTask': true,
+          },
+        },
+        { $group: { _id: { userID: '$resources.userID', taskId: '$_id' } } },
+        { $group: { _id: '$_id.userID', totalReviews: { $sum: 1 } } },
+      ]);
+      return new Map(rows.map((row) => [String(row._id), row.totalReviews]));
+    }
+
+    if (typeof Task.countDocuments === 'function') {
+      const pairs = await Promise.all(
+        objectIds.map(async (id) => [
+          String(id),
+          await Task.countDocuments({
+            resources: { $elemMatch: { userID: id, completedTask: true } },
+            taskName: { $regex: /review|pr/i },
+          }),
+        ]),
+      );
+      return new Map(pairs);
+    }
+
+    return new Map();
+  };
+
+  /**
+   * Batched per-reviewer, per-week qualifying PR review counts from
+   * `PromotionPrEntry` for weeks that have at least one rated entry up through
+   * `currentWeek`.
+   *
+   * @param {Array<mongoose.Types.ObjectId|string>} userIds
+   * @param {{year: number, week: number}} currentWeek
+   * @returns {Promise<Map<string, Array<{year: number, week: number, reviewCount: number}>>>}
+   */
+  const gradedPrEntryCountsByUserIds = async (userIds, currentWeek) => {
+    const countsByUserId = new Map();
+    if (!PromotionPrEntry || typeof PromotionPrEntry.aggregate !== 'function') {
+      return countsByUserId;
+    }
+
+    const objectIds = toValidObjectIds(userIds);
+    if (!objectIds.length) {
+      return countsByUserId;
+    }
+
+    const rows = await PromotionPrEntry.aggregate([
+      {
+        $match: {
+          reviewerId: { $in: objectIds },
+          rating: { $ne: null },
+          $or: [
+            { year: { $lt: currentWeek.year } },
+            { year: currentWeek.year, week: { $lte: currentWeek.week } },
+          ],
+        },
+      },
+      {
+        $group: {
+          _id: { reviewerId: '$reviewerId', year: '$year', week: '$week' },
+          reviewCount: {
+            $sum: { $cond: [{ $in: ['$rating', QUALIFYING_REVIEW_RATINGS] }, 1, 0] },
+          },
+        },
+      },
+      {
+        $project: {
+          _id: 0,
+          reviewerId: '$_id.reviewerId',
+          year: '$_id.year',
+          week: '$_id.week',
+          reviewCount: 1,
+        },
+      },
+      { $sort: { reviewerId: 1, year: -1, week: -1 } },
+    ]);
+
+    rows.forEach((row) => {
+      const resolvedId = row.reviewerId || row._id?.reviewerId;
+      if (!resolvedId) return;
+      const key = String(resolvedId);
+      const list = countsByUserId.get(key) || [];
+      list.push({
+        year: row.year ?? row._id?.year,
+        week: row.week ?? row._id?.week,
+        reviewCount: row.reviewCount,
+      });
+      countsByUserId.set(key, list);
+    });
+
+    return countsByUserId;
+  };
+
+  /**
+   * Reconcile task-based weekly reviews with graded `PromotionPrEntry` reviews
+   * for all `userIds` in bulk.
+   */
+  const reconciledReviewsByUserIds = async (userIds, currentWeek, includeTaskTotals = false) => {
+    const [taskWeeklyByUserId, gradedWeeklyByUserId, taskTotalsByUserId] = await Promise.all([
+      weeklyReviewCountsByUserIds(userIds),
+      gradedPrEntryCountsByUserIds(userIds, currentWeek),
+      includeTaskTotals ? taskReviewCountsByUserIds(userIds) : Promise.resolve(new Map()),
+    ]);
+
+    const byUserId = new Map();
+    (userIds || []).forEach((userId) => {
+      const key = String(userId);
+      const reconciled = reconcileWeeklyReviewCounts({
+        taskWeeklyCounts: taskWeeklyByUserId.get(key) || [],
+        gradedWeeklyCounts: gradedWeeklyByUserId.get(key) || [],
+        currentWeek,
+      });
+      const totalReviews = includeTaskTotals
+        ? resolveTotalReviews({
+            taskTotalReviews: taskTotalsByUserId.get(key) || 0,
+            gradedTotalReviews: reconciled.gradedTotalReviews,
+            ungradedTaskReviews: reconciled.ungradedTaskReviews,
+          })
+        : 0;
+      byUserId.set(key, {
+        weeklyCounts: reconciled.weeklyCounts,
+        totalReviews,
+      });
+    });
+
+    return byUserId;
+  };
+
+  const persistEligibilitySnapshots = async (eligibilityData) => {
+    if (!eligibilityData.length || !PromotionEligibility) return;
+
+    if (typeof PromotionEligibility.bulkWrite === 'function') {
+      await PromotionEligibility.bulkWrite(
+        eligibilityData.map((dataEntry) => ({
+          updateOne: {
+            filter: { reviewerId: dataEntry.reviewerId },
+            update: { $set: dataEntry },
+            upsert: true,
+          },
+        })),
+        { ordered: false },
+      );
+      return;
+    }
+
+    if (typeof PromotionEligibility.findOneAndUpdate === 'function') {
+      await Promise.all(
+        eligibilityData.map((dataEntry) =>
+          PromotionEligibility.findOneAndUpdate({ reviewerId: dataEntry.reviewerId }, dataEntry, {
+            upsert: true,
+            new: true,
+          }),
+        ),
+      );
+    }
+  };
 
   /**
    * Resolve the "Review for This Week" group the caller asked to see.
@@ -106,7 +407,8 @@ const promotionEligibilityController = function (
   };
 
   const getPromotionEligibilityData = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view promotion eligibility data.');
     }
 
@@ -115,12 +417,13 @@ const promotionEligibilityController = function (
       // same "now" and two rows cannot land on different sides of a week
       // boundary partway through the loop.
       const now = new Date();
+      const requestedGroupKey = req.body?.groupKey ?? req.query?.groupKey;
 
       // `undefined` means the key was supplied but matches nothing, which is a
       // stale dropdown on the client rather than a request for the whole table.
-      const group = await resolveRequestedGroup(req.body.groupKey);
+      const group = await resolveRequestedGroup(requestedGroupKey);
       if (group === undefined) {
-        return res.status(400).send(`No reviewer group with key: ${req.body.groupKey}`);
+        return res.status(400).send(`No reviewer group with key: ${requestedGroupKey}`);
       }
 
       // Promoted reviewers leave the lettered groups but stay under All
@@ -131,12 +434,19 @@ const promotionEligibilityController = function (
       // keeps the exact behaviour the current page already has, so nothing
       // that exists today changes until the frontend opts in.
       const excludedRoles =
-        req.body.groupKey === 'all'
+        requestedGroupKey === 'all'
           ? ['Owner', 'Administrator']
           : ['Owner', 'Administrator', PROMOTED_ROLE];
 
+      // Only include users who have completed the questionnaire.
+      const questionnaireResponses = await FormResponse.find({}, 'user_id').lean();
+      const questionnaireUserIds = questionnaireResponses
+        .map((response) => response.user_id)
+        .filter(Boolean);
+
       const users = await UserProfile.find(
         {
+          _id: { $in: questionnaireUserIds },
           isActive: true,
           role: { $nin: excludedRoles },
         },
@@ -144,105 +454,39 @@ const promotionEligibilityController = function (
       ).lean();
 
       // Group membership is derived from the reviewer's name rather than stored,
-      // so the filter happens here in memory. Doing it before the per-reviewer
-      // queries below matters: those run one aggregation and one count each, so
-      // a narrow group does proportionally less database work.
+      // so the filter happens here in memory before the batched review queries:
+      // each query runs one aggregate for the whole scoped set rather than one
+      // per reviewer.
       const scopedUsers = group ? users.filter((user) => isReviewerInGroup(user, group)) : users;
+      const scopedUserIds = scopedUsers.map((user) => user._id);
+      const currentWeek = mongoWeekOf(now);
 
-      // Existing records are read up front, in one query rather than one per
-      // user, because PRs Needed has to know the previously calculated hours to
-      // detect a change and whether an Owner has overridden the figure.
-      const existingRecords = await PromotionEligibility.find(
-        { reviewerId: { $in: scopedUsers.map((user) => user._id) } },
-        'reviewerId pledgedHours prsNeededOverride',
-      ).lean();
+      const [existingRecords, reviewsByUserId] = await Promise.all([
+        PromotionEligibility.find(
+          { reviewerId: { $in: scopedUserIds } },
+          'reviewerId pledgedHours prsNeededOverride',
+        ).lean(),
+        reconciledReviewsByUserIds(scopedUserIds, currentWeek, true),
+      ]);
+
       const recordsByReviewerId = new Map(
-        existingRecords.map((record) => [record.reviewerId.toString(), record]),
+        existingRecords.map((record) => [String(record.reviewerId), record]),
       );
 
-      // Refactor: Use map and Promise.all for concurrent processing
-      const eligibilityPromises = scopedUsers.map(async (user) => {
-        const pledgedHours = user.weeklycommittedHours || 0;
-        const { prsNeeded, prsNeededSource, committedHoursChanged } = resolvePrsNeeded({
-          committedHours: pledgedHours,
-          existingRecord: recordsByReviewerId.get(user._id.toString()) || null,
-        });
-
-        const totalReviews = await Task.countDocuments({
-          resources: { $elemMatch: { userID: user._id, completedTask: true } },
-          taskName: { $regex: /review|pr/i },
-        });
-
-        const weeklyCounts = await weeklyReviewCounts(user._id);
-        const currentWeek = mongoWeekOf(now);
-
-        const { successfulWeeks, remainingWeeks, weeklyRequirementsMet } = summariseWeeks({
-          weeklyCounts,
-          prsNeeded,
+      const eligibilityData = scopedUsers.map((user) => {
+        const key = String(user._id);
+        const userReviews = reviewsByUserId.get(key) || { weeklyCounts: [], totalReviews: 0 };
+        return buildEligibilityDataEntry({
+          user,
+          existingRecord: recordsByReviewerId.get(key) || null,
+          weeklyCounts: userReviews.weeklyCounts,
+          totalReviews: userReviews.totalReviews,
           currentWeek,
+          now,
         });
-
-        // The spec's History column: "the number reviewed each prior week. The
-        // number should be red if less than the number in PRs Needed. Should
-        // allow for unlimited tracking." So every week is returned, oldest
-        // first to read left to right, with the red decision precomputed so the
-        // frontend is not re-deriving the rule.
-        const history = weeklyCounts
-          .filter((entry) => !(entry.year === currentWeek.year && entry.week === currentWeek.week))
-          .slice()
-          .reverse()
-          .map((entry) => ({
-            year: entry.year,
-            week: entry.week,
-            reviewCount: entry.reviewCount,
-            belowRequirement: prsNeeded > 0 && entry.reviewCount < prsNeeded,
-          }));
-
-        // The spec splits the table into "New Members (joined <= 1 week ago)"
-        // and "Existing Members (older than a week)".
-        const isNewMember = now - new Date(user.createdDate) <= ONE_WEEK_MS;
-
-        const dataEntry = {
-          reviewerId: user._id,
-          reviewerName: `${user.firstName} ${user.lastName}`,
-          pledgedHours,
-          // `requiredPRs` is the field the current page reads. It carries the
-          // same value as `prsNeeded` so the rebuild can move across without a
-          // flag day, and is dropped once the frontend reads `prsNeeded`.
-          requiredPRs: prsNeeded,
-          prsNeeded,
-          prsNeededSource,
-          committedHoursChanged,
-          totalReviews,
-          // One entry per prior week, oldest first, for the History column.
-          history,
-          // Prior weeks in which the reviewer cleared `prsNeeded`. Exposed
-          // alongside `remainingWeeks` so the page can show the progress rather
-          // than only what is left.
-          successfulWeeks,
-          remainingWeeks,
-          isNewMember,
-          // Per the spec, whether the requirement is met "for the current
-          // period", meaning this week. It is no longer a synonym for being
-          // eligible to promote, which is `remainingWeeks === 0`.
-          weeklyRequirementsMet,
-          // Only ever true under All Members, since promoted reviewers are
-          // filtered out of every other view. The role is the source of truth.
-          isPromoted: user.role === PROMOTED_ROLE,
-          calculatedAt: now,
-        };
-
-        // Save/update the calculated data in the new collection concurrently
-        // This will still have await, but it's within a map callback, not a sequential loop that blocks subsequent iterations.
-        await PromotionEligibility.findOneAndUpdate({ reviewerId: user._id }, dataEntry, {
-          upsert: true,
-          new: true,
-        });
-
-        return dataEntry; // Return the data entry to be collected by Promise.all
       });
 
-      const eligibilityData = await Promise.all(eligibilityPromises); // Await all promises to resolve
+      await persistEligibilitySnapshots(eligibilityData);
 
       res.status(200).json(eligibilityData);
     } catch (error) {
@@ -435,7 +679,8 @@ const promotionEligibilityController = function (
    * the dropdown and the validation cannot drift apart.
    */
   const getPrRatings = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view promotion eligibility data.');
     }
     return res.status(200).json({ ratings: PR_RATINGS });
@@ -449,7 +694,8 @@ const promotionEligibilityController = function (
    * open to "the person with access", meaning anyone who can see the page.
    */
   const getPrEntries = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view promotion eligibility data.');
     }
     if (!PromotionPrEntry) {
@@ -463,7 +709,10 @@ const promotionEligibilityController = function (
 
     try {
       const entries = await PromotionPrEntry.find({ reviewerId }).sort({ addedAt: 1 }).lean();
-      return res.status(200).json({ weeks: groupEntriesByWeek(entries) });
+      return res.status(200).json({
+        weeks: groupEntriesByWeek(entries),
+        currentWeek: mongoWeekOf(new Date()),
+      });
     } catch (error) {
       logger.logException(error, { endpoint: 'getPrEntries', reviewerId });
       return res.status(500).send('Error fetching PR entries.');
@@ -488,7 +737,8 @@ const promotionEligibilityController = function (
    * an add or a rating change, when only one row needs refreshing.
    */
   const getPrEntriesForReviewers = async (req, res) => {
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view promotion eligibility data.');
     }
     if (!PromotionPrEntry) {
@@ -535,7 +785,10 @@ const promotionEligibilityController = function (
         reviewers[id] = { weeks: groupEntriesByWeek(reviewerEntries) };
       });
 
-      return res.status(200).json({ reviewers });
+      return res.status(200).json({
+        reviewers,
+        currentWeek: mongoWeekOf(new Date()),
+      });
     } catch (error) {
       logger.logException(error, {
         endpoint: 'getPrEntriesForReviewers',
@@ -572,25 +825,23 @@ const promotionEligibilityController = function (
     if (!normalised) {
       return res
         .status(400)
-        .send('prNumber must look like 1234, #1234, PR 1234, FE-1234 or a GitHub pull URL.');
+        .send(
+          'prNumber must be above 0 and look like 1234, #1234, PR 1234, FE-1234 or a GitHub pull URL.',
+        );
     }
 
     if (!isValidRating(rating)) {
       return res.status(400).send('rating must be one of the five options, or null.');
     }
 
-    // Both or neither, so a half-supplied week cannot silently land somewhere
-    // unexpected.
-    const hasYear = year !== undefined;
-    const hasWeek = week !== undefined;
-    if (hasYear !== hasWeek) {
-      return res.status(400).send('Send both year and week, or neither.');
+    const { target, error: weekError } = resolvePrEntryWeek({
+      year,
+      week,
+      currentWeek: mongoWeekOf(new Date()),
+    });
+    if (weekError) {
+      return res.status(400).send(weekError);
     }
-    if (hasYear && (!Number.isInteger(year) || !Number.isInteger(week) || week < 0 || week > 53)) {
-      return res.status(400).send('year must be a whole number and week must be 0 to 53.');
-    }
-
-    const target = hasYear ? { year, week } : mongoWeekOf(new Date());
 
     try {
       const entry = await PromotionPrEntry.create({
@@ -658,6 +909,42 @@ const promotionEligibilityController = function (
     } catch (error) {
       logger.logException(error, { endpoint: 'updatePrEntryRating', payload: req.body });
       return res.status(500).send('Error updating PR rating.');
+    }
+  };
+
+  /**
+   * Remove one PR entry, so a wrong one can be taken off and added again.
+   *
+   * Same permission as adding one. Without this, a mistyped PR stays listed and
+   * the unique index turns every attempt to re-add it into a 409.
+   */
+  const deletePrEntry = async (req, res) => {
+    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+      return res.status(403).send('You are not authorized to edit promotion eligibility data.');
+    }
+    if (!PromotionPrEntry) {
+      return res.status(500).send('PR entries are unavailable on this deployment.');
+    }
+
+    const { entryId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(entryId)) {
+      return res.status(400).send(`Invalid entry ID: ${entryId}`);
+    }
+
+    try {
+      const deleted = await PromotionPrEntry.findByIdAndDelete(entryId);
+      if (!deleted) return res.status(404).send('No PR entry with that id.');
+
+      logger.logInfo(`PR entry ${entryId} (PR ${deleted.prNumber}) deleted`, {
+        action: 'deletePrEntry',
+        reviewerId: String(deleted.reviewerId),
+        deletedBy: req.body.requestor.requestorId,
+      });
+
+      return res.status(200).json(deleted);
+    } catch (error) {
+      logger.logException(error, { endpoint: 'deletePrEntry', entryId });
+      return res.status(500).send('Error deleting PR entry.');
     }
   };
 
@@ -745,6 +1032,111 @@ const promotionEligibilityController = function (
     } catch (error) {
       logger.logException(error, { endpoint: 'importPrEntriesFromSummary', reviewerId });
       return res.status(500).send('Error importing PR entries.');
+    }
+  };
+
+  /**
+   * Reviewers ready for the confirmation modal: remainingWeeks === 0 and not
+   * already a Promoted Reviewer. Returns the DisplayBox row shape and upserts
+   * PromotionDetail so GET /promotion-details/:id stops 404ing for those ids.
+   *
+   * POST (not GET) for the same requestor-in-body reason as the dashboard read.
+   */
+  const getPromotionPending = async (req, res) => {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
+      return res.status(403).send('You are not authorized to view pending promotions.');
+    }
+
+    try {
+      const now = new Date();
+      const currentWeek = mongoWeekOf(now);
+
+      const users = await UserProfile.find(
+        {
+          isActive: true,
+          role: { $nin: PENDING_EXCLUDED_ROLES },
+        },
+        '_id firstName lastName weeklycommittedHours teamCode role',
+      ).lean();
+
+      if (!users.length) {
+        return res.status(200).json([]);
+      }
+
+      const userIds = users.map((user) => user._id);
+      const [existingRecords, reviewsByUserId] = await Promise.all([
+        PromotionEligibility.find(
+          { reviewerId: { $in: userIds } },
+          'reviewerId pledgedHours prsNeededOverride',
+        ).lean(),
+        reconciledReviewsByUserIds(userIds, currentWeek, false),
+      ]);
+      const recordsByReviewerId = new Map(
+        existingRecords.map((record) => [String(record.reviewerId), record]),
+      );
+
+      const pendingUsers = users
+        .map((user) => {
+          const key = String(user._id);
+          const pledgedHours = user.weeklycommittedHours || 0;
+          const { prsNeeded } = resolvePrsNeeded({
+            committedHours: pledgedHours,
+            existingRecord: recordsByReviewerId.get(key) || null,
+          });
+          const weeklyCounts = reviewsByUserId.get(key)?.weeklyCounts || [];
+          const { remainingWeeks } = summariseWeeks({
+            weeklyCounts,
+            prsNeeded,
+            currentWeek,
+          });
+
+          return { user, weeklyCounts, remainingWeeks };
+        })
+        .filter((entry) => entry.remainingWeeks === 0);
+
+      const teamCodes = [
+        ...new Set(
+          pendingUsers
+            .map((entry) => entry.user.teamCode)
+            .filter((code) => typeof code === 'string' && code.trim() !== ''),
+        ),
+      ];
+
+      let leaderNameByCode = new Map();
+      if (teamCodes.length) {
+        const leaders = await UserProfile.find(
+          {
+            teamCode: { $in: teamCodes },
+            isActive: true,
+            role: { $in: TEAM_LEADER_ROLES },
+          },
+          'firstName lastName teamCode role',
+        ).lean();
+        leaderNameByCode = resolveTeamLeaderNames(leaders);
+      }
+
+      const rows = pendingUsers.map(({ user, weeklyCounts }) => {
+        const teamCode = user.teamCode || '';
+        const teamLeaderName = leaderNameByCode.get(teamCode) || '';
+        const weeklyPRs = formatWeeklyPRs(weeklyCounts);
+        const prReviewer = `${user.firstName} ${user.lastName}`.trim();
+
+        return {
+          reviewerId: user._id,
+          prReviewer,
+          teamCode,
+          teamLeaderName,
+          weeklyPRs,
+        };
+      });
+
+      await upsertPendingPromotionDetails(rows);
+
+      return res.status(200).json(rows);
+    } catch (error) {
+      logger.logException(error, { endpoint: 'getPromotionPending' });
+      return res.status(500).send('Error fetching pending promotions.');
     }
   };
 
@@ -907,12 +1299,14 @@ const promotionEligibilityController = function (
 
   return {
     getPromotionEligibilityData,
+    getPromotionPending,
     updatePrsNeeded,
     getPrRatings,
     getPrEntries,
     getPrEntriesForReviewers,
     addPrEntry,
     updatePrEntryRating,
+    deletePrEntry,
     importPrEntriesFromSummary,
     previewPromotions,
     promoteMembers,
