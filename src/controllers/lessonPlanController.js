@@ -132,7 +132,11 @@ const lessonPlanController = function () {
     }
     const pageSize = limit === undefined ? defaultPageSize : Number(limit);
     // Match lesson-plan editing access: educators see their own plans; admins/owners see all.
-    const filter = requestor.role === 'Educator' ? { createdBy: requestor.requestorId } : {};
+    // Convert validated IDs to BSON values; never pass request-derived objects into the filter.
+    const filter =
+      requestor.role === 'Educator'
+        ? { createdBy: new mongoose.Types.ObjectId(requestor.requestorId) }
+        : {};
     if (cursor) filter._id = { $gt: new mongoose.Types.ObjectId(cursor) };
     try {
       // Use the built-in _id index for ordering; the extra row detects another page without a count.
@@ -148,6 +152,8 @@ const lessonPlanController = function () {
         nextCursor: plans.length > pageSize ? String(items[items.length - 1]._id) : null,
       });
     } catch (error) {
+      // Retain server-side diagnostics while keeping database details out of the API response.
+      console.error('Unable to load lesson plans:', error);
       return res.status(500).json({ error: 'Unable to load lesson plans' });
     }
   };

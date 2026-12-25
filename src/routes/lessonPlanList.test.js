@@ -1,5 +1,6 @@
 /* eslint-disable import/order, import/newline-after-import */
 const express = require('express');
+const mongoose = require('mongoose');
 const request = require('supertest');
 jest.mock('../controllers/educatorController', () => () => ({
   assignTasks: jest.fn(),
@@ -54,6 +55,7 @@ beforeEach(() => {
   LessonPlan.find.mockReturnValue(query);
 });
 afterEach(() => {
+  jest.restoreAllMocks();
   expect(EducationTask.bulkWrite).not.toHaveBeenCalled();
   expect(LessonPlanLog.create).not.toHaveBeenCalled();
   expect(LessonPlan.findOneAndUpdate).not.toHaveBeenCalled();
@@ -64,7 +66,9 @@ describe('GET lesson-plan export options', () => {
     query.lean.mockResolvedValue([{ ...records[0], createdBy: creator, description: 'private' }]);
     const response = await request(appFor()).get(baseUrl).expect(200);
     expect(response.body).toEqual({ items: [records[0]], nextCursor: null });
-    expect(LessonPlan.find).toHaveBeenCalledWith({ createdBy: creator });
+    expect(LessonPlan.find).toHaveBeenCalledWith({
+      createdBy: new mongoose.Types.ObjectId(creator),
+    });
     expect(query.select).toHaveBeenCalledWith('_id title');
     expect(query.sort).toHaveBeenCalledWith({ _id: 1 });
     expect(query.hint).toHaveBeenCalledWith({ _id: 1 });
@@ -81,7 +85,9 @@ describe('GET lesson-plan export options', () => {
       .get(baseUrl)
       .query({ createdBy: records[0]._id, role: 'Owner' })
       .expect(200);
-    expect(LessonPlan.find).toHaveBeenCalledWith({ createdBy: creator });
+    expect(LessonPlan.find).toHaveBeenCalledWith({
+      createdBy: new mongoose.Types.ObjectId(creator),
+    });
   });
 
   test.each(['Student', 'Volunteer', 'Manager'])('rejects %s', async (role) => {
@@ -99,6 +105,21 @@ describe('GET lesson-plan export options', () => {
     expect(LessonPlan.find).not.toHaveBeenCalled();
   });
 
+  test.each([{ $ne: null }, { $gt: '' }, [creator], null, 123])(
+    'rejects non-string identity %j before querying',
+    async (requestorId) => {
+      await request(appFor('Educator', requestorId)).get(baseUrl).expect(401);
+      expect(LessonPlan.find).not.toHaveBeenCalled();
+    },
+  );
+
+  test('ignores query operators attempting to override ownership', async () => {
+    await request(appFor()).get(`${baseUrl}?createdBy[$ne]=null&$where=true`).expect(200);
+    expect(LessonPlan.find).toHaveBeenCalledWith({
+      createdBy: new mongoose.Types.ObjectId(creator),
+    });
+  });
+
   test('uses the last returned ID as an exclusive cursor and ends with null', async () => {
     const first = await request(appFor()).get(baseUrl).query({ limit: '2' }).expect(200);
     expect(first.body).toEqual({ items: records.slice(0, 2), nextCursor: records[1]._id });
@@ -111,7 +132,9 @@ describe('GET lesson-plan export options', () => {
     expect(last.body).toEqual({ items: [records[2]], nextCursor: null });
     const filter = LessonPlan.find.mock.calls[1][0];
     expect(String(filter._id.$gt)).toBe(records[1]._id);
-    expect(filter.createdBy).toBe(creator);
+    expect(filter.createdBy).toBeInstanceOf(mongoose.Types.ObjectId);
+    expect(String(filter.createdBy)).toBe(creator);
+    expect(filter._id.$gt).toBeInstanceOf(mongoose.Types.ObjectId);
   });
 
   test('returns an empty final page', async () => {
@@ -140,6 +163,9 @@ describe('GET lesson-plan export options', () => {
     'limit=1&limit=2',
     'limit[x]=2',
     'cursor[x]=a',
+    'cursor[$gt]=507f1f77bcf86cd799439021',
+    'cursor[$ne]=null',
+    'limit[$gt]=0',
     'cursor=507f1f77bcf86cd799439021&cursor=507f1f77bcf86cd799439022',
   ])('rejects non-scalar pagination: %s', async (suffix) => {
     await request(appFor()).get(`${baseUrl}?${suffix}`).expect(400);
@@ -151,9 +177,12 @@ describe('GET lesson-plan export options', () => {
     expect(query.limit).toHaveBeenCalledWith(limit + 1);
   });
 
-  test('returns a safe error on database failure', async () => {
-    query.lean.mockRejectedValue(new Error('internal database details'));
+  test('returns a safe error on database failure and logs diagnostics', async () => {
+    const error = new Error('internal database details');
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    query.lean.mockRejectedValue(error);
     const response = await request(appFor()).get(baseUrl).expect(500);
     expect(response.body).toEqual({ error: 'Unable to load lesson plans' });
+    expect(log).toHaveBeenCalledWith('Unable to load lesson plans:', error);
   });
 });
