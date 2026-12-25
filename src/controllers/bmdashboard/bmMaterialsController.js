@@ -247,7 +247,7 @@ const evaluateMaterialReadiness = (material, periodStart, now) => {
   if (!(typeof material.stockAvailable === 'number' && material.stockAvailable > 0)) {
     missingInputs.push('Positive available stock is missing.');
   }
-  if (!(averageDailyUsage > 0)) {
+  if (averageDailyUsage <= 0) {
     missingInputs.push(
       'Usage data is missing: record consumption within the last 30 days or total stock used.',
     );
