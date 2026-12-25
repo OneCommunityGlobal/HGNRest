@@ -115,6 +115,49 @@ const saveError = (res, error) =>
   });
 
 const lessonPlanController = function () {
+  const getExportLessonPlans = async (req, res) => {
+    const requestor = authorizeEditor(req, res);
+    if (!requestor) return;
+    const { cursor, limit } = req.query;
+    const defaultPageSize = 50;
+    const maxPageSize = 100;
+    if (cursor !== undefined && !isObjectId(cursor)) {
+      return res.status(400).json({ error: 'cursor must be a 24-character hexadecimal ObjectId' });
+    }
+    if (
+      limit !== undefined &&
+      (typeof limit !== 'string' || !/^[1-9]\d*$/.test(limit) || Number(limit) > maxPageSize)
+    ) {
+      return res.status(400).json({ error: 'limit must be an integer between 1 and 100' });
+    }
+    const pageSize = limit === undefined ? defaultPageSize : Number(limit);
+    // Match lesson-plan editing access: educators see their own plans; admins/owners see all.
+    // Convert validated IDs to BSON values; never pass request-derived objects into the filter.
+    const filter =
+      requestor.role === 'Educator'
+        ? { createdBy: new mongoose.Types.ObjectId(requestor.requestorId) }
+        : {};
+    if (cursor) filter._id = { $gt: new mongoose.Types.ObjectId(cursor) };
+    try {
+      // Use the built-in _id index for ordering; the extra row detects another page without a count.
+      const plans = await LessonPlan.find(filter)
+        .select('_id title')
+        .sort({ _id: 1 })
+        .hint({ _id: 1 })
+        .limit(pageSize + 1)
+        .lean();
+      const items = plans.slice(0, pageSize).map(({ _id, title }) => ({ _id, title }));
+      return res.status(200).json({
+        items,
+        nextCursor: plans.length > pageSize ? String(items[items.length - 1]._id) : null,
+      });
+    } catch (error) {
+      // Retain server-side diagnostics while keeping database details out of the API response.
+      console.error('Unable to load lesson plans:', error);
+      return res.status(500).json({ error: 'Unable to load lesson plans' });
+    }
+  };
+
   // Get all lesson plans
   const getLessonPlans = async (req, res) => {
     try {
@@ -290,6 +333,7 @@ const lessonPlanController = function () {
   };
 
   return {
+    getExportLessonPlans,
     getLessonPlans,
     getLessonPlansByCreator,
     getLessonPlanById,
