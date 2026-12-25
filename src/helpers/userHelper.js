@@ -3753,6 +3753,7 @@ const userHelper = function () {
     getTeamManagementEmail,
     resendBlueSquareEmailsOnlyForLastWeek,
     resolveAutoReplyTemplate,
+    isClosingOut,
   };
 };
 

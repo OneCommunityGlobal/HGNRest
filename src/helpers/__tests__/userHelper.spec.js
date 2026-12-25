@@ -60,6 +60,10 @@ jest.mock('../../models/timeOffRequest', () => ({
 jest.mock('../../models/userStateSelection', () => ({
   exists: jest.fn(),
 }));
+jest.mock('../../startup/logger', () => ({
+  logException: jest.fn(),
+  logInfo: jest.fn(),
+}));
 /* =======================
    IMPORTS AFTER MOCKS
    ======================= */
@@ -75,6 +79,7 @@ const emailSender = require('../../utilities/emailSender');
 const { COMPANY_TZ } = require('../../constants/company');
 const timeOffRequest = require('../../models/timeOffRequest');
 const logger = require('../../startup/logger');
+const UserStateSelection = require('../../models/userStateSelection');
 
 const {
   getUserName,
@@ -97,6 +102,7 @@ const {
   weeklyAutoReplyEmailFunction,
   assignBlueSquareForTimeNotMet,
   resolveAutoReplyTemplate,
+  isClosingOut,
 } = userHelperFactory();
 
 /* =======================
@@ -1794,5 +1800,58 @@ describe('notifyInfringements', () => {
     const [withTitle, withoutTitle] = sentInfringementEmails();
     expect(withTitle[2]).toContain('<b>Title:</b> Developer ');
     expect(withoutTitle[2]).toContain('<b>Title:</b> Volunteer ');
+  });
+});
+
+describe('isClosingOut', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('returns false and skips the DB when user is null or undefined', async () => {
+    expect(await isClosingOut(null)).toBe(false);
+    expect(await isClosingOut(undefined)).toBe(false);
+    expect(UserStateSelection.exists).not.toHaveBeenCalled();
+  });
+
+  it('returns true when endDate is set, without hitting the DB', async () => {
+    const result = await isClosingOut({ _id: 'user1', endDate: new Date() });
+
+    expect(result).toBe(true);
+    expect(UserStateSelection.exists).not.toHaveBeenCalled();
+  });
+
+  it('returns true when the user has the closing-out state tag', async () => {
+    UserStateSelection.exists.mockResolvedValue({ _id: 'selection1' });
+
+    const result = await isClosingOut({ _id: 'user1' });
+
+    expect(result).toBe(true);
+    expect(UserStateSelection.exists).toHaveBeenCalledWith({
+      userId: 'user1',
+      'stateIndicators.key': 'closing-out',
+    });
+  });
+
+  it('returns false when there is no endDate and no closing-out tag', async () => {
+    UserStateSelection.exists.mockResolvedValue(null);
+
+    const result = await isClosingOut({ _id: 'user1', endDate: null });
+
+    expect(result).toBe(false);
+    expect(UserStateSelection.exists).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns false and logs the error when the lookup fails', async () => {
+    const dbError = new Error('db down');
+    UserStateSelection.exists.mockRejectedValue(dbError);
+
+    const result = await isClosingOut({ _id: 'user1' });
+
+    expect(result).toBe(false);
+    expect(logger.logException).toHaveBeenCalledWith(
+      dbError,
+      'isClosingOut: failed to check Closing Out state tag',
+    );
   });
 });
