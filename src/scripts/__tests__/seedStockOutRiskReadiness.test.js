@@ -2,8 +2,10 @@ jest.mock('../../controllers/bmdashboard/bmMaterialsController', () => jest.fn()
 
 const mongoose = require('mongoose');
 const Project = require('../../models/bmdashboard/buildingProject');
-const { buildingMaterial: Material } = require('../../models/bmdashboard/buildingInventoryItem');
-const LegacyMaterial = require('../../models/bmdashboard/buildingMaterial');
+const Material = require('../../models/bmdashboard/buildingMaterial');
+const {
+  buildingMaterial: InventoryMaterial,
+} = require('../../models/bmdashboard/buildingInventoryItem');
 const { materialType: MaterialType } = require('../../models/bmdashboard/buildingInventoryType');
 const materialsController = require('../../controllers/bmdashboard/bmMaterialsController');
 const { buildFixtures, run } = require('../seedStockOutRiskReadiness');
@@ -48,7 +50,7 @@ describe('stock-out readiness QA fixtures', () => {
       jest.spyOn(mongoose, 'connect').mockResolvedValue(mongoose);
       jest.spyOn(mongoose, 'disconnect').mockResolvedValue(undefined);
       jest.spyOn(Project, 'aggregate').mockResolvedValue([{ buildingManager: manager }]);
-      [Project, MaterialType, Material, LegacyMaterial].forEach((Model) => {
+      [Project, MaterialType, Material, InventoryMaterial].forEach((Model) => {
         jest.spyOn(Model.collection, 'find').mockReturnValue({ toArray: async () => [] });
         jest.spyOn(Model, 'updateOne').mockResolvedValue({});
       });
@@ -72,17 +74,16 @@ describe('stock-out readiness QA fixtures', () => {
       try {
         if (collision) {
           await expect(run()).rejects.toThrow('A fixture ID belongs to another record');
-          [Project, MaterialType, Material, LegacyMaterial].forEach((Model) => {
+          [Project, MaterialType, Material, InventoryMaterial].forEach((Model) => {
             expect(Model.updateOne).not.toHaveBeenCalled();
           });
           expect(controller.bmGetMaterialStockOutRisk).not.toHaveBeenCalled();
           return;
         }
         await run();
-        expect(Material.modelName).toBe('material_item');
-        expect(Material.collection.collectionName).toBe('buildingInventoryItems');
+        expect(Material.collection.collectionName).toBe('buildingMaterials');
         expect(Material.updateOne).toHaveBeenCalledTimes(7);
-        expect(LegacyMaterial.updateOne).not.toHaveBeenCalled();
+        expect(InventoryMaterial.updateOne).not.toHaveBeenCalled();
         expect(materialsController).toHaveBeenCalledWith(Material);
         expect(controller.bmGetMaterialStockOutRisk.mock.calls[0][0].query).toEqual({
           projectIds: buildFixtures(manager)

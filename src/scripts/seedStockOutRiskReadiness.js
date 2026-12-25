@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 const Project = require('../models/bmdashboard/buildingProject');
-const { buildingMaterial: Material } = require('../models/bmdashboard/buildingInventoryItem');
+// The model startup/routes.js gives the materials router, not the buildingInventoryItem one.
+const Material = require('../models/bmdashboard/buildingMaterial');
 const { materialType: MaterialType } = require('../models/bmdashboard/buildingInventoryType');
 const materialsController = require('../controllers/bmdashboard/bmMaterialsController');
 
