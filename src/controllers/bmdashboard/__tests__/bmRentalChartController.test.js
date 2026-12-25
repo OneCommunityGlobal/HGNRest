@@ -141,9 +141,6 @@ describe('bmRentalChartController', () => {
             value: {
               $sum: '$rentalCost',
             },
-            materialCost: {
-              $sum: '$totalMaterialCost',
-            },
           },
         },
         { $sort: { _id: 1 } },
@@ -152,13 +149,6 @@ describe('bmRentalChartController', () => {
             _id: 0,
             date: '$_id',
             value: 1,
-            percentage: {
-              $cond: [
-                { $gt: ['$materialCost', 0] },
-                { $multiply: [{ $divide: ['$value', '$materialCost'] }, 100] },
-                null,
-              ],
-            },
           },
         },
       ]);

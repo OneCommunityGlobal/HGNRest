@@ -83,9 +83,6 @@ const bmRentalChartController = function () {
             value: {
               $sum: '$rentalCost',
             },
-            materialCost: {
-              $sum: '$totalMaterialCost',
-            },
           },
         },
         { $sort: { _id: 1 } },
@@ -94,14 +91,6 @@ const bmRentalChartController = function () {
             _id: 0,
             date: '$_id',
             value: 1,
-            // Rental cost as a share of that day's materials cost, so "% of Materials Cost" isn't the dollar value
-            percentage: {
-              $cond: [
-                { $gt: ['$materialCost', 0] },
-                { $multiply: [{ $divide: ['$value', '$materialCost'] }, 100] },
-                null,
-              ],
-            },
           },
         },
       ]);
