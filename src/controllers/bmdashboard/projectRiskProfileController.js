@@ -236,8 +236,10 @@ const projectRiskProfileController = {
       riskProfiles.forEach((profile) => {
         const profileProjectId = String(profile.projectId);
         const key = buildingProjectIdByIssueId.get(profileProjectId) || profileProjectId;
-        // Keep the first profile found for each project.
-        if (!profileByProject.has(key)) profileByProject.set(key, profile);
+        // A project's own profile takes priority over one linked through an Issue.
+        if (!profileByProject.has(key) || key === profileProjectId) {
+          profileByProject.set(key, profile);
+        }
       });
       const issueCountByProject = openIssues.reduce((counts, issue) => {
         const projectId = String(issue.projectId);

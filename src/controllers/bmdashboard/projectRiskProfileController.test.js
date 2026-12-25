@@ -125,6 +125,19 @@ describe('projectRiskProfileController.getRiskProfileSummary', () => {
     expect(result.predictedTimeDelay).toBeCloseTo((300 / 365) * 100);
   });
 
+  test.each([false, true])(
+    'prefers the direct profile over a linked one (reversed: %s)',
+    async (reversed) => {
+      const issueId = '607f1f77bcf86cd799439022';
+      mockLinkedIssueQuery([{ _id: issueId, projectId }]);
+      const profiles = [baseProfile(), baseProfile({ _id: issueId, projectId: issueId })];
+      mockProfileQuery(reversed ? profiles.reverse() : profiles);
+      const res = mockRes();
+      await controller.getRiskProfileSummary({ query: {} }, res);
+      expect(res.json.mock.calls[0][0][0]._id).toBe(projectId);
+    },
+  );
+
   test('filters real building issues by the selected date range', async () => {
     const res = mockRes();
     await controller.getRiskProfileSummary(
