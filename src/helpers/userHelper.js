@@ -31,6 +31,7 @@ const logger = require('../startup/logger');
 const token = require('../models/profileInitialSetupToken');
 const BlueSquareEmailAssignment = require('../models/BlueSquareEmailAssignment');
 const cache = require('../utilities/nodeCache')();
+const { activeFields } = require('./userStatusFields');
 const timeOffRequest = require('../models/timeOffRequest');
 const notificationService = require('../services/notificationService');
 const { NEW_USER_BLUE_SQUARE_NOTIFICATION_MESSAGE } = require('../constants/message');
@@ -234,6 +235,10 @@ const userHelper = function () {
     };
   };
 
+  const isClosingOut = (user) => !!(user && user.endDate);
+
+  const CLOSING_OUT_LABEL = '<span style="color: red;"><b>(Closing Out)</b></span>';
+
   const getInfringementEmailBody = function (
     firstName,
     lastName,
@@ -325,7 +330,7 @@ const userHelper = function () {
         <hr style="border-top: 1px dashed #000;"/>
         <p><b>ADMINISTRATIVE DETAILS:</b></p>
         <p><b>Start Date:</b> ${administrativeContent.startDate}</p>
-        <p><b>Name:</b> ${firstName} ${lastName}</p>
+        <p><b>Name:</b> ${administrativeContent.isClosingOut ? `${CLOSING_OUT_LABEL} ` : ''}${firstName} ${lastName}${administrativeContent.pronouns ? ` (${administrativeContent.pronouns})` : ''}</p>
         <p><b>Role:</b> ${administrativeContent.role}</p>
         <p><b>Title:</b> ${administrativeContent.userTitle || 'Volunteer'} </p>
         <p><b>Previous Blue Square Reasons: </b></p>
@@ -813,6 +818,8 @@ const userHelper = function () {
           role: status.role,
           userTitle: status.jobTitle?.[0] ?? 'N/A',
           historyInfringements,
+          isClosingOut: isClosingOut(status),
+          pronouns: status.pronouns,
         };
 
         const emailBody =
@@ -930,10 +937,6 @@ const userHelper = function () {
             weekStart: email.weekStart,
           },
         );
-      }
-
-      if (!emailConfig.targetUserId) {
-        await deleteOldTimeOffRequests();
       }
 
       if (usersRequiringBlueSqNotification.length > 0) {
@@ -1282,14 +1285,15 @@ const userHelper = function () {
    *
    * Priority order:
    * 1. Met hours, missed summary → handled by completeHoursAndMissedSummary (separate)
-   * 2. 85–99% hours → MISSED_HOURS_BY_<15%
-   * 3. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
-   * 4. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
-   * 5. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
-   * 6. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
-   * 7. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
-   * 8. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
-   * 9. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
+   * 2. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
+   * 3. Scheduled Time Off → SCHEDULED_TIME_OFF
+   * 4. 85–99% hours → MISSED_HOURS_BY_<15%
+   * 5. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
+   * 6. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
+   * 7. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
+   * 8. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
+   * 9. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
+   * 10. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
    */
   const weeklyAutoReplyEmailFunction = async (emailConfig = {}) => {
     try {
@@ -1456,13 +1460,7 @@ const userHelper = function () {
               await notifyInfringements(
                 user.infringements || [],
                 updatedUser.infringements,
-                updatedUser.firstName,
-                updatedUser.lastName,
-                updatedUser.email,
-                updatedUser.role,
-                updatedUser.startDate,
-                updatedUser.jobTitle ? updatedUser.jobTitle[0] : 'Member',
-                updatedUser.weeklycommittedHours,
+                updatedUser,
               );
             } catch (err) {
               console.error(`[autoReply] infringement email failed for ${user.email}:`, err);
@@ -1506,17 +1504,22 @@ const userHelper = function () {
     // double-emailing. They will have metHours=true and no blue square today.
     if (metHours) return null;
 
-    // Priority 2: 85–99% hours, got a blue square today, fewer than 4 total
-    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
-      return 'MISSED_HOURS_BY_<15%';
-    }
-
-    // Priority 3: 4th blue square (beats all lower priorities regardless of hours bucket)
+    // Priority 2: 4th blue square (beats all lower priorities regardless of hours bucket)
     if (infringementCount === 4 && hasTodayBlueSquare) {
       return hasTimeOff ? 'SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE' : '4TH_BLUE_SQUARE';
     }
 
-    // Priorities 4–7: early-team-member patterns.
+    // Priority 3: Scheduled Time Off
+    if (hasTimeOff && hasTodayBlueSquare) {
+      return 'SCHEDULED_TIME_OFF';
+    }
+
+    // Priority 4: 85–99% hours, got a blue square today, fewer than 4 total
+    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
+      return 'MISSED_HOURS_BY_<15%';
+    }
+
+    // Priorities 5–8: early-team-member patterns.
     // Only applies when a blue square was received today, no time off,
     // and not a near/medium miss (those have their own emails below).
     if (hasTodayBlueSquare && !hasTimeOff && !nearMiss && !mediumMiss) {
@@ -1817,82 +1820,110 @@ const userHelper = function () {
     return null;
   };
 
-  const reActivateUser = async () => {
-    const currentFormattedDate = moment().tz(COMPANY_TZ).format();
-
+  /**
+   * Daily job: bring paused users back on the date they were paused until.
+   *
+   * The manual Resume button and this job have to agree about what "active"
+   * means, so the fields written here mirror the ACTIVATE branch of
+   * userProfileController exactly. Leaving any of them behind has real
+   * consequences: a stale `reactivationDate` permanently excludes the user
+   * from finalizeUserEndDates, which deliberately skips anyone who still looks
+   * paused, so they could never be separated afterwards.
+   */
+  const reactivateUser = async () => {
     logger.logInfo(
-      `Job for activating users based on scheduled re-activation date starting at ${currentFormattedDate}`,
+      `Job for activating users based on scheduled re-activation date starting at ${moment()
+        .tz(COMPANY_TZ)
+        .format()}`,
     );
 
+    let users;
     try {
-      const users = await userProfile.find(
-        { isActive: false, reactivationDate: { $exists: true } },
-        '_id isActive reactivationDate',
+      users = await userProfile.find(
+        { isActive: false, reactivationDate: { $ne: null } },
+        '_id firstName lastName email deactivatedAt reactivationDate',
       );
-      for (let i = 0; i < users.length; i += 1) {
-        const user = users[i];
-        const canActivate = moment().isSameOrAfter(moment(user.reactivationDate));
-        if (canActivate) {
-          // Use '!' to invert the boolean value for testing
-          await userProfile.findByIdAndUpdate(
-            user._id,
-            {
-              $set: {
-                isActive: true,
-              },
-              $unset: {
-                endDate: user.endDate,
-              },
-            },
-            { new: true },
-          );
-          logger.logInfo(
-            `User with id: ${user._id} was re-acticated at ${moment().tz(COMPANY_TZ).format()}.`,
-          );
-          const id = user._id;
-          const person = await userProfile.findById(id);
-
-          const endDate = moment(person.endDate).format('YYYY-MM-DD');
-          logger.logInfo(`User with id: ${user._id} was re-acticated at ${moment().format()}.`);
-
-          const subject = `IMPORTANT:${person.firstName} ${person.lastName} has been RE-activated in the Highest Good Network`;
-
-          const emailBody = `<p> Hi Admin! </p>
-
-          <p>This email is to let you know that ${person.firstName} ${person.lastName} has been made active again in the Highest Good Network application after being paused on ${endDate}.</p>
-
-          <p>If you need to communicate anything with them, this is their email from the system: ${person.email}.</p>
-
-          <p> Thanks! </p>
-
-          <p>The HGN A.I. (and One Community)</p>`;
-
-          emailSender('onecommunityglobal@gmail.com', subject, emailBody, null, null, person.email);
-        }
-      }
     } catch (err) {
-      logger.logException(err);
+      logger.logException(err, 'reactivateUser: could not load paused users');
+      return;
+    }
+
+    const now = moment().tz(COMPANY_TZ);
+
+    for (let i = 0; i < users.length; i += 1) {
+      const user = users[i];
+
+      // Per user, so one unreadable record cannot stop everybody else from
+      // being reactivated.
+      try {
+        const reactivateOn = moment(user.reactivationDate).tz(COMPANY_TZ);
+        if (!reactivateOn.isValid()) {
+          logger.logInfo(`reactivateUser: skipping user ${user._id}, unreadable reactivationDate.`);
+          continue;
+        }
+
+        // The date is stored as the start of the day in company time and this
+        // job runs just after midnight, so "on that day" is an inclusive
+        // comparison rather than a strict one.
+        if (now.isBefore(reactivateOn)) continue;
+
+        // Read before the update, because the email reports the date they were
+        // paused on and the update clears it.
+        const pausedOn = user.deactivatedAt;
+        const recipients = await getEmailRecipientsForStatusChange(user._id);
+
+        // The same fields the Resume button and the lifecycle Activate action
+        // write, as an update document: everything except inactiveReason, which
+        // is removed rather than set.
+        const { inactiveReason, ...activate } = activeFields();
+
+        // Only if the user is still in the state this job read. The list was
+        // loaded before the awaits above, and an admin may have resumed,
+        // re-paused or separated the user in between; matching on `_id` alone
+        // would overwrite that newer change with this stale one.
+        const reactivated = await userProfile.findOneAndUpdate(
+          { _id: user._id, isActive: false, reactivationDate: user.reactivationDate },
+          {
+            $set: activate,
+            $unset: { inactiveReason: '' },
+          },
+          { new: true },
+        );
+
+        if (!reactivated) {
+          logger.logInfo(
+            `reactivateUser: skipping user ${user._id}, status changed since the job started.`,
+          );
+          continue;
+        }
+
+        logger.logInfo(
+          `User with id: ${user._id} was reactivated at ${moment().tz(COMPANY_TZ).format()}.`,
+        );
+
+        sendUserResumedEmail({
+          firstName: user.firstName,
+          lastName: user.lastName,
+          email: user.email,
+          recipients,
+          pausedOn,
+        });
+      } catch (err) {
+        logger.logException(err, `reactivateUser: failed for user ${user._id}`);
+      }
     }
   };
 
-  const notifyInfringements = async (
-    original,
-    current,
-    firstName,
-    lastName,
-    emailAddress,
-    role,
-    startDate,
-    jobTitle,
-    weeklycommittedHours,
-    infringementCCList,
-  ) => {
+  const notifyInfringements = async (original, current, user) => {
     if (!current) return;
+
+    const { firstName, lastName, email } = user;
+
     const newOriginal = original.toObject();
     const newCurrent = current.toObject();
     const totalInfringements = newCurrent.length;
-    let newInfringements = [];
     let historyInfringements = 'No Previous Infringements.';
+
     if (original.length) {
       const sortedForHistory = [...original].sort((a, b) => new Date(b.date) - new Date(a.date));
 
@@ -1905,13 +1936,13 @@ const userHelper = function () {
               /in the week starting Sunday (\d{4})-(\d{2})-(\d{2}) and ending Saturday (\d{4})-(\d{2})-(\d{2})/g;
             sentences = sentences.map((sentence) =>
               sentence.replace(dateRegex, (match, year1, month1, day1, year2, month2, day2) => {
-                const startDate = moment(`${year1}-${month1}-${day1}`, 'YYYY-MM-DD').format(
+                const weekStart = moment(`${year1}-${month1}-${day1}`, 'YYYY-MM-DD').format(
                   'M-D-YYYY',
                 );
-                const endDate = moment(`${year2}-${month2}-${day2}`, 'YYYY-MM-DD').format(
+                const weekEnd = moment(`${year2}-${month2}-${day2}`, 'YYYY-MM-DD').format(
                   'M-D-YYYY',
                 );
-                return `in the week starting Sunday ${startDate} and ending Saturday ${endDate}`;
+                return `in the week starting Sunday ${weekStart} and ending Saturday ${weekEnd}`;
               }),
             );
             if (sentences[0].includes('System auto-assigned infringement for two reasons')) {
@@ -1956,25 +1987,30 @@ const userHelper = function () {
         })
         .join('');
     }
+
     const administrativeContent = {
-      startDate: moment(startDate).utc().format('M-D-YYYY'),
-      role,
-      userTitle: jobTitle,
+      startDate: moment(user.startDate).utc().format('M-D-YYYY'),
+      role: user.role,
+      userTitle: user.jobTitle?.[0],
+      weeklycommittedHours: user.weeklycommittedHours,
       historyInfringements,
+      isClosingOut: isClosingOut({ endDate: user.endDate }),
+      pronouns: user.pronouns,
     };
-    newInfringements = _.differenceWith(newCurrent, newOriginal, (arrVal, othVal) =>
-      arrVal._id.equals(othVal._id),
+
+    const newInfringements = _.differenceWith(newCurrent, newOriginal, (a, b) =>
+      a._id.equals(b._id),
     );
 
     const assignments = await BlueSquareEmailAssignment.find().populate('assignedTo').exec();
     const bccEmails = assignments.map((a) => a.email);
-
-    const combinedCCList = [...new Set([...(infringementCCList || []), ...DEFAULT_CC_EMAILS])];
+    // Callers never passed a per-user CC list, so keep CC limited to the defaults
+    const combinedCCList = [...new Set(DEFAULT_CC_EMAILS)];
     const combinedBCCList = [...new Set([...(bccEmails || []), ...DEFAULT_BCC_EMAILS])];
 
     newInfringements.forEach((element) => {
       emailSender(
-        emailAddress,
+        email,
         'New Infringement Assigned',
         getInfringementEmailBody(
           firstName,
@@ -1988,7 +2024,7 @@ const userHelper = function () {
         ),
         null,
         combinedCCList,
-        emailAddress,
+        email,
         combinedBCCList,
         { type: 'blue_square_assignment' },
       );
@@ -2762,7 +2798,13 @@ const userHelper = function () {
 
   const checkLeadTeamOfXplus = async function (personId, user, badgeCollection) {
     const leaderRoles = new Set(['Mentor', 'Manager', 'Administrator', 'Owner', 'Core Team']);
-    const approvedRoles = ['Mentor', 'Manager'];
+    // The Badges Detail doc specifies this badge for "a Manager, Core Team, or
+    // Admin class", and Jae's comment there puts it as "the Users Class being
+    // one of the Management classes". Core Team and Administrator were missing,
+    // so no Administrator could ever earn it. Mentor is not named in the doc but
+    // has always been allowed and is kept on purpose, confirmed with Sita Ram.
+    // Owner is not named either and stays out, matching the previous behaviour.
+    const approvedRoles = ['Mentor', 'Manager', 'Core Team', 'Administrator'];
     if (!approvedRoles.includes(user.role)) return;
     const teams = await getAllTeamMembers(personId);
     // Calculate total unique non-leader members across all teams
@@ -2797,7 +2839,14 @@ const userHelper = function () {
     await badge
       .find({
         type: 'Lead a team of X+',
-        people: { $lte: totalNonLeaderMembers }, // Only get badges where requirement is <= team size
+        // At or below the team size, and never a zero-threshold record. Dev
+        // holds a badge called "0 Hours for 7 Week Streak" saved with this
+        // type and people: 0. Because this query takes the highest qualifying
+        // badge, that record would be handed to anyone leading 1 to 4 people,
+        // which is the wrong badge entirely. Guarded here rather than by
+        // correcting the record, because one mistyped row should not be able
+        // to award something unrelated.
+        people: { $lte: totalNonLeaderMembers, $gt: 0 },
       })
       .sort({ people: -1 }) // Sort descending
       .limit(1) // Get only the highest qualifying badge
@@ -3288,6 +3337,8 @@ const userHelper = function () {
           role: user.role,
           userTitle: user.jobTitle?.[0] || 'Volunteer',
           historyInfringements: 'Previously assigned blue square – resend only.',
+          isClosingOut: isClosingOut(user),
+          pronouns: user.pronouns,
         };
 
         const emailBody =
@@ -3331,10 +3382,10 @@ const userHelper = function () {
   };
 
   const sendUserPausedEmail = ({ firstName, lastName, email, reactivationDate, recipients }) => {
-    const returnDate = moment(reactivationDate)
-      .tz(COMPANY_TZ)
-      .add(1, 'day') // adding a day to make it clear they return on the day of reactivation
-      .format('M-D-YYYY');
+    // The reactivation date is the day they are back, so it is the date to
+    // name here. It used to carry a day added on top, which compensated for the
+    // date being stored a day early.
+    const returnDate = moment(reactivationDate).tz(COMPANY_TZ).format('M-D-YYYY');
     const subject = `IMPORTANT: ${firstName} ${lastName} has been PAUSED in the Highest Good Network`;
 
     const emailBody = `
@@ -3421,7 +3472,7 @@ const userHelper = function () {
     const emailBody = `
     <p>Management,</p>
     <p>
-      Please note that ${firstName} ${lastName}, who was previously PAUSED in the Highest Good Network on 
+      Please note that ${firstName} ${lastName}, who was previously PAUSED in the Highest Good Network on
       ${formattedPausedOn}, has now been RESUMED and is active again.
     </p>
     <p>
@@ -3447,7 +3498,7 @@ const userHelper = function () {
     const emailBody = `
     <p>Management,</p>
     <p>
-      Please note that ${firstName} ${lastName}, who was previously DEACTIVATED from the Highest Good Network on 
+      Please note that ${firstName} ${lastName}, who was previously DEACTIVATED from the Highest Good Network on
       ${formattedPreviousEndDate}, has now been REACTIVATED.
     </p>
     <p>
@@ -3648,7 +3699,7 @@ const userHelper = function () {
     // inCompleteHoursEmailFunction,
     // weeklyBlueSquareReminderFunction,
     weeklyAutoReplyEmailFunction,
-    reActivateUser,
+    reactivateUser,
     sendDeactivateEmailBody,
     deActivateUser,
     notifyInfringements,
@@ -3684,6 +3735,7 @@ const userHelper = function () {
     getUserRoleByEmail,
     getTeamManagementEmail,
     resendBlueSquareEmailsOnlyForLastWeek,
+    resolveAutoReplyTemplate,
   };
 };
 
