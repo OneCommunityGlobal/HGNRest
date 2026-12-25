@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const { Schema } = mongoose;
 
 const buildingIssue = new Schema({
-  createdDate: { type: Date, required: true, default: Date.now() },
+  createdDate: { type: Date, required: true, default: Date.now },
   issueDate: { type: Date, required: true },
   closedDate: { type: Date, default: null },
   createdBy: { type: mongoose.SchemaTypes.ObjectId, ref: 'userProfile', required: true },
