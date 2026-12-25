@@ -6,6 +6,7 @@ const { getFinalWeekIndex } = require('../utilities/finalWeekIndex');
 const { getReportUserMatch } = require('../utilities/weeklySummaryReportScope');
 
 const ISO_DATE_LENGTH = 10;
+const CLOSING_OUT_KEY = 'closing-out';
 
 /**
  *
@@ -76,6 +77,19 @@ const reporthelper = function () {
         },
       },
       {
+        $lookup: {
+          from: 'userstateselections',
+          localField: '_id',
+          foreignField: 'userId',
+          pipeline: [
+            { $match: { 'stateIndicators.key': CLOSING_OUT_KEY } },
+            { $project: { _id: 1 } },
+            { $limit: 1 },
+          ],
+          as: 'closingOutSelection',
+        },
+      },
+      {
         $set: { totalTangibleHrs: { $objectToArray: '$hoursByCategory' } },
       },
       {
@@ -101,6 +115,12 @@ const reporthelper = function () {
           mediaUrl: 1,
           createdDate: 1,
           endDate: 1,
+          isClosingOut: {
+            $or: [
+              { $ifNull: ['$endDate', false] }, // end date set
+              { $gt: [{ $size: '$closingOutSelection' }, 0] }, // has the Closing Out tag
+            ],
+          },
           weeklycommittedHours: 1,
           weeklycommittedHoursHistory: 1,
           weeklySummaryNotReq: 1,
