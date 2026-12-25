@@ -45,7 +45,8 @@ describe('reporthelper weekly summaries', () => {
 
   test('falls back to createdDate for legacy profiles without a startDate', async () => {
     jest.spyOn(UserProfile, 'aggregate').mockImplementation(async (pipeline) => {
-      expect(pipeline[3].$project.startDate).toEqual({
+      const projectStage = pipeline.find((stage) => stage.$project);
+      expect(projectStage.$project.startDate).toEqual({
         $ifNull: ['$startDate', '$createdDate'],
       });
       return [];
@@ -55,6 +56,20 @@ describe('reporthelper weekly summaries', () => {
     await weeklySummaries(0, 0);
 
     expect(UserProfile.aggregate).toHaveBeenCalledTimes(1);
+  });
+
+  test('includes closing out lookup and isClosingOut flag', async () => {
+    jest.spyOn(UserProfile, 'aggregate').mockImplementation(async (pipeline) => {
+      const lookup = pipeline.find((s) => s.$lookup && s.$lookup.as === 'closingOutSelection');
+      expect(lookup.$lookup.from).toBe('userstateselections');
+
+      const projectStage = pipeline.find((s) => s.$project);
+      expect(projectStage.$project.isClosingOut).toBeDefined();
+      return [];
+    });
+
+    const { weeklySummaries } = reporthelper();
+    await weeklySummaries(0, 0);
   });
 });
 
