@@ -5,6 +5,7 @@ const moment = require('moment-timezone');
 const { Schema } = mongoose;
 const validate = require('mongoose-validator');
 const bcrypt = require('bcryptjs');
+const { PRONOUN_OPTIONS } = require('../constants/userProfile');
 
 const SALT_ROUNDS = 10;
 // Update createdDate to be the current date from the next day
@@ -42,6 +43,35 @@ const userProfileSchema = new Schema({
   },
   isActive: { type: Boolean, required: true, default: true },
   isRehireable: { type: Boolean, default: true },
+  notRehireableReason: { type: String, default: '' },
+  notRehireableReasonHistory: [
+    {
+      action: { type: String, enum: ['submitted', 'edited'], required: true },
+      reason: { type: String, required: true },
+      changedAt: { type: Date, required: true },
+      changedBy: {
+        userId: { type: mongoose.Schema.Types.ObjectId, ref: 'userProfile', required: true },
+        username: { type: String, required: true },
+        firstName: { type: String, required: true },
+        lastName: { type: String, required: true },
+      },
+    },
+  ],
+  // Optional note admins add from the status dot on the Profile and User Management pages
+  statusNote: { type: String, default: '' },
+  statusNoteHistory: [
+    {
+      action: { type: String, enum: ['added', 'edited', 'deleted'], required: true },
+      note: { type: String, required: true },
+      changedAt: { type: Date, required: true },
+      changedBy: {
+        userId: { type: mongoose.Schema.Types.ObjectId, ref: 'userProfile', required: true },
+        username: { type: String, required: true },
+        firstName: { type: String, required: true },
+        lastName: { type: String, required: true },
+      },
+    },
+  ],
   isSet: { type: Boolean, required: true, default: false },
   finalEmailThreeWeeksSent: { type: Boolean, required: true, default: false },
   role: {
@@ -69,6 +99,11 @@ const userProfileSchema = new Schema({
   },
   phoneNumber: [{ type: String, phoneNumber: String }],
   jobTitle: [{ type: String, jobTitle: String }],
+  pronouns: {
+    type: String,
+    enum: ['', ...PRONOUN_OPTIONS],
+    default: '',
+  },
   bio: { type: String },
   email: {
     type: String,
@@ -417,6 +452,16 @@ const userProfileSchema = new Schema({
           ref: 'BrowsableLessonPlan',
         },
       ],
+      // General evaluation feedback is separate from category/task feedback.
+      // Defaults represent absent feedback, not an assessment or publication date.
+      evaluationFeedback: {
+        overall: { type: String, trim: true, default: null },
+        strengths: { type: [String], default: [] },
+        improvements: { type: [String], default: [] },
+        authorId: { type: mongoose.Schema.Types.ObjectId, ref: 'userProfile', default: null },
+        teacherTitle: { type: String, trim: true, default: null },
+        updatedAt: { type: Date, default: null },
+      },
       lastEvaluationResultsViewedAt: {
         type: Date,
       },
@@ -435,7 +480,7 @@ const userProfileSchema = new Schema({
       assignedStudents: [
         {
           type: mongoose.Schema.Types.ObjectId,
-          ref: 'User',
+          ref: 'userProfile',
         },
       ],
     },
@@ -460,7 +505,7 @@ const userProfileSchema = new Schema({
       assignedTeachers: [
         {
           type: mongoose.Schema.Types.ObjectId,
-          ref: 'User',
+          ref: 'userProfile',
         },
       ],
     },
