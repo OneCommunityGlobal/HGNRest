@@ -261,11 +261,15 @@ describe('getWeeklyProjectSummaryFinancialOverview', () => {
     });
 
     expect(result.projectId).toBe(VALID_PROJECT_ID);
-    [BuildingMaterial, BuildingTool].forEach((Model) => {
-      const [pipeline] = Model.aggregate.mock.calls[0];
-      expect(pipeline[0]).toEqual({ $match: { project: VALID_PROJECT_ID } });
-      expect(pipeline[2].$match['purchaseRecord.status']).toBe('Approved');
+    const [materialPipeline] = BuildingMaterial.aggregate.mock.calls[0];
+    expect(materialPipeline[0]).toEqual({ $match: { project: VALID_PROJECT_ID } });
+    expect(materialPipeline[2].$match['purchaseRecord.status']).toEqual({
+      $in: ['Approved', 'Received'],
     });
+
+    const [toolPipeline] = BuildingTool.aggregate.mock.calls[0];
+    expect(toolPipeline[0]).toEqual({ $match: { project: VALID_PROJECT_ID } });
+    expect(toolPipeline[2].$match['purchaseRecord.status']).toBe('Approved');
     const [laborPipeline] = LaborCost.aggregate.mock.calls[0];
     expect(laborPipeline[0].$match.project_name).toBe('Building 1');
     // Risk profiles reach the BM project through their Issue record.

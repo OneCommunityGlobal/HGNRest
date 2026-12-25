@@ -40,7 +40,7 @@ const bmFinancialController = function (BuildingProject, BuildingMaterial, Build
           material.purchaseRecord.forEach((record) => {
             const { quantity = 0, unitPrice = 0, status } = record;
 
-            if (status?.trim().toLowerCase() === 'approved') {
+            if (['approved', 'received'].includes(status?.trim().toLowerCase())) {
               totalCost += quantity * unitPrice;
             }
           });
@@ -111,7 +111,7 @@ const bmFinancialController = function (BuildingProject, BuildingMaterial, Build
         BuildingTool.find({ project: projectObjectId }),
       ]);
 
-      const calculateCost = (docs, monthStart) => {
+      const calculateCost = (docs, monthStart, includeReceived = false) => {
         let cost = 0;
         const end = monthEnd(monthStart);
 
@@ -121,7 +121,9 @@ const bmFinancialController = function (BuildingProject, BuildingMaterial, Build
           doc.purchaseRecord.forEach((record) => {
             const rDate = new Date(record.date);
             if (
-              record.status === 'Approved' &&
+              (includeReceived
+                ? ['Approved', 'Received'].includes(record.status)
+                : record.status === 'Approved') &&
               !Number.isNaN(rDate) &&
               rDate >= monthStart &&
               rDate < end
@@ -134,8 +136,8 @@ const bmFinancialController = function (BuildingProject, BuildingMaterial, Build
         return cost;
       };
 
-      const thisMonthMaterialCost = calculateCost(materialDocs, thisMonthStart);
-      const lastMonthMaterialCost = calculateCost(materialDocs, lastMonthStart);
+      const thisMonthMaterialCost = calculateCost(materialDocs, thisMonthStart, true);
+      const lastMonthMaterialCost = calculateCost(materialDocs, lastMonthStart, true);
 
       const thisMonthToolCost = calculateCost(toolDocs, thisMonthStart);
       const lastMonthToolCost = calculateCost(toolDocs, lastMonthStart);

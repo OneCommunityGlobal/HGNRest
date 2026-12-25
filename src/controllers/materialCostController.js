@@ -21,7 +21,7 @@ module.exports = () => ({
       }
 
       const matchStage = {
-        'purchaseRecord.status': 'Approved',
+        'purchaseRecord.status': { $in: ['Approved', 'Received'] },
       };
 
       if (projectId) {

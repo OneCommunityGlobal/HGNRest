@@ -223,7 +223,7 @@ async function getMaterialStats(project, startDate, endDate) {
       {
         $match: {
           'purchaseRecord.date': { $gte: start, $lte: end },
-          'purchaseRecord.status': 'Approved',
+          'purchaseRecord.status': { $in: ['Approved', 'Received'] },
         },
       },
       {
@@ -273,7 +273,13 @@ async function getLaborCost(project, startDate, endDate) {
   return rows.length === 0 ? null : roundToTwoDecimals(rows[0].totalLaborCost ?? 0);
 }
 
-async function getApprovedPurchaseCost(Model, project, startDate, endDate) {
+async function getApprovedPurchaseCost(
+  Model,
+  project,
+  startDate,
+  endDate,
+  includeReceived = false,
+) {
   const { start, end } = toDateRange(startDate, endDate);
   const rows = await Model.aggregate([
     { $match: project ? { project: project._id } : {} },
@@ -281,7 +287,7 @@ async function getApprovedPurchaseCost(Model, project, startDate, endDate) {
     {
       $match: {
         'purchaseRecord.date': { $gte: start, $lte: end },
-        'purchaseRecord.status': 'Approved',
+        'purchaseRecord.status': includeReceived ? { $in: ['Approved', 'Received'] } : 'Approved',
       },
     },
     {
@@ -404,7 +410,7 @@ async function calculatePeriodMetrics({ project, startDate, endDate }) {
 
 async function calculateFinancialMetrics({ project, startDate, endDate }) {
   const [totalMaterialCost, totalLaborCost, totalEquipmentCost, projection] = await Promise.all([
-    getApprovedPurchaseCost(BuildingMaterial, project, startDate, endDate),
+    getApprovedPurchaseCost(BuildingMaterial, project, startDate, endDate, true),
     getLaborCost(project, startDate, endDate),
     getApprovedPurchaseCost(BuildingTool, project, startDate, endDate),
     getCostProjection(project, startDate, endDate),

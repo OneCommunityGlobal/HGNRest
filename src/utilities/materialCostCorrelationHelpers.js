@@ -171,14 +171,14 @@ async function getEarliestRelevantMaterialDate(projectIds, materialTypeIds, Buil
       },
     ];
 
-    // Query for earliest purchaseRecord date (approved only)
+    // Query for earliest approved or received purchaseRecord date
     const purchaseRecordPipeline = [
       { $match: baseMatch },
       { $unwind: '$purchaseRecord' },
       {
         $match: {
           'purchaseRecord.date': { $exists: true, $ne: null },
-          'purchaseRecord.status': 'Approved',
+          'purchaseRecord.status': { $in: ['Approved', 'Received'] },
         },
       },
       {
@@ -323,7 +323,7 @@ async function aggregateMaterialCost(BuildingMaterial, filters, dateRange) {
       // Stage 3: Filter purchaseRecords by status and date range
       {
         $match: {
-          'purchaseRecord.status': 'Approved',
+          'purchaseRecord.status': { $in: ['Approved', 'Received'] },
           'purchaseRecord.date': {
             $exists: true,
             $ne: null,
