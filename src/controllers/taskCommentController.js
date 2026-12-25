@@ -1,12 +1,16 @@
 const TaskComment = require('../models/taskComment');
-const StudentTask = require('../models/studentTask');
+const StudentTask = require('../models/bmdashboard/studentTask');
 
+// There is no 'Student' role in the database, so student actions (post, read and delete
+// comments) are open to any logged-in user and stay limited to that user's own comments.
+const ANY_LOGGED_IN_USER = null;
+const studentRoles = ANY_LOGGED_IN_USER;
 // Matches the case-variant convention used in educatorController.js's validRoles.
-const studentRoles = ['student', 'Student'];
 const educatorRoles = ['admin', 'educator', 'Educator', 'teacher', 'Teacher', 'owner', 'Owner', 'Administrator'];
 
 const hasRole = (requestor, allowedRoles) =>
-  !!requestor && !!requestor.requestorId && allowedRoles.includes(requestor.role);
+  !!requestor?.requestorId &&
+  (allowedRoles === ANY_LOGGED_IN_USER || allowedRoles.includes(requestor.role));
 
 const findTaskByTaskId = async (taskId) => {
   const task = await StudentTask.findOne({ taskId });

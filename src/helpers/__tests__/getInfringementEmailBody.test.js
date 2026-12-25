@@ -103,4 +103,271 @@ describe('getInfringementEmailBody', () => {
 
     expect(result).toContain('time entries <b>3 times</b>');
   });
+
+  it('should include Full name in Administrative Details formatted with firstName and lastName', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: `System auto-assigned infringement for not meeting weekly volunteer time commitment.`,
+    };
+
+    const result = getInfringementEmailBody(
+      'John',
+      'Doe',
+      infringement,
+      1,
+      undefined,
+      null,
+      null,
+      baseAdministrativeContent,
+    );
+
+    expect(result).toContain('<p><b>Name:</b> John Doe</p>');
+  });
+
+  it('adds a red (Closing Out) label to the left of the name when isClosingOut is true', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Sagar',
+      'Chavan',
+      infringement,
+      1,
+      undefined,
+      null,
+      null,
+      { ...baseAdministrativeContent, isClosingOut: true },
+    );
+
+    expect(result).toContain(
+      '<p><b>Name:</b> <span style="color: red;"><b>(Closing Out)</b></span> Sagar Chavan</p>',
+    );
+  });
+
+  it('does not show (Closing Out) when isClosingOut is false', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Sagar',
+      'Chavan',
+      infringement,
+      1,
+      undefined,
+      null,
+      null,
+      { ...baseAdministrativeContent, isClosingOut: false },
+    );
+
+    expect(result).not.toContain('(Closing Out)');
+    expect(result).toContain('<p><b>Name:</b> Sagar Chavan</p>');
+  });
+
+  it('does not show (Closing Out) when isClosingOut is not provided', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Sagar',
+      'Chavan',
+      infringement,
+      1,
+      undefined,
+      null,
+      null,
+      baseAdministrativeContent,
+    );
+
+    expect(result).not.toContain('(Closing Out)');
+  });
+
+  it('shows (Closing Out) in the Administrative Details section only, not in the greeting', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Sagar',
+      'Chavan',
+      infringement,
+      1,
+      undefined,
+      null,
+      null,
+      { ...baseAdministrativeContent, isClosingOut: true },
+    );
+
+    const [beforeAdminDetails, adminDetails] = result.split(
+      '<p><b>ADMINISTRATIVE DETAILS:</b></p>',
+    );
+
+    expect(beforeAdminDetails).not.toContain('(Closing Out)');
+    expect(adminDetails).toContain('(Closing Out)');
+    expect(result).toContain('Dear <b>Sagar</b>,');
+  });
+
+  it('shows (Closing Out) for the time-remaining (Core Team) email variant too', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Sagar',
+      'Chavan',
+      infringement,
+      6,
+      4,
+      1,
+      undefined,
+      { ...baseAdministrativeContent, isClosingOut: true },
+      10,
+    );
+
+    expect(result).toContain('(Closing Out)');
+    expect(result).toContain('Sagar Chavan');
+  });
+
+  it('uses a neutral "Dear" greeting instead of a time-of-day greeting', () => {
+    const infringement = {
+      date: '2025-05-12',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Maria',
+      'Gomez',
+      infringement,
+      1,
+      undefined,
+      null,
+      null,
+      baseAdministrativeContent,
+    );
+
+    expect(result).toContain('Dear <b>Maria</b>,');
+    expect(result).not.toContain('Good Morning');
+    expect(result).not.toContain('Good Afternoon');
+    expect(result).not.toContain('Good Evening');
+  });
+
+  it('appends pronouns in parentheses after the name when pronouns are provided', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody('Jane', 'Doe', infringement, 1, undefined, null, null, {
+      ...baseAdministrativeContent,
+      pronouns: 'she/her',
+    });
+
+    expect(result).toContain('<p><b>Name:</b> Jane Doe (she/her)</p>');
+  });
+
+  it('does not show parentheses when pronouns is an empty string', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody('Jane', 'Doe', infringement, 1, undefined, null, null, {
+      ...baseAdministrativeContent,
+      pronouns: '',
+    });
+
+    expect(result).toContain('<p><b>Name:</b> Jane Doe</p>');
+    expect(result).not.toContain('()');
+  });
+
+  it('does not show parentheses when pronouns is not provided', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Jane',
+      'Doe',
+      infringement,
+      1,
+      undefined,
+      null,
+      null,
+      baseAdministrativeContent,
+    );
+
+    expect(result).toContain('<p><b>Name:</b> Jane Doe</p>');
+    expect(result).not.toContain('()');
+  });
+
+  it('shows pronouns after the name when isClosingOut is true', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Sagar',
+      'Chavan',
+      infringement,
+      1,
+      undefined,
+      null,
+      null,
+      { ...baseAdministrativeContent, isClosingOut: true, pronouns: 'he/him' },
+    );
+
+    expect(result).toContain(
+      '<p><b>Name:</b> <span style="color: red;"><b>(Closing Out)</b></span> Sagar Chavan (he/him)</p>',
+    );
+  });
+
+  it('shows pronouns in the Administrative Details section only, not in the greeting', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody('Jane', 'Doe', infringement, 1, undefined, null, null, {
+      ...baseAdministrativeContent,
+      pronouns: 'she/her',
+    });
+
+    const [beforeAdminDetails, adminDetails] = result.split(
+      '<p><b>ADMINISTRATIVE DETAILS:</b></p>',
+    );
+
+    expect(beforeAdminDetails).not.toContain('she/her');
+    expect(adminDetails).toContain('(she/her)');
+    expect(result).toContain('Dear <b>Jane</b>,');
+  });
+
+  it('shows pronouns for the time-remaining (Core Team) email variant too', () => {
+    const infringement = {
+      date: '2026-09-10',
+      description: 'Missed weekly time commitment.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Jane',
+      'Doe',
+      infringement,
+      6,
+      4,
+      1,
+      undefined,
+      { ...baseAdministrativeContent, pronouns: 'she/her' },
+      10,
+    );
+
+    expect(result).toContain('Jane Doe (she/her)');
+  });
 });

@@ -8,7 +8,7 @@ jest.mock('../../models/taskComment', () => ({
   create: jest.fn(),
 }));
 
-jest.mock('../../models/studentTask', () => ({
+jest.mock('../../models/bmdashboard/studentTask', () => ({
   findOne: jest.fn(),
 }));
 
@@ -17,7 +17,7 @@ jest.mock('../../models/studentTask', () => ({
    ======================= */
 
 const TaskComment = require('../../models/taskComment');
-const StudentTask = require('../../models/studentTask');
+const StudentTask = require('../../models/bmdashboard/studentTask');
 const controller = require('../taskCommentController');
 
 /* =======================
@@ -86,7 +86,8 @@ describe('postStudentComments', () => {
     expect(res.status).toHaveBeenCalledWith(401);
   });
 
-  test('returns 403 when requestor role is not a student', async () => {
+  test('lets any logged-in user post (no Student role exists in the database)', async () => {
+    StudentTask.findOne.mockResolvedValue(null);
     const req = {
       params: { taskId: 'task-1' },
       body: { commentText: 'Hi', requestor: educatorRequestor },
@@ -95,7 +96,9 @@ describe('postStudentComments', () => {
 
     await controller.postStudentComments(req, res);
 
-    expect(res.status).toHaveBeenCalledWith(403);
+    // Passed the role check and went on to look up the task
+    expect(StudentTask.findOne).toHaveBeenCalledWith({ taskId: 'task-1' });
+    expect(res.status).not.toHaveBeenCalledWith(403);
   });
 
   test('returns 400 when commentText is empty', async () => {
@@ -172,13 +175,15 @@ describe('getStudentCommentsbyStudent', () => {
     ]);
   });
 
-  test('returns 403 for a non-student requestor', async () => {
+  test('lets any logged-in user read their own comments', async () => {
+    StudentTask.findOne.mockResolvedValue(null);
     const req = { params: { taskId: 'task-1' }, body: { requestor: educatorRequestor } };
     const res = mockRes();
 
     await controller.getStudentCommentsbyStudent(req, res);
 
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(StudentTask.findOne).toHaveBeenCalledWith({ taskId: 'task-1' });
+    expect(res.status).not.toHaveBeenCalledWith(403);
   });
 
   test('returns 404 when the task does not exist', async () => {
@@ -305,7 +310,8 @@ describe('deleteStudentComment', () => {
     expect(res.status).toHaveBeenCalledWith(404);
   });
 
-  test('returns 403 for a non-student requestor', async () => {
+  test('lets any logged-in user reach the delete step (ownership is still checked)', async () => {
+    StudentTask.findOne.mockResolvedValue(null);
     const req = {
       params: { taskId: 'task-1', commentId: 'c1' },
       body: { requestor: educatorRequestor },
@@ -314,6 +320,6 @@ describe('deleteStudentComment', () => {
 
     await controller.deleteStudentComment(req, res);
 
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).not.toHaveBeenCalledWith(403);
   });
 });

@@ -29,7 +29,9 @@ const permissionsRoles = [
       'updateTask',
       'swapTask',
       'deleteTask',
+      'viewAndInteractWithTaskDeadlinesBoxes',
       'viewTaskExtensionCount', // to view task extension count
+      'seeNumberOfTimesTimeAdded',
       'updateNum',
       // Teams
       'postTeam',
@@ -84,6 +86,10 @@ const permissionsRoles = [
       'editFormQuestions',
       'deleteFormQuestions',
       'manageJobForms',
+      // Announcements: YouTube Auto-Poster
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster
+      'postImgurContent',
     ],
   },
   {
@@ -194,10 +200,12 @@ const permissionsRoles = [
       'importTask',
       'postTask',
       'viewTaskExtensionCount', // to view task extension count
+      'seeNumberOfTimesTimeAdded',
       'updateNum',
       'updateTask',
       'swapTask',
       'deleteTask',
+      'viewAndInteractWithTaskDeadlinesBoxes',
       'postTeam',
       'deleteTeam',
       'putTeam',
@@ -243,6 +251,10 @@ const permissionsRoles = [
       'checkLeadTeamOfXplus',
       'editTeamCode',
       'totalValidWeeklySummaries',
+      // Announcements: YouTube Auto-Poster
+      'postYoutubeContent',
+      // Announcements: Imgur Auto-Poster
+      'postImgurContent',
     ],
   },
   {
