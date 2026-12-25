@@ -5,6 +5,7 @@ const moment = require('moment-timezone');
 const { Schema } = mongoose;
 const validate = require('mongoose-validator');
 const bcrypt = require('bcryptjs');
+const { PRONOUN_OPTIONS } = require('../constants/userProfile');
 
 const SALT_ROUNDS = 10;
 // Update createdDate to be the current date from the next day
@@ -98,6 +99,11 @@ const userProfileSchema = new Schema({
   },
   phoneNumber: [{ type: String, phoneNumber: String }],
   jobTitle: [{ type: String, jobTitle: String }],
+  pronouns: {
+    type: String,
+    enum: ['', ...PRONOUN_OPTIONS],
+    default: '',
+  },
   bio: { type: String },
   email: {
     type: String,
@@ -446,6 +452,16 @@ const userProfileSchema = new Schema({
           ref: 'BrowsableLessonPlan',
         },
       ],
+      // General evaluation feedback is separate from category/task feedback.
+      // Defaults represent absent feedback, not an assessment or publication date.
+      evaluationFeedback: {
+        overall: { type: String, trim: true, default: null },
+        strengths: { type: [String], default: [] },
+        improvements: { type: [String], default: [] },
+        authorId: { type: mongoose.Schema.Types.ObjectId, ref: 'userProfile', default: null },
+        teacherTitle: { type: String, trim: true, default: null },
+        updatedAt: { type: Date, default: null },
+      },
       lastEvaluationResultsViewedAt: {
         type: Date,
       },
@@ -464,7 +480,7 @@ const userProfileSchema = new Schema({
       assignedStudents: [
         {
           type: mongoose.Schema.Types.ObjectId,
-          ref: 'User',
+          ref: 'userProfile',
         },
       ],
     },
@@ -489,7 +505,7 @@ const userProfileSchema = new Schema({
       assignedTeachers: [
         {
           type: mongoose.Schema.Types.ObjectId,
-          ref: 'User',
+          ref: 'userProfile',
         },
       ],
     },

@@ -1,5 +1,11 @@
 const mongoose = require('mongoose');
 const Listings = require('../../models/lbdashboard/listings');
+const Village = require('../../models/lbdashboard/villages');
+const {
+  summarizeWinningVsAverageBids,
+  parseWinningVsAverageQuery,
+  OBJECT_ID_PATTERN,
+} = require('./winningVsAverageBidHelpers');
 
 const bidsDeadlineController = function (BidDeadlines) {
   const parseDate = (dateStr) => {
@@ -77,6 +83,64 @@ const bidsDeadlineController = function (BidDeadlines) {
         .send({ error: error.response?.data?.error || error.message || 'Unknown error' });
     }
   };
+  const getWinningVsAverageBids = async (req, res) => {
+    try {
+      const query = parseWinningVsAverageQuery(req.query);
+      if (query.error) {
+        return res.status(400).json({ error: query.error });
+      }
+      const { start, end, category, ids, limit } = query;
+
+      const deadlines = await BidDeadlines.find({ isActive: { $ne: false } })
+        .select('listingId endDate biddingHistory isClosed')
+        .lean();
+
+      const listingIds = [
+        ...new Set(
+          deadlines
+            .map((d) => d.listingId)
+            .filter(Boolean)
+            .map(String),
+        ),
+      ];
+      const listings = await Listings.find({ _id: { $in: listingIds } })
+        .select('title village')
+        .lean();
+
+      const villageRefs = [
+        ...new Set(
+          listings
+            .map((l) => l.village)
+            .filter(Boolean)
+            .map(String),
+        ),
+      ];
+      const villageObjectIds = villageRefs.filter((ref) => OBJECT_ID_PATTERN.test(ref));
+      const villageNames = villageRefs.filter((ref) => !OBJECT_ID_PATTERN.test(ref));
+      const villageConditions = [];
+      if (villageObjectIds.length) villageConditions.push({ _id: { $in: villageObjectIds } });
+      if (villageNames.length) villageConditions.push({ name: { $in: villageNames } });
+      const villages = villageConditions.length
+        ? await Village.find({ $or: villageConditions }).select('name').lean()
+        : [];
+
+      const result = summarizeWinningVsAverageBids({
+        deadlines,
+        listings,
+        villages,
+        start,
+        end,
+        category,
+        ids,
+        limit,
+      });
+      return res.status(200).json(result);
+    } catch (error) {
+      console.error('Failed to build winning vs average bid stats:', error);
+      return res.status(500).json({ error: error.message || 'Unknown error' });
+    }
+  };
+
   const addBidToHistory = async (modl, listingId, amount, paypalOrderId = null) => {
     if (!modl || amount == null) {
       throw new Error('model  and amount are required.');
@@ -100,6 +164,7 @@ const bidsDeadlineController = function (BidDeadlines) {
 
   return {
     getBidDeadlines,
+    getWinningVsAverageBids,
     postBidDeadlines,
     addBidToHistory,
   };
