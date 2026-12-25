@@ -91,6 +91,46 @@ describe('projectRiskProfileController.getRiskProfileSummary', () => {
     expect(issueQuery.issueDate.$lte.toISOString()).toBe('2026-01-31T23:59:59.999Z');
   });
 
+  test('loads issueDate with each open issue', async () => {
+    const select = jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
+    BuildingIssue.find.mockReturnValue({ select });
+    const res = mockRes();
+    await controller.getRiskProfileSummary({ query: {} }, res);
+    expect(select).toHaveBeenCalledWith('projectId issueDate');
+  });
+
+  test('returns per-day open issue counts by issueDate, oldest first, skipping undated issues', async () => {
+    mockIssueQuery([
+      { projectId, issueDate: new Date('2026-01-10T15:00:00Z') },
+      { projectId, issueDate: new Date('2026-01-02T08:00:00Z') },
+      { projectId, issueDate: new Date('2026-01-10T01:00:00Z') },
+      { projectId, issueDate: null },
+      { projectId, issueDate: 'not-a-date' },
+      { projectId: '507f1f77bcf86cd799439099', issueDate: new Date('2026-01-05T00:00:00Z') },
+    ]);
+    const res = mockRes();
+
+    await controller.getRiskProfileSummary(
+      { query: { startDate: '2026-01-01', endDate: '2026-01-31' } },
+      res,
+    );
+
+    const [result] = res.json.mock.calls[0][0];
+    expect(result.totalOpenIssues).toBe(5);
+    expect(result.dailyIssueCounts).toEqual([
+      { date: '2026-01-02', issues: 1 },
+      { date: '2026-01-10', issues: 2 },
+    ]);
+  });
+
+  test('returns an empty dailyIssueCounts when a project has no open issues', async () => {
+    const res = mockRes();
+    await controller.getRiskProfileSummary({ query: {} }, res);
+    const [result] = res.json.mock.calls[0][0];
+    expect(result.totalOpenIssues).toBe(0);
+    expect(result.dailyIssueCounts).toEqual([]);
+  });
+
   test('applies the project filter to building project IDs', async () => {
     const res = mockRes();
     await controller.getRiskProfileSummary({ query: { projects: projectId } }, res);
