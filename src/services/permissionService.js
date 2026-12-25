@@ -116,17 +116,7 @@ class PermissionService {
           ? originalInfringements
           : currentInfringements;
 
-      await userHelper.notifyInfringements(
-        safeOriginal,
-        currentInfringements,
-        results.firstName,
-        results.lastName,
-        results.email,
-        results.role,
-        results.startDate,
-        results.jobTitle?.[0],
-        results.weeklycommittedHours,
-      );
+      await userHelper.notifyInfringements(safeOriginal, currentInfringements, results);
     } catch (error) {
       logger.logException(error, 'Error notifying infringements after permission update');
     }

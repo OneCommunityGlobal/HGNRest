@@ -21,7 +21,8 @@ jest.mock('../models/hgnFormResponse', () => ({
 const mongoose = require('mongoose');
 const { hasPermission } = require('../utilities/permissions');
 const PromotionDetail = require('../models/promotionDetail');
-const FormResponse = require('../models/hgnFormResponse');
+require('../models/hgnFormResponse');
+const promotionEligibilityRouter = require('../routes/promotionEligibilityRouter');
 const promotionEligibilityController = require('./promotionEligibilityController');
 
 const OWNER_ID = '665234c757ca141fe891e1ca';
@@ -244,10 +245,11 @@ describe('getPromotionEligibilityData, filtering by reviewer group', () => {
 
     UserProfile = { find: jest.fn(() => ({ lean: () => Promise.resolve(REVIEWERS) })) };
     TimeEntry = { aggregate: jest.fn().mockResolvedValue([]) };
-    Task = { countDocuments: jest.fn().mockResolvedValue(0) };
+    Task = { aggregate: jest.fn().mockResolvedValue([]) };
     PromotionEligibility = {
       find: jest.fn(() => ({ lean: () => Promise.resolve([]) })),
       findOneAndUpdate: jest.fn().mockResolvedValue({}),
+      bulkWrite: jest.fn().mockResolvedValue({}),
     };
     ReviewerGroup = { find: jest.fn(() => ({ lean: () => Promise.resolve(GROUPS) })) };
 
@@ -295,8 +297,20 @@ describe('getPromotionEligibilityData, filtering by reviewer group', () => {
   it('filters before the per-reviewer queries, so a narrow group does less work', async () => {
     await controller.getPromotionEligibilityData(requestFor({ groupKey: '95xx' }), mockRes);
 
-    expect(Task.countDocuments).toHaveBeenCalledTimes(2);
-    expect(PromotionEligibility.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    // One batched aggregate each, not one per reviewer, and each scoped to the
+    // 2 reviewers the 95xx group matched rather than all 4.
+    expect(Task.aggregate).toHaveBeenCalledTimes(1);
+    const [taskMatchStage] = Task.aggregate.mock.calls[0][0];
+    expect(taskMatchStage.$match.resources.$elemMatch.userID.$in).toHaveLength(2);
+
+    expect(TimeEntry.aggregate).toHaveBeenCalledTimes(1);
+    const [timeMatchStage] = TimeEntry.aggregate.mock.calls[0][0];
+    expect(timeMatchStage.$match.personId.$in).toHaveLength(2);
+
+    // One bulkWrite covering both reviewers, not one findOneAndUpdate each.
+    expect(PromotionEligibility.bulkWrite).toHaveBeenCalledTimes(1);
+    expect(PromotionEligibility.bulkWrite.mock.calls[0][0]).toHaveLength(2);
+    expect(PromotionEligibility.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('400s on a group key that does not exist rather than silently returning everyone', async () => {
@@ -350,8 +364,13 @@ describe('getPromotionEligibilityData, weekly requirements and remaining weeks',
 
   const entryReturned = () => mockRes.json.mock.calls[0][0][0];
 
+  // The batched aggregate groups by personId as well as year/week, so each
+  // row needs one to land under the right reviewer; REVIEWER is the only one
+  // in this suite.
   const givenWeeklyCounts = (counts) => {
-    TimeEntry.aggregate = jest.fn().mockResolvedValue(counts);
+    TimeEntry.aggregate = jest
+      .fn()
+      .mockResolvedValue(counts.map((entry) => ({ personId: REVIEWER._id, ...entry })));
   };
 
   beforeEach(() => {
@@ -361,10 +380,11 @@ describe('getPromotionEligibilityData, weekly requirements and remaining weeks',
 
     UserProfile = { find: jest.fn(() => ({ lean: () => Promise.resolve([REVIEWER]) })) };
     TimeEntry = { aggregate: jest.fn().mockResolvedValue([]) };
-    Task = { countDocuments: jest.fn().mockResolvedValue(0) };
+    Task = { aggregate: jest.fn().mockResolvedValue([]) };
     PromotionEligibility = {
       find: jest.fn(() => ({ lean: () => Promise.resolve([]) })),
       findOneAndUpdate: jest.fn().mockResolvedValue({}),
+      bulkWrite: jest.fn().mockResolvedValue({}),
     };
 
     controller = promotionEligibilityController(
@@ -571,7 +591,7 @@ describe('previewPromotions', () => {
     promotionEligibilityController(
       UserProfile,
       { aggregate: jest.fn().mockResolvedValue([]) },
-      { countDocuments: jest.fn().mockResolvedValue(0) },
+      { aggregate: jest.fn().mockResolvedValue([]) },
       { find: jest.fn(() => ({ lean: () => Promise.resolve([]) })), findOneAndUpdate: jest.fn() },
       null,
       Team,
@@ -1034,6 +1054,125 @@ describe('PR entries and ratings', () => {
       await controller.addPrEntry(request({ prNumber: '1234' }, { reviewerId: 'nope' }), mockRes);
       expect(mockRes.status).toHaveBeenCalledWith(400);
     });
+
+    it.each(['0', 0, 'FE-0', '#000'])('rejects PR number %p', async (prNumber) => {
+      await controller.addPrEntry(request({ prNumber }, { reviewerId: REVIEWER }), mockRes);
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      expect(PromotionPrEntry.create).not.toHaveBeenCalled();
+    });
+
+    describe('future weeks', () => {
+      beforeEach(() => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        // Week 33 of 2026.
+        jest.setSystemTime(new Date('2026-08-19T12:00:00Z'));
+      });
+
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it.each([
+        [2026, 34],
+        [2027, 1],
+        [2030, 10],
+      ])('rejects year %i week %i', async (year, week) => {
+        await controller.addPrEntry(
+          request({ prNumber: '1234', year, week }, { reviewerId: REVIEWER }),
+          mockRes,
+        );
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(PromotionPrEntry.create).not.toHaveBeenCalled();
+      });
+
+      it('accepts the current week given explicitly', async () => {
+        await controller.addPrEntry(
+          request({ prNumber: '1234', year: 2026, week: 33 }, { reviewerId: REVIEWER }),
+          mockRes,
+        );
+        expect(mockRes.status).toHaveBeenCalledWith(201);
+      });
+    });
+  });
+
+  describe('deletePrEntry', () => {
+    it('deletes the entry and returns it', async () => {
+      PromotionPrEntry.findByIdAndDelete = jest
+        .fn()
+        .mockResolvedValue({ _id: ENTRY, reviewerId: REVIEWER, prNumber: '1234' });
+      controller = build();
+
+      await controller.deletePrEntry(request({}, { entryId: ENTRY }), mockRes);
+
+      expect(PromotionPrEntry.findByIdAndDelete).toHaveBeenCalledWith(ENTRY);
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      expect(body().prNumber).toBe('1234');
+    });
+
+    it('lets the same PR be added again after it is deleted', async () => {
+      const duplicate = new Error('E11000 duplicate key');
+      duplicate.code = 11000;
+      let stored = true;
+      PromotionPrEntry.create = jest.fn().mockImplementation((doc) => {
+        if (stored) return Promise.reject(duplicate);
+        stored = true;
+        return Promise.resolve({ _id: ENTRY, ...doc });
+      });
+      PromotionPrEntry.findByIdAndDelete = jest.fn().mockImplementation(() => {
+        stored = false;
+        return Promise.resolve({ _id: ENTRY, reviewerId: REVIEWER, prNumber: '1234' });
+      });
+      controller = build();
+      const add = () =>
+        controller.addPrEntry(request({ prNumber: '1234' }, { reviewerId: REVIEWER }), mockRes);
+
+      await add();
+      expect(mockRes.status).toHaveBeenLastCalledWith(409);
+
+      await controller.deletePrEntry(request({}, { entryId: ENTRY }), mockRes);
+      await add();
+      expect(mockRes.status).toHaveBeenLastCalledWith(201);
+    });
+
+    it('404s on an entry that does not exist', async () => {
+      PromotionPrEntry.findByIdAndDelete = jest.fn().mockResolvedValue(null);
+      controller = build();
+
+      await controller.deletePrEntry(request({}, { entryId: ENTRY }), mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(404);
+    });
+
+    it('rejects a malformed entry id without touching the database', async () => {
+      PromotionPrEntry.findByIdAndDelete = jest.fn();
+      controller = build();
+
+      await controller.deletePrEntry(request({}, { entryId: 'nope' }), mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      expect(PromotionPrEntry.findByIdAndDelete).not.toHaveBeenCalled();
+    });
+
+    it('uses the same permission check as adding one', async () => {
+      hasPermission.mockResolvedValue(false);
+      PromotionPrEntry.findByIdAndDelete = jest.fn();
+      controller = build();
+
+      await controller.deletePrEntry(request({}, { entryId: ENTRY }), mockRes);
+
+      expect(hasPermission).toHaveBeenCalledWith(expect.anything(), 'getReports');
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(PromotionPrEntry.findByIdAndDelete).not.toHaveBeenCalled();
+    });
+
+    it('500s when the delete fails', async () => {
+      PromotionPrEntry.findByIdAndDelete = jest.fn().mockRejectedValue(new Error('down'));
+      controller = build();
+
+      await controller.deletePrEntry(request({}, { entryId: ENTRY }), mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(500);
+    });
   });
 
   describe('updatePrEntryRating', () => {
@@ -1323,10 +1462,11 @@ describe('History column', () => {
     controller = promotionEligibilityController(
       { find: jest.fn(() => ({ lean: () => Promise.resolve([REVIEWER]) })) },
       TimeEntry,
-      { countDocuments: jest.fn().mockResolvedValue(0) },
+      { aggregate: jest.fn().mockResolvedValue([]) },
       {
         find: jest.fn(() => ({ lean: () => Promise.resolve([]) })),
         findOneAndUpdate: jest.fn().mockResolvedValue({}),
+        bulkWrite: jest.fn().mockResolvedValue({}),
       },
       null,
     );
@@ -1345,9 +1485,9 @@ describe('History column', () => {
 
   it('returns one row per prior week, oldest first so it reads left to right', async () => {
     TimeEntry.aggregate.mockResolvedValue([
-      { year: 2026, week: 32, reviewCount: 10 },
-      { year: 2026, week: 31, reviewCount: 6 },
-      { year: 2026, week: 30, reviewCount: 7 },
+      { personId: REVIEWER._id, year: 2026, week: 32, reviewCount: 10 },
+      { personId: REVIEWER._id, year: 2026, week: 31, reviewCount: 6 },
+      { personId: REVIEWER._id, year: 2026, week: 30, reviewCount: 7 },
     ]);
 
     await controller.getPromotionEligibilityData(req(), mockRes);
@@ -1358,8 +1498,8 @@ describe('History column', () => {
 
   it('flags a week below PRs Needed, which is what the spec colours red', async () => {
     TimeEntry.aggregate.mockResolvedValue([
-      { year: 2026, week: 32, reviewCount: 10 },
-      { year: 2026, week: 31, reviewCount: 6 },
+      { personId: REVIEWER._id, year: 2026, week: 32, reviewCount: 10 },
+      { personId: REVIEWER._id, year: 2026, week: 31, reviewCount: 6 },
     ]);
 
     await controller.getPromotionEligibilityData(req(), mockRes);
@@ -1371,8 +1511,8 @@ describe('History column', () => {
 
   it('leaves the current week out, since History is prior weeks', async () => {
     TimeEntry.aggregate.mockResolvedValue([
-      { year: 2026, week: 33, reviewCount: 2 },
-      { year: 2026, week: 32, reviewCount: 10 },
+      { personId: REVIEWER._id, year: 2026, week: 33, reviewCount: 2 },
+      { personId: REVIEWER._id, year: 2026, week: 32, reviewCount: 10 },
     ]);
 
     await controller.getPromotionEligibilityData(req(), mockRes);
@@ -1381,7 +1521,9 @@ describe('History column', () => {
   });
 
   it('never flags a week red when the requirement is zero', async () => {
-    TimeEntry.aggregate.mockResolvedValue([{ year: 2026, week: 32, reviewCount: 0 }]);
+    TimeEntry.aggregate.mockResolvedValue([
+      { personId: REVIEWER._id, year: 2026, week: 32, reviewCount: 0 },
+    ]);
     controller = promotionEligibilityController(
       {
         find: jest.fn(() => ({
@@ -1389,10 +1531,11 @@ describe('History column', () => {
         })),
       },
       TimeEntry,
-      { countDocuments: jest.fn().mockResolvedValue(0) },
+      { aggregate: jest.fn().mockResolvedValue([]) },
       {
         find: jest.fn(() => ({ lean: () => Promise.resolve([]) })),
         findOneAndUpdate: jest.fn().mockResolvedValue({}),
+        bulkWrite: jest.fn().mockResolvedValue({}),
       },
       null,
     );
@@ -1639,5 +1782,258 @@ describe('mongoose ObjectId validation assumption', () => {
   it('treats the ids used above as valid, so the 400 tests fail for the right reason', () => {
     expect(mongoose.Types.ObjectId.isValid(REVIEWER_ID)).toBe(true);
     expect(mongoose.Types.ObjectId.isValid('not-an-object-id')).toBe(false);
+  });
+});
+
+describe('Review for This Week: current-week counts, graded PR reconciliation, and batching', () => {
+  const REV_A = '637af0c0fb9bbc1e308cff01';
+  const REV_B = '637af0c0fb9bbc1e308cff03';
+
+  const USERS = [
+    {
+      _id: REV_A,
+      firstName: 'Ann',
+      lastName: 'Adams',
+      weeklycommittedHours: 20, // 10 PRs/week
+      createdDate: '2026-08-15T12:00:00Z', // joined <= 1 week ago -> New Member
+      teamCode: 'TEAM1',
+      role: 'Volunteer',
+    },
+    {
+      _id: REV_B,
+      firstName: 'Ola',
+      lastName: 'Olsen',
+      weeklycommittedHours: 20, // 10 PRs/week
+      createdDate: '2025-01-01T00:00:00Z', // Existing Member
+      teamCode: 'TEAM2',
+      role: 'Volunteer',
+    },
+  ];
+
+  const NOW = new Date('2026-08-19T12:00:00Z'); // 2026 week 33
+  const CURRENT_WEEK = { year: 2026, week: 33 };
+
+  let UserProfile;
+  let TimeEntry;
+  let Task;
+  let PromotionEligibility;
+  let PromotionPrEntry;
+  let mockRes;
+
+  const makeReq = (body = {}) => ({
+    params: {},
+    body: { requestor: { requestorId: OWNER_ID, role: 'Administrator' }, ...body },
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] }).setSystemTime(NOW);
+    hasPermission.mockResolvedValue(true);
+
+    UserProfile = { find: jest.fn(() => ({ lean: () => Promise.resolve(USERS) })) };
+    TimeEntry = { aggregate: jest.fn().mockResolvedValue([]) };
+    Task = { aggregate: jest.fn().mockResolvedValue([]) };
+    PromotionEligibility = {
+      find: jest.fn(() => ({ lean: () => Promise.resolve([]) })),
+      bulkWrite: jest.fn().mockResolvedValue({}),
+    };
+    PromotionPrEntry = {
+      aggregate: jest.fn().mockResolvedValue([]),
+      find: jest.fn(() => ({ sort: () => ({ lean: () => Promise.resolve([]) }) })),
+    };
+
+    mockRes = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+      send: jest.fn().mockReturnThis(),
+    };
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('computes currentWeekReviews, reviewsThisWeek, weeklyRequirementsMet, and reconciles graded PRs with historical tasks in batched queries', async () => {
+    // Ann (20h -> 10 PRs/wk):
+    //   Week 33 (current): 10 qualifying graded PRs + 1 generic review task -> 10 reviews this week (met!)
+    //   Week 32 (prior): 10 task-only reviews -> 1 successful week (1 remaining)
+    // Ola (20h -> 10 PRs/wk):
+    //   Week 33 (current): 10 task-only reviews, all graded "Did not review" (reviewCount: 0) -> 0 this week (not met!)
+    //   Week 32 & 31 (prior): 10 graded qualifying PRs each -> 2 successful weeks (0 remaining)
+    TimeEntry.aggregate.mockResolvedValue([
+      { personId: REV_A, ...CURRENT_WEEK, reviewCount: 1 },
+      { personId: REV_A, year: 2026, week: 32, reviewCount: 10 },
+      { personId: REV_B, ...CURRENT_WEEK, reviewCount: 10 },
+    ]);
+    Task.aggregate.mockResolvedValue([{ _id: REV_A, totalReviews: 1 }]);
+    PromotionPrEntry.aggregate.mockResolvedValue([
+      { reviewerId: REV_A, ...CURRENT_WEEK, reviewCount: 10 },
+      { reviewerId: REV_B, ...CURRENT_WEEK, reviewCount: 0 },
+      { reviewerId: REV_B, year: 2026, week: 32, reviewCount: 10 },
+      { reviewerId: REV_B, year: 2026, week: 31, reviewCount: 10 },
+    ]);
+
+    const controller = promotionEligibilityController(
+      UserProfile,
+      TimeEntry,
+      Task,
+      PromotionEligibility,
+      null,
+      null,
+      null,
+      PromotionPrEntry,
+    );
+
+    await controller.getPromotionEligibilityData(makeReq(), mockRes);
+
+    expect(mockRes.status).toHaveBeenCalledWith(200);
+
+    // O(1) batched queries across all reviewers, plus one bulkWrite
+    expect(TimeEntry.aggregate).toHaveBeenCalledTimes(1);
+    expect(Task.aggregate).toHaveBeenCalledTimes(1);
+    expect(PromotionPrEntry.aggregate).toHaveBeenCalledTimes(1);
+    expect(PromotionEligibility.bulkWrite).toHaveBeenCalledTimes(1);
+
+    // Verify aggregation filters out unrated (null) and future weeks and counts only qualifying ratings
+    const [matchStage, groupStage] = PromotionPrEntry.aggregate.mock.calls[0][0];
+    expect(matchStage.$match.rating).toEqual({ $ne: null });
+    expect(matchStage.$match.$or).toContainEqual({ year: 2026, week: { $lte: 33 } });
+    expect(groupStage.$group.reviewCount.$sum.$cond).toEqual([
+      { $in: ['$rating', ['Needs more details', 'Good', 'Exceptional']] },
+      1,
+      0,
+    ]);
+
+    const rows = mockRes.json.mock.calls[0][0];
+    const ann = rows.find((r) => r.reviewerId === REV_A);
+    const ola = rows.find((r) => r.reviewerId === REV_B);
+
+    expect(ann).toMatchObject({
+      prsNeeded: 10,
+      requiredPRs: 10,
+      currentWeek: CURRENT_WEEK,
+      currentWeekReviews: 10,
+      reviewsThisWeek: 10,
+      weeklyRequirementsMet: true,
+      successfulWeeks: 1,
+      remainingWeeks: 1,
+      totalReviews: 20,
+      isNewMember: true,
+      history: [{ year: 2026, week: 32, reviewCount: 10, belowRequirement: false }],
+    });
+
+    expect(ola).toMatchObject({
+      prsNeeded: 10,
+      currentWeek: CURRENT_WEEK,
+      currentWeekReviews: 0,
+      reviewsThisWeek: 0,
+      weeklyRequirementsMet: false,
+      successfulWeeks: 2,
+      remainingWeeks: 0,
+      totalReviews: 20,
+      isNewMember: false,
+    });
+  });
+
+  it('includes currentWeek metadata on single and bulk PR entry reads', async () => {
+    const controller = promotionEligibilityController(
+      UserProfile,
+      TimeEntry,
+      Task,
+      PromotionEligibility,
+      null,
+      null,
+      null,
+      PromotionPrEntry,
+    );
+
+    await controller.getPrEntries({ params: { reviewerId: REV_A }, body: makeReq().body }, mockRes);
+    expect(mockRes.json.mock.calls[0][0]).toEqual({
+      weeks: [],
+      currentWeek: CURRENT_WEEK,
+    });
+
+    mockRes.json.mockClear();
+    await controller.getPrEntriesForReviewers(makeReq({ reviewerIds: [REV_A] }), mockRes);
+    expect(mockRes.json.mock.calls[0][0]).toEqual({
+      reviewers: { [REV_A]: { weeks: [] } },
+      currentWeek: CURRENT_WEEK,
+    });
+  });
+
+  it('includes reviewers who qualified via graded PromotionPrEntry weeks in getPromotionPending', async () => {
+    UserProfile.find
+      .mockReturnValueOnce({ lean: () => Promise.resolve(USERS) })
+      .mockReturnValueOnce({ lean: () => Promise.resolve([]) });
+    PromotionPrEntry.aggregate.mockResolvedValue([
+      { reviewerId: REV_B, year: 2026, week: 32, reviewCount: 10 },
+      { reviewerId: REV_B, year: 2026, week: 31, reviewCount: 11 },
+    ]);
+
+    const controller = promotionEligibilityController(
+      UserProfile,
+      TimeEntry,
+      Task,
+      PromotionEligibility,
+      null,
+      null,
+      null,
+      PromotionPrEntry,
+    );
+
+    await controller.getPromotionPending(makeReq(), mockRes);
+
+    expect(mockRes.status).toHaveBeenCalledWith(200);
+    expect(mockRes.json.mock.calls[0][0]).toEqual([
+      {
+        reviewerId: REV_B,
+        prReviewer: 'Ola Olsen',
+        teamCode: 'TEAM2',
+        teamLeaderName: '',
+        weeklyPRs: [
+          { week: '2026-W31', count: 11 },
+          { week: '2026-W32', count: 10 },
+        ],
+      },
+    ]);
+  });
+
+  it('supports GET requests with req.user and req.query.groupKey alongside POST body', async () => {
+    const controller = promotionEligibilityController(
+      UserProfile,
+      TimeEntry,
+      Task,
+      PromotionEligibility,
+      null,
+      null,
+      null,
+      PromotionPrEntry,
+    );
+
+    await controller.getPromotionEligibilityData(
+      {
+        user: { requestorId: OWNER_ID, role: 'Administrator' },
+        query: { groupKey: '97xx' },
+      },
+      mockRes,
+    );
+
+    expect(mockRes.status).toHaveBeenCalledWith(200);
+    const rows = mockRes.json.mock.calls[0][0];
+    expect(rows.map((r) => r.reviewerName)).toEqual(['Ola Olsen']);
+  });
+
+  it('registers both GET and POST on read routes and POST on promote routes in promotionEligibilityRouter', () => {
+    const router = promotionEligibilityRouter({}, {}, {}, {}, {});
+    const methodsByPath = Object.fromEntries(
+      router.stack
+        .filter((layer) => layer.route)
+        .map((layer) => [layer.route.path, layer.route.methods]),
+    );
+
+    expect(methodsByPath['/reviewer-groups']).toMatchObject({ get: true, post: true });
+    expect(methodsByPath['/promotion-eligibility']).toMatchObject({ get: true, post: true });
+    expect(methodsByPath['/promotion-pending']).toMatchObject({ get: true, post: true });
+    expect(methodsByPath['/promote-members']).toMatchObject({ post: true });
   });
 });
