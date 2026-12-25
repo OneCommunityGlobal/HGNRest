@@ -109,12 +109,26 @@ const bmNewLessonController = function (BuildingNewLesson) {
   };
   const bmPostLessonList = async (req, res) => {
     try {
-      // eslint-disable-next-line no-unused-vars
-      const newLesson = BuildingNewLesson.create(req.body)
-        .then((result) => res.status(201).send(result))
-        .catch((error) => res.status(500).send(error));
-    } catch (err) {
-      res.json(err);
+      const { title, content, tags, author, relatedProject, allowedRoles, files } = req.body;
+      const newLesson = await BuildingNewLesson.create({
+        title,
+        content,
+        tags,
+        author,
+        relatedProject,
+        allowedRoles,
+        files,
+      });
+      return res.status(201).send(newLesson);
+    } catch (error) {
+      if (error?.name === 'ValidationError') {
+        const message = Object.values(error.errors || {})
+          .map((fieldError) => fieldError.message)
+          .join(' ');
+        return res.status(400).json({ error: message || 'Invalid lesson data' });
+      }
+      logger.logException(error, 'bmPostLessonList');
+      return res.status(500).json({ error: 'Internal Server Error' });
     }
   };
   const bmGetSingleLesson = async (req, res) => {
