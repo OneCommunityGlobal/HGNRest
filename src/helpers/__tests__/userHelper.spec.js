@@ -57,7 +57,9 @@ jest.mock('../../models/timeOffRequest', () => ({
   deleteMany: jest.fn(),
   find: jest.fn(),
 }));
-
+jest.mock('../../models/userStateSelection', () => ({
+  exists: jest.fn(),
+}));
 /* =======================
    IMPORTS AFTER MOCKS
    ======================= */

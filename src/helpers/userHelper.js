@@ -37,6 +37,7 @@ const notificationService = require('../services/notificationService');
 const { NEW_USER_BLUE_SQUARE_NOTIFICATION_MESSAGE } = require('../constants/message');
 const timeUtils = require('../utilities/timeUtils');
 const Team = require('../models/team');
+const UserStateSelection = require('../models/userStateSelection');
 
 const DEFAULT_CC_EMAILS = ['onecommunityglobal@gmail.com', 'jae@onecommunityglobal.org'];
 const DEFAULT_BCC_EMAILS = ['onecommunityhospitality@gmail.com'];
@@ -235,7 +236,23 @@ const userHelper = function () {
     };
   };
 
-  const isClosingOut = (user) => !!(user && user.endDate);
+  const CLOSING_OUT_KEY = 'closing-out';
+
+  // A user is "closing out" if an end date is set OR they have the Closing Out state tag.
+  const isClosingOut = async (user) => {
+    if (!user) return false;
+    if (user.endDate) return true; // short-circuit, no DB hit
+
+    try {
+      return !!(await UserStateSelection.exists({
+        userId: user._id,
+        'stateIndicators.key': CLOSING_OUT_KEY,
+      }));
+    } catch (err) {
+      logger.logException(err, 'isClosingOut: failed to check Closing Out state tag');
+      return false;
+    }
+  };
 
   const CLOSING_OUT_LABEL = '<span style="color: red;"><b>(Closing Out)</b></span>';
 
@@ -818,7 +835,7 @@ const userHelper = function () {
           role: status.role,
           userTitle: status.jobTitle?.[0] ?? 'N/A',
           historyInfringements,
-          isClosingOut: isClosingOut(status),
+          isClosingOut: await isClosingOut(status),
           pronouns: status.pronouns,
         };
 
@@ -1994,7 +2011,7 @@ const userHelper = function () {
       userTitle: user.jobTitle?.[0],
       weeklycommittedHours: user.weeklycommittedHours,
       historyInfringements,
-      isClosingOut: isClosingOut({ endDate: user.endDate }),
+      isClosingOut: await isClosingOut(user),
       pronouns: user.pronouns,
     };
 
@@ -3337,7 +3354,7 @@ const userHelper = function () {
           role: user.role,
           userTitle: user.jobTitle?.[0] || 'Volunteer',
           historyInfringements: 'Previously assigned blue square – resend only.',
-          isClosingOut: isClosingOut(user),
+          isClosingOut: await isClosingOut(user),
           pronouns: user.pronouns,
         };
 
