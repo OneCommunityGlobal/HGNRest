@@ -4,21 +4,14 @@ const mongoose = require('mongoose');
 
 const router = express.Router();
 const {
+  getStudentsInGroup,
   computeStudentScore,
   performanceCategory,
   computeGroupPerformance,
+  listClassesForRequestor,
 } = require('../controllers/ClassAggregation/classAggregationController');
 
 // ---------------------- Helpers ----------------------
-async function getStudentsInClass(classId) {
-  const { db } = mongoose.connection;
-  const members = await db
-    .collection('studentgroupmembers')
-    .find({ groupId: new mongoose.Types.ObjectId(classId) })
-    .toArray();
-  return members.map(({ studentId }) => studentId);
-}
-
 async function getStudentData(studentId) {
   const { db } = mongoose.connection;
   const profile = await db
@@ -29,6 +22,18 @@ async function getStudentData(studentId) {
     .findOne({ studentId: new mongoose.Types.ObjectId(studentId) });
   return { profile, metrics: metrics?.metrics || null };
 }
+
+// ---------------------- GET /educator/reports/classes ----------------------
+router.get('/classes', async (req, res) => {
+  try {
+    const requestor = req.body?.requestor;
+    if (!requestor?.requestorId) return res.status(401).json({ error: 'Unauthorized' });
+    return res.json(await listClassesForRequestor(requestor));
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
 
 // ---------------------- GET /educator/reports/class/:classId ----------------------
 router.get('/class/:classId', async (req, res) => {
@@ -41,7 +46,7 @@ router.get('/class/:classId', async (req, res) => {
       .findOne({ _id: new mongoose.Types.ObjectId(classId) });
     if (!group) return res.status(404).json({ error: 'Class not found' });
 
-    const studentIds = await getStudentsInClass(classId);
+    const studentIds = await getStudentsInGroup(classId);
 
     const students = await Promise.all(
       studentIds.map(async (studentId) => {
@@ -67,7 +72,8 @@ router.get('/class/:classId', async (req, res) => {
       className: group.name,
       totalStudents: students.length,
       classPerformance,
-      performanceCategory: performanceCategory(classPerformance),
+      performanceCategory:
+        classPerformance === null ? 'No data' : performanceCategory(classPerformance),
       students,
     });
   } catch (err) {
