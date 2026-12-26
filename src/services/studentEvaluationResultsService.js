@@ -327,6 +327,7 @@ async function getEvaluationResultNotifications(studentId) {
   };
 }
 
+// Viewing the page records a visit only; the notification stays unread until the student dismisses it.
 async function markEvaluationResultsViewed(studentId, viewedAt = new Date()) {
   const studentObjectId = toObjectId(studentId);
   const updatedStudent = await UserProfile.findByIdAndUpdate(
@@ -341,18 +342,14 @@ async function markEvaluationResultsViewed(studentId, viewedAt = new Date()) {
     },
   );
 
-  await Notification.updateMany(
-    {
-      recipient: studentObjectId,
-      type: 'evaluation_results',
-      isRead: false,
-    },
-    {
-      $set: { isRead: true },
-    },
-  );
-
   return updatedStudent;
+}
+
+// Score every stored category, not just those in this publication, so the notification matches the page.
+async function buildPublicationMessage(message, studentId, session) {
+  const evaluations = await StudentEvaluation.find({ studentId }).session(session).lean();
+  const overallScore = calculateOverallScore(evaluations);
+  return overallScore === null ? message : `${message}<br />Overall score: ${overallScore}%`;
 }
 
 // Every write uses the same session and runs sequentially; failures roll back the publication.
@@ -449,10 +446,15 @@ async function publishStudentEvaluationResults(payload) {
         { new: true, runValidators: true, session },
       );
       if (!student) throw new Error('Student profile not found.');
+      const message = await buildPublicationMessage(
+        validated.message,
+        validated.studentObjectId,
+        session,
+      );
       await Notification.create(
         [
           {
-            message: validated.message,
+            message,
             sender: validated.teacherObjectId,
             recipient: validated.studentObjectId,
             type: 'evaluation_results',
