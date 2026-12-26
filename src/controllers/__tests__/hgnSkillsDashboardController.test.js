@@ -1,6 +1,7 @@
 jest.mock('../../models/hgnFormResponse');
 jest.mock('../../models/userProfile');
 jest.mock('../../models/HgnSkillsDashboardMetadata');
+jest.mock('../../models/HgnSkillsTeamNotes');
 jest.mock('../../utilities/permissions', () => ({
   hasPermission: jest.fn(),
 }));
@@ -8,6 +9,7 @@ jest.mock('../../utilities/permissions', () => ({
 const FormResponse = require('../../models/hgnFormResponse');
 const UserProfile = require('../../models/userProfile');
 const DashboardMetadata = require('../../models/HgnSkillsDashboardMetadata');
+const TeamNotes = require('../../models/HgnSkillsTeamNotes');
 const { hasPermission } = require('../../utilities/permissions');
 const hgnSkillsDashboardController = require('../hgnSkillsDashboardController');
 
@@ -51,6 +53,107 @@ describe('HgnSkillsDashboardController', () => {
     UserProfile.aggregate.mockResolvedValue([]);
     DashboardMetadata.find.mockReturnValue(mockQuery([]));
   });
+  DashboardMetadata.findOne.mockReturnValue(mockQuery(null));
+  TeamNotes.find.mockReturnValue(mockQuery([]));
+  TeamNotes.findOne.mockReturnValue(mockQuery(null));
+
+  it.each([
+    ['TEAM02', 'New team notes'],
+    ['team01', 'Case-sensitive team notes'],
+    ['TEAM03', ''],
+  ])('should display the correct notes after moving to %s', async (newTeamCode, newNotes) => {
+    const otherUserId = '507f1f77bcf86cd799439013';
+
+    FormResponse.find.mockReturnValue(mockQuery([{ user_id: userId }, { user_id: otherUserId }]));
+
+    UserProfile.find.mockReturnValueOnce(
+      mockSelectQuery([
+        { _id: userId, teamCode: 'TEAM01' },
+        { _id: otherUserId, teamCode: 'TEAM01' },
+      ]),
+    );
+
+    const originalNotes = {
+      teamCode: 'TEAM01',
+      teamNotes: 'Original team notes',
+    };
+
+    TeamNotes.find.mockReturnValueOnce(mockQuery([originalNotes]));
+
+    await controller.getSkillsSummary(req, res);
+
+    expect(res.json.mock.calls[0][0].members[0].teamNotes).toBe('Original team notes');
+
+    UserProfile.find.mockReturnValueOnce(
+      mockSelectQuery([
+        { _id: userId, teamCode: newTeamCode },
+        { _id: otherUserId, teamCode: 'TEAM01' },
+      ]),
+    );
+
+    const notes = [originalNotes];
+
+    if (newNotes) {
+      notes.push({ teamCode: newTeamCode, teamNotes: newNotes });
+    }
+
+    TeamNotes.find.mockReturnValueOnce(mockQuery(notes));
+
+    await controller.getSkillsSummary(req, res);
+
+    const { members } = res.json.mock.calls[1][0];
+
+    expect(members.find((member) => member.userId === userId)).toEqual(
+      expect.objectContaining({
+        teamCode: newTeamCode,
+        teamNotes: newNotes,
+      }),
+    );
+
+    expect(members.find((member) => member.userId === otherUserId)).toEqual(
+      expect.objectContaining({
+        teamCode: 'TEAM01',
+        teamNotes: 'Original team notes',
+      }),
+    );
+
+    expect(TeamNotes.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+  it('should return the same notes for members of the same team', async () => {
+    const otherUserId = '507f1f77bcf86cd799439013';
+
+    FormResponse.find.mockReturnValue(mockQuery([{ user_id: userId }, { user_id: otherUserId }]));
+
+    UserProfile.find.mockReturnValue(
+      mockSelectQuery([
+        { _id: userId, teamCode: 'TEAM01' },
+        { _id: otherUserId, teamCode: 'TEAM01' },
+      ]),
+    );
+
+    TeamNotes.find.mockReturnValue(
+      mockQuery([
+        {
+          teamCode: 'TEAM01',
+          teamNotes: 'Shared team notes',
+        },
+      ]),
+    );
+
+    await controller.getSkillsSummary(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const { members } = res.json.mock.calls[0][0];
+
+    expect(members).toHaveLength(2);
+    expect(members[0].teamNotes).toBe('Shared team notes');
+    expect(members[1].teamNotes).toBe('Shared team notes');
+
+    expect(TeamNotes.find).toHaveBeenCalledWith({
+      teamCode: { $in: ['TEAM01'] },
+    });
+  });
 
   describe('getSkillsSummary', () => {
     it('should return only the latest questionnaire response for each volunteer', async () => {
@@ -60,6 +163,8 @@ describe('HgnSkillsDashboardController', () => {
         userInfo: {
           name: 'Test User',
           email: 'test@example.com',
+          github: 'old-github',
+          slack: 'old-slack',
         },
         general: {
           manager: 'No',
@@ -73,6 +178,8 @@ describe('HgnSkillsDashboardController', () => {
         userInfo: {
           name: 'Test User',
           email: 'test@example.com',
+          github: 'new-github',
+          slack: 'new-slack',
         },
         general: {
           manager: 'Yes',
@@ -102,6 +209,8 @@ describe('HgnSkillsDashboardController', () => {
           userId,
           managementInterest: 'Yes',
           weeklyHours: '10',
+          github: 'new-github',
+          slack: 'new-slack',
         }),
       );
 
@@ -109,12 +218,39 @@ describe('HgnSkillsDashboardController', () => {
       // looked up for the de-duplicated responses only.
       expect(FormResponse.find).toHaveBeenCalledWith(
         {},
-        expect.objectContaining({ user_id: 1, 'general.availability': 1 }),
+        expect.objectContaining({
+          user_id: 1,
+          'general.availability': 1,
+          'userInfo.github': 1,
+          'userInfo.slack': 1,
+        }),
       );
       const profileQuery = UserProfile.find.mock.calls[0][0];
       expect(profileQuery.$or[0]._id.$in).toEqual([userId]);
     });
+    it('should return empty GitHub and Slack values when missing', async () => {
+      FormResponse.find.mockReturnValue(
+        mockQuery([
+          {
+            user_id: userId,
+            userInfo: {
+              name: 'Test User',
+              email: 'test@example.com',
+            },
+          },
+        ]),
+      );
 
+      await controller.getSkillsSummary(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json.mock.calls[0][0].members[0]).toEqual(
+        expect.objectContaining({
+          github: '',
+          slack: '',
+        }),
+      );
+    });
     it('should return 403 when the requestor is not authorized', async () => {
       hasPermission.mockResolvedValue(false);
 
@@ -177,7 +313,14 @@ describe('HgnSkillsDashboardController', () => {
         { _id: 'OTHER', count: 7 },
       ]);
       DashboardMetadata.find.mockReturnValue(mockQuery([metadata]));
-
+      TeamNotes.find.mockReturnValue(
+        mockQuery([
+          {
+            teamCode: 'TEAM01',
+            teamNotes: 'Test notes',
+          },
+        ]),
+      );
       await controller.getSkillsSummary(req, res);
 
       expect(res.status).toHaveBeenCalledWith(200);
@@ -255,7 +398,10 @@ describe('HgnSkillsDashboardController', () => {
       req.params.userId = userId;
 
       UserProfile.findById.mockReturnValue({
-        select: jest.fn().mockResolvedValue({ _id: userId }),
+        select: jest.fn().mockResolvedValue({
+          _id: userId,
+          teamCode: 'TEAM01',
+        }),
       });
     });
 
@@ -292,7 +438,7 @@ describe('HgnSkillsDashboardController', () => {
       });
     });
 
-    it('should update team role, notes, and a normalized call time slot', async () => {
+    it('should update team role, shared notes, and a normalized call time slot', async () => {
       req.body = {
         requestor: { requestorId, role: 'Owner' },
         teamRole: 'Manager',
@@ -300,14 +446,16 @@ describe('HgnSkillsDashboardController', () => {
         callTime: { day: 'Monday', slot: ' 5AM- 6AM' },
       };
 
-      const updatedMetadata = {
+      DashboardMetadata.findOneAndUpdate.mockResolvedValue({
         userId,
         teamRole: 'Manager',
-        teamNotes: 'Updated team notes',
         callTime: { day: 'Monday', slot: '5AM-6AM' },
-      };
+      });
 
-      DashboardMetadata.findOneAndUpdate.mockResolvedValue(updatedMetadata);
+      TeamNotes.findOneAndUpdate.mockResolvedValue({
+        teamCode: 'TEAM01',
+        teamNotes: 'Updated team notes',
+      });
 
       await controller.updateSkillsSummary(req, res);
 
@@ -316,7 +464,6 @@ describe('HgnSkillsDashboardController', () => {
         {
           $set: {
             teamRole: 'Manager',
-            teamNotes: 'Updated team notes',
             callTime: { day: 'Monday', slot: '5AM-6AM' },
           },
         },
@@ -327,10 +474,80 @@ describe('HgnSkillsDashboardController', () => {
         }),
       );
 
+      expect(TeamNotes.findOneAndUpdate).toHaveBeenCalledWith(
+        { teamCode: 'TEAM01' },
+        { $set: { teamNotes: 'Updated team notes' } },
+        expect.objectContaining({
+          new: true,
+          upsert: true,
+          runValidators: true,
+        }),
+      );
+
       expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json).toHaveBeenCalledWith(updatedMetadata);
+
+      expect(res.json).toHaveBeenCalledWith({
+        userId,
+        teamCode: 'TEAM01',
+        teamRole: 'Manager',
+        teamNotes: 'Updated team notes',
+        callTime: { day: 'Monday', slot: '5AM-6AM' },
+      });
     });
 
+    it.each([
+      ['  Updated notes  ', 'Updated notes'],
+      ['', ''],
+    ])(
+      'should save shared team notes without modifying individual metadata',
+      async (input, expected) => {
+        req.body.teamNotes = input;
+
+        TeamNotes.findOneAndUpdate.mockResolvedValueOnce({
+          teamCode: 'TEAM01',
+          teamNotes: expected,
+        });
+
+        await controller.updateSkillsSummary(req, res);
+
+        expect(TeamNotes.findOneAndUpdate).toHaveBeenCalledWith(
+          { teamCode: 'TEAM01' },
+          { $set: { teamNotes: expected } },
+          expect.any(Object),
+        );
+
+        expect(DashboardMetadata.findOneAndUpdate).not.toHaveBeenCalled();
+
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(res.json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            teamCode: 'TEAM01',
+            teamNotes: expected,
+          }),
+        );
+      },
+    );
+    it.each([
+      ['', 400, 'A team code is required to save team notes'],
+      ['TEAM02', 409, 'The volunteer changed teams. Refresh the dashboard and try again.'],
+    ])('should reject an invalid team notes update', async (teamCode, status, message) => {
+      UserProfile.findById.mockReturnValue({
+        select: jest.fn().mockResolvedValue({
+          _id: userId,
+          teamCode,
+        }),
+      });
+
+      req.body.teamNotes = 'Updated notes';
+      req.body.expectedTeamCode = 'TEAM01';
+
+      await controller.updateSkillsSummary(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(res.json).toHaveBeenCalledWith({ error: message });
+      expect(TeamNotes.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(DashboardMetadata.findOneAndUpdate).not.toHaveBeenCalled();
+    });
     it('should clear the call time and team role', async () => {
       req.body = {
         requestor: { requestorId, role: 'Administrator' },
@@ -422,7 +639,7 @@ describe('HgnSkillsDashboardController', () => {
       async (name) => {
         const error = new Error('Bad value');
         error.name = name;
-        DashboardMetadata.findOneAndUpdate.mockRejectedValue(error);
+        TeamNotes.findOneAndUpdate.mockRejectedValueOnce(error);
         req.body.teamNotes = 'Updated notes';
 
         await controller.updateSkillsSummary(req, res);
@@ -433,7 +650,7 @@ describe('HgnSkillsDashboardController', () => {
     );
 
     it('should return 500 when the update fails', async () => {
-      DashboardMetadata.findOneAndUpdate.mockRejectedValue(new Error('Database error'));
+      TeamNotes.findOneAndUpdate.mockRejectedValueOnce(new Error('Database error'));
 
       req.body.teamNotes = 'Updated notes';
 

@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const FormResponse = require('../models/hgnFormResponse');
 const UserProfile = require('../models/userProfile');
 const DashboardMetadata = require('../models/HgnSkillsDashboardMetadata');
+const TeamNotes = require('../models/HgnSkillsTeamNotes');
 const { hasPermission } = require('../utilities/permissions');
 const {
   CALL_DAYS,
@@ -22,6 +23,8 @@ const FORM_RESPONSE_FIELDS = {
   user_id: 1,
   'userInfo.name': 1,
   'userInfo.email': 1,
+  'userInfo.github': 1,
+  'userInfo.slack': 1,
   'general.manager': 1,
   'general.hours': 1,
   'general.standup': 1,
@@ -130,7 +133,19 @@ const getTeamCodeCounts = async () => {
 
   return counts;
 };
+const getTeamNotesByCode = async (profiles) => {
+  const teamCodes = [
+    ...new Set(profiles.map((profile) => normalizeTeamCode(profile.teamCode)).filter(Boolean)),
+  ];
 
+  if (!teamCodes.length) return new Map();
+
+  const records = await TeamNotes.find({
+    teamCode: { $in: teamCodes },
+  }).lean();
+
+  return new Map(records.map((record) => [record.teamCode, record.teamNotes]));
+};
 const getMetadataByUserId = async (responses, lookups) => {
   const userIds = [
     ...new Set(
@@ -165,6 +180,8 @@ const getMemberIdentity = (profile, response) => ({
   userId: profile ? String(profile._id) : null,
   name: getMemberName(profile, response),
   email: profile?.email || response.userInfo?.email || '',
+  github: response.userInfo?.github || '',
+  slack: response.userInfo?.slack || '',
   role: profile?.role || '',
   isActive: profile?.isActive ?? null,
   joiningDate: profile?.startDate || null,
@@ -183,9 +200,8 @@ const getMemberMetadataFields = (metadata) => ({
   teamNotes: metadata?.teamNotes || '',
   callTime: normalizeCallTime(metadata?.callTime),
 });
-
 const formatMember = (response, context) => {
-  const { lookups, metadataByUserId, teamCodeCounts } = context;
+  const { lookups, metadataByUserId, teamCodeCounts, teamNotesByCode } = context;
   const profile = findProfileForResponse(response, lookups);
   const metadata = getMemberMetadata(profile, metadataByUserId);
   const identity = getMemberIdentity(profile, response);
@@ -194,6 +210,7 @@ const formatMember = (response, context) => {
     ...identity,
     ...getMemberQuestionnaireData(response),
     ...getMemberMetadataFields(metadata),
+    teamNotes: teamNotesByCode.get(identity.teamCode) ?? '',
     teamCodeMemberCount: identity.teamCode ? teamCodeCounts.get(identity.teamCode) || 0 : null,
   };
 };
@@ -208,12 +225,16 @@ const buildDashboardResponse = async () => {
     getTeamCodeCounts(),
   ]);
   const lookups = createProfileLookups(profiles);
-  const metadataByUserId = await getMetadataByUserId(responses, lookups);
+  const [metadataByUserId, teamNotesByCode] = await Promise.all([
+    getMetadataByUserId(responses, lookups),
+    getTeamNotesByCode(profiles),
+  ]);
 
   const context = {
     lookups,
     teamCodeCounts,
     metadataByUserId,
+    teamNotesByCode,
   };
 
   return {
@@ -300,6 +321,38 @@ const buildMetadataUpdate = (body) => {
   return Object.keys(update).length ? { update } : { error: 'No valid fields provided' };
 };
 
+const saveIndividualMetadata = (userId, fields, unset, options) => {
+  const individualUpdate = {};
+
+  if (Object.keys(fields).length) {
+    individualUpdate.$set = fields;
+  }
+
+  if (unset) {
+    individualUpdate.$unset = unset;
+  }
+
+  return Object.keys(individualUpdate).length
+    ? DashboardMetadata.findOneAndUpdate({ userId }, individualUpdate, options)
+    : DashboardMetadata.findOne({ userId }).lean();
+};
+const getTeamNotesUpdateError = (teamCode, expectedTeamCode) => {
+  if (!teamCode) {
+    return {
+      status: 400,
+      message: 'A team code is required to save team notes',
+    };
+  }
+
+  if (expectedTeamCode !== undefined && normalizeTeamCode(expectedTeamCode) !== teamCode) {
+    return {
+      status: 409,
+      message: 'The volunteer changed teams. Refresh the dashboard and try again.',
+    };
+  }
+
+  return null;
+};
 const hgnSkillsDashboardController = () => {
   const getSkillsSummary = async (req, res) => {
     try {
@@ -331,7 +384,7 @@ const hgnSkillsDashboardController = () => {
         return res.status(400).json({ error: 'Invalid user ID' });
       }
 
-      const profile = await UserProfile.findById(userId).select('_id');
+      const profile = await UserProfile.findById(userId).select('_id teamCode');
 
       if (!profile) {
         return res.status(404).json({ error: 'User not found' });
@@ -343,21 +396,54 @@ const hgnSkillsDashboardController = () => {
         return res.status(400).json({ error });
       }
 
-      const metadata = await DashboardMetadata.findOneAndUpdate({ userId }, update, {
+      const teamCode = normalizeTeamCode(profile.teamCode);
+      const { teamNotes, ...individualFields } = update.$set || {};
+      const hasTeamNotesUpdate = teamNotes !== undefined;
+
+      const teamError = hasTeamNotesUpdate
+        ? getTeamNotesUpdateError(teamCode, req.body.expectedTeamCode)
+        : null;
+
+      if (teamError) {
+        return res.status(teamError.status).json({
+          error: teamError.message,
+        });
+      }
+
+      const options = {
         new: true,
         upsert: true,
         runValidators: true,
         setDefaultsOnInsert: true,
-      });
+      };
+
+      const metadata = await saveIndividualMetadata(
+        userId,
+        individualFields,
+        update.$unset,
+        options,
+      );
+
+      let sharedNotes = null;
+
+      if (hasTeamNotesUpdate) {
+        sharedNotes = await TeamNotes.findOneAndUpdate(
+          { teamCode },
+          { $set: { teamNotes } },
+          options,
+        );
+      } else if (teamCode) {
+        sharedNotes = await TeamNotes.findOne({ teamCode }).lean();
+      }
 
       return res.status(200).json({
         userId,
+        teamCode,
         teamRole: metadata?.teamRole || '',
-        teamNotes: metadata?.teamNotes || '',
+        teamNotes: sharedNotes?.teamNotes || '',
         callTime: normalizeCallTime(metadata?.callTime),
       });
     } catch (error) {
-      // Schema validation and casting failures are bad input, not server errors.
       if (CLIENT_ERROR_NAMES.has(error?.name)) {
         return res.status(400).json({ error: error.message });
       }
