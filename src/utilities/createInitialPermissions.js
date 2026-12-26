@@ -1,6 +1,7 @@
 const Role = require('../models/role');
 const RolePreset = require('../models/rolePreset');
 const User = require('../models/userProfile');
+const { NOTES_PERMISSION } = require('./profileNotesPermission');
 const {
   PHASE3_ROLES,
   COMMUNITY_PORTAL_PERMISSIONS: CP,
@@ -19,6 +20,7 @@ const permissionsRoles = [
   {
     roleName: 'Administrator',
     permissions: [
+      NOTES_PERMISSION,
       // Reports
       'getWeeklySummaries',
       'getVolunteerWeeklySummary',
@@ -180,6 +182,7 @@ const permissionsRoles = [
   {
     roleName: 'Manager',
     permissions: [
+      NOTES_PERMISSION,
       'getReporteesLimitRoles',
       'postTask',
       'updateTask',
@@ -230,6 +233,7 @@ const permissionsRoles = [
   {
     roleName: 'Owner',
     permissions: [
+      NOTES_PERMISSION,
       'accessPRTeamDashboard',
       'postRole',
       'deleteRole',
@@ -416,6 +420,8 @@ const createInitialPermissions = async () => {
   // Add a new permission if the role has been changed in the  permissionsRoles Array
   for (let i = 0; i < permissionsRoles.length; i += 1) {
     const { roleName, permissions } = permissionsRoles[i];
+    const hasNotesDefault = permissions.includes(NOTES_PERMISSION);
+    const repeatableDefaults = permissions.filter((permission) => permission !== NOTES_PERMISSION);
 
     if (!onlyUpdateOwner || roleName === 'Owner') {
       // Match case-insensitively so an existing 'visitor' role is reused, not duplicated.
@@ -428,10 +434,11 @@ const createInitialPermissions = async () => {
         const role = new Role();
         role.roleName = roleName;
         role.permissions = permissions;
+        if (hasNotesDefault) role.profileNotesDefaultsInitialized = true;
         promises.push(role.save());
 
         // If role exists in db and does not have every permission, add the missing permissions
-      } else if (!permissions.every((perm) => roleDataBase.permissions.includes(perm))) {
+      } else if (!repeatableDefaults.every((perm) => roleDataBase.permissions.includes(perm))) {
         const roleId = roleDataBase._id;
 
         promises.push(
@@ -440,7 +447,7 @@ const createInitialPermissions = async () => {
             if (!record) {
               throw new Error(`Role ${roleName} was not found while updating permissions.`);
             }
-            permissions.forEach((perm) => {
+            repeatableDefaults.forEach((perm) => {
               if (!record.permissions.includes(perm)) {
                 record.permissions.push(perm);
               }
@@ -490,6 +497,22 @@ const createInitialPermissions = async () => {
     }
   }
   await Promise.all(promises);
+
+  // Add the notes grant once so ordinary restarts preserve administrator revocations.
+  await Role.updateMany(
+    {
+      roleName: {
+        $in: permissionsRoles
+          .filter(({ permissions }) => permissions.includes(NOTES_PERMISSION))
+          .map(({ roleName }) => roleName),
+      },
+      profileNotesDefaultsInitialized: { $ne: true },
+    },
+    {
+      $addToSet: { permissions: NOTES_PERMISSION },
+      $set: { profileNotesDefaultsInitialized: true },
+    },
+  );
 };
 module.exports = createInitialPermissions;
 module.exports.permissionsRoles = permissionsRoles;
