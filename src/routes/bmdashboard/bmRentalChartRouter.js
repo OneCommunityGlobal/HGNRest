@@ -11,6 +11,8 @@ const routes = function () {
     rentalChartController.getRentalCostOverTime,
   );
 
+  RentalChartRouter.route('/rentals/items').get(rentalChartController.getRentalItems);
+
   RentalChartRouter.route('/tools/cost-breakdown').get(rentalChartController.getToolsCostBreakdown);
 
   return RentalChartRouter;
