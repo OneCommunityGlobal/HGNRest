@@ -10,6 +10,7 @@ class SplitTimeEntryError extends Error {
 }
 
 const objectId = (value) => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
+const rowKey = (row) => (row.projectId ? `project:${row.projectId}` : `task:${row.taskId}`);
 const digest = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
 function splitReceiptId(personId, batchId) {
@@ -17,6 +18,20 @@ function splitReceiptId(personId, batchId) {
   if (typeof batchId !== 'string' || !/^[a-z\d_-]{16,100}$/i.test(batchId))
     throw new SplitTimeEntryError('A valid split-session key is required.');
   return digest(`${personId}:${batchId}`);
+}
+
+// Users with no assigned tasks split their time across their projects instead.
+function rowTarget(row) {
+  if (row && row.taskId !== undefined && row.projectId !== undefined)
+    throw new SplitTimeEntryError('Each row needs either a task or a project, not both.');
+  if (row?.projectId === undefined) {
+    if (!objectId(row?.taskId))
+      throw new SplitTimeEntryError('Choose an assigned task for every row.');
+    return { kind: 'task', id: row.taskId.toLowerCase() };
+  }
+  if (!objectId(row.projectId))
+    throw new SplitTimeEntryError('Choose one of your projects for every row.');
+  return { kind: 'project', id: row.projectId.toLowerCase() };
 }
 
 function normalizeSplitTimeEntry(body, requestorId) {
@@ -51,11 +66,10 @@ function normalizeSplitTimeEntry(body, requestorId) {
   }
   const seen = new Set();
   const allocations = body.allocations.map((row) => {
-    if (!row || !objectId(row.taskId))
-      throw new SplitTimeEntryError('Choose an assigned task for every row.');
-    const taskId = row.taskId.toLowerCase();
-    if (seen.has(taskId)) throw new SplitTimeEntryError('Each task may appear only once.');
-    seen.add(taskId);
+    const { kind, id } = rowTarget(row);
+    if (seen.has(`${kind}:${id}`))
+      throw new SplitTimeEntryError(`Each ${kind} may appear only once.`);
+    seen.add(`${kind}:${id}`);
     if (!Number.isSafeInteger(row.minutes) || row.minutes <= 0 || row.minutes > body.totalMinutes) {
       throw new SplitTimeEntryError('Each allocation needs a positive whole number of minutes.');
     }
@@ -71,7 +85,7 @@ function normalizeSplitTimeEntry(body, requestorId) {
         'Each task needs a description of at least 10 words and an https reference link.',
       );
     }
-    return { taskId, minutes: row.minutes, notes };
+    return { [`${kind}Id`]: id, minutes: row.minutes, notes };
   });
   if (allocations.reduce((sum, row) => sum + row.minutes, 0) !== body.totalMinutes) {
     throw new SplitTimeEntryError('Allocated time must equal the timer session total.');
@@ -89,7 +103,8 @@ function normalizeSplitTimeEntry(body, requestorId) {
     fingerprint: digest(
       JSON.stringify({
         ...normalized,
-        allocations: [...allocations].sort((a, b) => a.taskId.localeCompare(b.taskId)),
+        // Each row keeps its taskId or projectId key, so the row kind is fingerprinted.
+        allocations: [...allocations].sort((a, b) => rowKey(a).localeCompare(rowKey(b))),
       }),
     ),
   };

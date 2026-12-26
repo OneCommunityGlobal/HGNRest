@@ -53,7 +53,52 @@ async function claimTimer(input, session) {
   );
 }
 
+function addCategoryHours(profile, project, minutes) {
+  const category = String(project.category).toLowerCase();
+  const categoryKey = [
+    'housing',
+    'food',
+    'education',
+    'society',
+    'energy',
+    'economics',
+    'stewardship',
+  ].includes(category)
+    ? category
+    : 'unassigned';
+  profile.hoursByCategory[categoryKey] += minutes / 60;
+}
+
+function newEntry(input, row, TimeEntry, ids) {
+  const now = new Date();
+  return new TimeEntry({
+    personId: input.personId,
+    splitBatchId: input.receiptId,
+    ...ids,
+    dateOfWork: input.dateOfWork,
+    totalSeconds: row.minutes * 60,
+    notes: row.notes,
+    isTangible: true,
+    entryType: 'default',
+    createdDateTime: now,
+    lastModifiedDateTime: now,
+  });
+}
+
+async function saveProjectAllocation(input, row, context, dependencies) {
+  const { profile, session } = context;
+  const project = await Project.findById(row.projectId).session(session);
+  if (!project?.isActive || !profile.projects.some((id) => String(id) === String(project._id))) {
+    throw new SplitTimeEntryError('Every project must be one of your active projects.', 403);
+  }
+  const entry = newEntry(input, row, dependencies.TimeEntry, { projectId: project._id });
+  await entry.save({ session });
+  addCategoryHours(profile, project, row.minutes);
+  return entry._id;
+}
+
 async function saveAllocation(input, row, context, dependencies) {
+  if (row.projectId) return saveProjectAllocation(input, row, context, dependencies);
   const { profile, session, emails } = context;
   const { TimeEntry, notifyTaskOvertimeEmailBody } = dependencies;
   const task = await Task.findOne({
@@ -76,20 +121,10 @@ async function saveAllocation(input, row, context, dependencies) {
   ) {
     throw new SplitTimeEntryError('Every task must belong to one of your active projects.', 403);
   }
-  const now = new Date();
-  const entry = new TimeEntry({
-    personId: input.personId,
-    splitBatchId: input.receiptId,
+  const entry = newEntry(input, row, TimeEntry, {
     projectId: project._id,
     wbsId: wbs._id,
     taskId: task._id,
-    dateOfWork: input.dateOfWork,
-    totalSeconds: row.minutes * 60,
-    notes: row.notes,
-    isTangible: true,
-    entryType: 'default',
-    createdDateTime: now,
-    lastModifiedDateTime: now,
   });
   await entry.save({ session });
   const updatedTask = await Task.findOneAndUpdate(
@@ -99,20 +134,7 @@ async function saveAllocation(input, row, context, dependencies) {
   );
   if (updatedTask.hoursLogged > updatedTask.estimatedHours)
     emails.push(() => notifyTaskOvertimeEmailBody(profile, updatedTask));
-  const category = String(project.category).toLowerCase();
-  const categoryKey = [
-    'housing',
-    'food',
-    'education',
-    'society',
-    'energy',
-    'economics',
-    'stewardship',
-  ].includes(category)
-    ? category
-    : 'unassigned';
-  profile.hoursByCategory[categoryKey] += row.minutes / 60;
-
+  addCategoryHours(profile, project, row.minutes);
   return entry._id;
 }
 
