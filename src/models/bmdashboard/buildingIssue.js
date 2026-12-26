@@ -11,6 +11,7 @@ const buildingIssue = new Schema({
   issueTitle: [{ type: String, required: true, maxLength: 50 }],
   issueText: [{ type: String, required: true, maxLength: 500 }],
   issueType: { type: String, required: true },
+  issueConsequences: [{ type: String }],
   imageUrl: [{ type: String }],
   projectId: { type: Schema.Types.ObjectId, ref: 'buildingProject', required: true },
   status: {
