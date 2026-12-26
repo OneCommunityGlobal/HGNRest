@@ -2,6 +2,11 @@ const mongoose = require('mongoose');
 const StudentGroup = require('../models/studentGroup');
 const StudentGroupMember = require('../models/studentGroupMember');
 const UserProfile = require('../models/userProfile');
+const EducationTask = require('../models/educationTask');
+const {
+  buildClassPerformance,
+  taskPerformancePipeline,
+} = require('../services/educationPortal/classPerformanceService');
 
 /**
  * Get all students (for educator selection UI)
@@ -81,42 +86,61 @@ exports.getGroups = async (req, res) => {
   }
 };
 
-/**
- * Get members of a group
- */
+async function getOwnedMembers(req, res) {
+  const currentUser = req.body.requestor;
+  const { groupId } = req.params;
+
+  if (!currentUser?.requestorId) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return null;
+  }
+
+  if (!mongoose.Types.ObjectId.isValid(groupId)) {
+    res.status(400).json({ error: 'Invalid group ID' });
+    return null;
+  }
+
+  const validGroupId = new mongoose.Types.ObjectId(groupId);
+  const educatorId = new mongoose.Types.ObjectId(currentUser.requestorId);
+
+  const group = await StudentGroup.findOne({
+    _id: validGroupId,
+    educator_id: educatorId,
+  });
+
+  if (!group) {
+    res.status(403).json({ error: 'Unauthorized access to group' });
+    return null;
+  }
+
+  return StudentGroupMember.find({
+    group_id: validGroupId,
+  }).populate('student_id', 'firstName lastName');
+}
+
 exports.getGroupMembers = async (req, res) => {
   try {
-    const currentUser = req.body.requestor;
-    const { groupId } = req.params;
-
-    if (!currentUser?.requestorId) {
-      return res.status(401).json({ error: 'Unauthorized' });
-    }
-
-    if (!mongoose.Types.ObjectId.isValid(groupId)) {
-      return res.status(400).json({ error: 'Invalid group ID' });
-    }
-
-    const validGroupId = new mongoose.Types.ObjectId(groupId);
-    const educatorId = new mongoose.Types.ObjectId(currentUser.requestorId);
-
-    const group = await StudentGroup.findOne({
-      _id: validGroupId,
-      educator_id: educatorId,
-    });
-
-    if (!group) {
-      return res.status(403).json({ error: 'Unauthorized access to group' });
-    }
-
-    const members = await StudentGroupMember.find({
-      group_id: validGroupId,
-    }).populate('student_id', 'firstName lastName');
-
-    res.status(200).json(members);
+    const members = await getOwnedMembers(req, res);
+    if (members) res.status(200).json(members);
   } catch (err) {
     console.error('GET GROUP MEMBERS ERROR:', err);
     res.status(400).json({ error: err.message });
+  }
+};
+
+exports.getGroupPerformance = async (req, res) => {
+  try {
+    const members = await getOwnedMembers(req, res);
+    if (!members) return;
+    const students = members.map((member) => member.student_id).filter((student) => student?._id);
+    const rows = students.length
+      ? await EducationTask.aggregate(
+          taskPerformancePipeline(students.map((student) => student._id)),
+        )
+      : [];
+    res.status(200).json(buildClassPerformance(students, rows));
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load class performance' });
   }
 };
 
