@@ -44,6 +44,7 @@ const calculateChangePercentage = (thisMonth, lastMonth) => {
 const END_HOUR = 23;
 const END_MINUTE = 59;
 const END_SECOND = 59;
+const TAG_STORAGE_PROJECT_ID = new mongoose.Types.ObjectId('000000000000000000000000');
 
 // eslint-disable-next-line max-lines-per-function
 const bmNewLessonController = function (BuildingNewLesson) {
@@ -374,7 +375,12 @@ const bmNewLessonController = function (BuildingNewLesson) {
         return res.status(400).json({ error: 'Invalid endDate' });
       }
 
-      const filter = { ...buildProjectIdFilter(projectId) };
+      const projectFilter =
+        projectId && projectId !== 'ALL'
+          ? buildProjectIdFilter(projectId)
+          : { relatedProject: { $ne: TAG_STORAGE_PROJECT_ID } };
+
+      const filter = { ...projectFilter };
       if (startDate || endDate) {
         filter.date = {};
         if (startDate) filter.date.$gte = new Date(startDate);
@@ -405,7 +411,6 @@ const bmNewLessonController = function (BuildingNewLesson) {
       const now = endDate ? new Date(endDate) : new Date();
       const year = now.getFullYear();
       const month = now.getMonth();
-      const projectFilter = buildProjectIdFilter(projectId);
 
       const thisMonthLessons = await BuildingNewLesson.aggregate([
         {
@@ -443,7 +448,7 @@ const bmNewLessonController = function (BuildingNewLesson) {
       const result = lessonsInRange.map((entry) => {
         const id = entry.projectId.toString();
         return {
-          project: entry.project,
+          project: entry.project || `Missing Project (${id})`,
           projectId: entry.projectId,
           lessonsCount: entry.lessonsCount,
           changePercentage: calculateChangePercentage(thisMonthMap[id] || 0, lastMonthMap[id] || 0),
