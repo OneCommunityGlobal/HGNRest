@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { parseWasteFilters, summarizeWaste } = require('../../utilities/mostWastedMaterials');
 const logger = require('../../startup/logger');
 const materialCostCache = require('../../utilities/cache');
 const costBreakdownCache = require('../../utilities/nodeCache')();
@@ -273,6 +274,26 @@ const formatProjectReadiness = (project) => {
 
 // eslint-disable-next-line max-lines-per-function
 const bmMaterialsController = function (BuildingMaterial) {
+  /** GET historical waste percentages, optionally filtered by project and inclusive UTC dates. */
+  const bmGetMostWastedMaterials = async (req, res) => {
+    let filters;
+    try {
+      filters = parseWasteFilters(req.query);
+    } catch (error) {
+      return res.status(HTTP_STATUS_BAD_REQUEST).json({ error: error.message });
+    }
+    try {
+      const materials = await BuildingMaterial.find(filters.query)
+        .select('itemType updateRecord')
+        .populate('itemType', '_id name')
+        .lean();
+      return res.status(200).json(summarizeWaste(materials, filters));
+    } catch (error) {
+      logger.logException(error, 'bmGetMostWastedMaterials');
+      return res.status(HTTP_STATUS_INTERNAL_SERVER_ERROR).json({ error: 'Internal Server Error' });
+    }
+  };
+
   const bmMaterialsList = async function _matsList(req, res) {
     try {
       BuildingMaterial.find()
@@ -872,6 +893,7 @@ const bmMaterialsController = function (BuildingMaterial) {
   };
 
   return {
+    bmGetMostWastedMaterials,
     bmMaterialsList,
     bmPostMaterialUpdateRecord,
     bmPostMaterialUpdateBulk,

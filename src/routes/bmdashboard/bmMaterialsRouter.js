@@ -19,6 +19,7 @@ const routes = function (buildingMaterial) {
   materialsRouter.route('/materials/stock-out-risk').get(controller.bmGetMaterialStockOutRisk);
   materialsRouter.route('/materials/cost-correlation').get(controller.bmGetMaterialCostCorrelation);
 
+  materialsRouter.route('/materials/most-wasted').get(controller.bmGetMostWastedMaterials);
   materialsRouter.route('/materials/:projectId').get(controller.bmGetMaterialSummaryByProject);
 
   return materialsRouter;
