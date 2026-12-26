@@ -36,7 +36,10 @@ const requireCheckInScanner = async (req, res, next) => {
     }
 
     const isManager = ['Owner', 'Administrator'].includes(req.user.role);
-    if (isManager || (await hasPermission(req.user, COMMUNITY_PORTAL_PERMISSIONS.CHECK_IN_ATTENDEES))) {
+    if (
+      isManager ||
+      (await hasPermission(req.user, COMMUNITY_PORTAL_PERMISSIONS.CHECK_IN_ATTENDEES))
+    ) {
       return next();
     }
 
