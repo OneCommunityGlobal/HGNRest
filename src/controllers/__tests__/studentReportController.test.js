@@ -1,11 +1,15 @@
 jest.mock('../../models/educationTask', () => ({ find: jest.fn() }));
 jest.mock('../../models/progress', () => ({ find: jest.fn() }));
-jest.mock('../../models/userProfile', () => ({ findById: jest.fn() }));
+jest.mock('../../models/userProfile', () => ({ findById: jest.fn(), distinct: jest.fn() }));
+jest.mock('../../models/studentGroup', () => ({ find: jest.fn() }));
+jest.mock('../../models/studentGroupMember', () => ({ distinct: jest.fn() }));
 jest.mock('../../models/lessonPlan', () => ({}));
 
 const EducationTask = require('../../models/educationTask');
 const Progress = require('../../models/progress');
 const UserProfile = require('../../models/userProfile');
+const StudentGroup = require('../../models/studentGroup');
+const StudentGroupMember = require('../../models/studentGroupMember');
 const studentReportController = require('../studentReportController');
 
 const STUDENT_ID = '507f1f77bcf86cd799439011';
@@ -24,6 +28,7 @@ const student = {
 // EducationTask.find(...).populate(...).populate(...).lean()
 const taskQuery = (tasks) => {
   const chain = {
+    select: jest.fn(() => chain),
     populate: jest.fn(() => chain),
     lean: jest.fn().mockResolvedValue(tasks),
   };
@@ -72,8 +77,11 @@ describe('studentReportController', () => {
     res = makeRes();
   });
 
-  const getReport = async (query = {}) => {
-    await controller.getStudentReport({ params: { studentId: STUDENT_ID }, query }, res);
+  const getReport = async (query = {}, requestor = undefined) => {
+    await controller.getStudentReport(
+      { params: { studentId: STUDENT_ID }, query, body: { requestor } },
+      res,
+    );
     return res.json.mock.calls[0][0];
   };
 
@@ -282,6 +290,113 @@ describe('studentReportController', () => {
       expect(EducationTask.find).toHaveBeenCalledWith({ studentId: STUDENT_ID });
       expect(report.reportPeriod.endDate).toBe('Present');
       expect(res.status).toHaveBeenCalledWith(200);
+    });
+  });
+
+  describe('class comparisons', () => {
+    const educator = { role: 'Educator', requestorId: 'teacher' };
+    const admin = { role: 'Administrator', requestorId: 'admin' };
+    const group = { _id: 'group', name: 'Grade 8' };
+    const peer = '507f1f77bcf86cd799439012';
+
+    const mockClass = (tasks, peerTasks) => {
+      mockData({ tasks });
+      StudentGroupMember.distinct.mockResolvedValueOnce([group._id]).mockResolvedValueOnce([peer]);
+      StudentGroup.find.mockReturnValue(studentQuery([group]));
+      UserProfile.distinct.mockResolvedValue([peer]);
+      EducationTask.find
+        .mockReturnValueOnce(taskQuery(tasks))
+        .mockReturnValueOnce(taskQuery(peerTasks));
+    };
+
+    it('weights students equally and combines lessons of the same theme before averaging', async () => {
+      const studentTasks = [
+        task('graded', { marks: 82, maxMarks: 100, loggedHours: 2 }),
+        task('in progress', { lessonPlanId: { ...LESSON_A, _id: 'another' }, loggedHours: 1 }),
+        task('assigned', { lessonPlanId: LESSON_B }),
+      ];
+      mockClass(studentTasks, [
+        task('completed', { studentId: peer, grade: '54', loggedHours: 1 }),
+      ]);
+      const report = await getReport({ startDate: '2026-01-01', endDate: '2026-01-31' }, educator);
+
+      expect(report.classNames).toEqual(['Grade 8']);
+      expect(report.metrics).toEqual({
+        averageScore: 82,
+        lessonsCompleted: 1,
+        engagementRate: 66.67,
+        timeSpent: 3,
+      });
+      expect(report.classAverages).toEqual({
+        averageScore: 68,
+        lessonsCompleted: 1,
+        engagementRate: 83.33,
+        timeSpent: 2,
+      });
+      expect(report.lessonThemes).toEqual([
+        { theme: 'Coding', completionPercentage: 50, classAverage: 75 },
+        { theme: 'Math', completionPercentage: 0, classAverage: 0 },
+      ]);
+      expect(StudentGroup.find).toHaveBeenCalledWith({
+        _id: { $in: [group._id] },
+        educator_id: educator.requestorId,
+      });
+      expect(EducationTask.find).toHaveBeenCalledWith({
+        studentId: { $in: [peer] },
+        createdAt: { $gte: new Date('2026-01-01'), $lte: new Date('2026-01-31') },
+      });
+    });
+
+    it('keeps zero scores and hours but ignores absent grades and a zero maximum', async () => {
+      mockClass(
+        [],
+        [
+          task('assigned', { studentId: peer, grade: 'pending', marks: 10, maxMarks: 0 }),
+          task('graded', { studentId: peer, marks: 0, maxMarks: 20, loggedHours: 0 }),
+        ],
+      );
+      const report = await getReport({}, admin);
+      expect(report.metrics.averageScore).toBeNull();
+      expect(report.classAverages).toEqual({
+        averageScore: 0,
+        lessonsCompleted: 0,
+        engagementRate: 50,
+        timeSpent: 0,
+      });
+      expect(StudentGroup.find).toHaveBeenCalledWith({ _id: { $in: [group._id] } });
+    });
+
+    it('returns unavailable averages for a student without a class', async () => {
+      mockData({ tasks: [task('graded', { grade: 'A' })] });
+      StudentGroupMember.distinct.mockResolvedValueOnce([]);
+      const report = await getReport({}, educator);
+      expect(report.classAverages).toEqual({
+        averageScore: null,
+        lessonsCompleted: null,
+        engagementRate: null,
+        timeSpent: null,
+      });
+      expect(report.lessonThemes[0].classAverage).toBeNull();
+      expect(EducationTask.find).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns null averages when the class has no activity', async () => {
+      mockClass([], []);
+      const report = await getReport({}, educator);
+      expect(report.classAverages).toEqual({
+        averageScore: null,
+        lessonsCompleted: null,
+        engagementRate: null,
+        timeSpent: null,
+      });
+      expect(report.lessonThemes).toEqual([]);
+    });
+
+    it('skips group data for other roles', async () => {
+      mockData();
+      const report = await getReport({}, { role: 'student', requestorId: STUDENT_ID });
+      expect(StudentGroupMember.distinct).not.toHaveBeenCalled();
+      expect(report.classNames).toEqual([]);
     });
   });
 
