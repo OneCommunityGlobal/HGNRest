@@ -493,6 +493,7 @@ const resourceRequestRouter = require('../routes/resourceRequestRouter')(
   userProfile,
   resourceRequestController,
 );
+const instagramRoutes = require('../routes/instagram');
 const serverTimeRouter = require('../routes/serverTimeRouter');
 
 //education portal
@@ -798,4 +799,5 @@ module.exports = function (app) {
   app.use('/api/kitchenandinventory/gardenmanagement/calendar', gardenCalendarRouter);
   app.use('/api/kitchenandinventory/gardenmanagement/seeds', seedInventoryRouter);
   app.use('/api/kitchenandinventory/gardenmanagement/orders', seedOrderRouter);
+  app.use('/api/instagram', instagramRoutes);
 };
