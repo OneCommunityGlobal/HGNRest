@@ -242,6 +242,8 @@ const bmLoginRouter = require('../routes/bmdashboard/bmLoginRouter')();
 // NOTE: Use buildingMaterialModel (from buildingMaterial.js, queries 'buildingMaterials' collection)
 // NOT buildingMaterial (from buildingInventoryItem.js, queries 'buildingInventoryItems' collection)
 // See DEBUGGING_DOCUMENTATION.md for details on this fix
+const bmMaterialRegistrationRouter =
+  require('../routes/bmdashboard/bmMaterialRegistrationRouter')();
 const bmMaterialsRouter = require('../routes/bmdashboard/bmMaterialsRouter')(buildingMaterialModel);
 const bmMaterialInsightsRouter = require('../routes/bmdashboard/bmMaterialInsightsRouter')(
   buildingMaterialModel,
@@ -631,6 +633,7 @@ module.exports = function (app) {
   // bm dashboard
   app.use('/api/bm', bmLoginRouter);
   app.use('/api/bm', bmMaterialsRouter);
+  app.use('/api/bm', bmMaterialRegistrationRouter);
   app.use('/api/bm', bmMaterialInsightsRouter);
   app.use('/api/bm', bmReusableRouter);
   app.use('/api/bm', bmProjectRouter);

@@ -29,4 +29,11 @@ const buildingMaterial = new Schema({
     },
   ],
 });
+// Create explicitly after auditing legacy duplicates and coordinating the writer rollout.
+buildingMaterial.set('autoIndex', false);
+buildingMaterial.index(
+  { project: 1, itemType: 1 },
+  { unique: true, name: 'bm_project_material_unique' },
+);
+
 module.exports = mongoose.model('buildingMaterial', buildingMaterial, 'buildingMaterials');
