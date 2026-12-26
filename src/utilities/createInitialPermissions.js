@@ -19,6 +19,8 @@ const permissionsRoles = [
   {
     roleName: 'Administrator',
     permissions: [
+      // Education Portal: review and approve students' lesson plan drafts
+      'reviewLessonPlanDrafts',
       // Reports
       'getWeeklySummaries',
       'getVolunteerWeeklySummary',
@@ -230,6 +232,8 @@ const permissionsRoles = [
   {
     roleName: 'Owner',
     permissions: [
+      // Education Portal: review and approve students' lesson plan drafts
+      'reviewLessonPlanDrafts',
       'accessPRTeamDashboard',
       'postRole',
       'deleteRole',
