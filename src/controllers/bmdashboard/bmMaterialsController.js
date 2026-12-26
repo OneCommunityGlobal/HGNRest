@@ -172,16 +172,6 @@ const buildStockOutRiskQuery = function (projectIds) {
   };
 };
 
-const isValidMaterialForStockRisk = function (material) {
-  return (
-    material &&
-    typeof material.stockAvailable === 'number' &&
-    material.stockAvailable > 0 &&
-    material.project?._id &&
-    material.itemType?._id
-  );
-};
-
 const computeUsageFromUpdateRecords = function (updateRecords, thirtyDaysAgo, now) {
   const records = Array.isArray(updateRecords) ? updateRecords : [];
   let totalUsage = 0;
@@ -235,6 +225,50 @@ const getStockOutRiskErrorResponse = function (err) {
     return { statusCode: 503, errorMessage: 'Database error' };
   }
   return { statusCode: 500, errorMessage: 'Internal Server Error' };
+};
+
+const createReadinessEntry = (projectId) => ({
+  projectId,
+  materialCount: 0,
+  readyMaterialCount: 0,
+  missingInputs: new Set(),
+});
+
+// Uses the same inputs and usage calculation as the chart, so readiness cannot disagree with it.
+const evaluateMaterialReadiness = (material, periodStart, now) => {
+  const { totalUsage } = computeUsageFromUpdateRecords(material.updateRecord, periodStart, now);
+  const { averageDailyUsage, daysUntilStockOut } = computeAverageDailyAndDaysOut(
+    material,
+    totalUsage,
+  );
+
+  const missingInputs = [];
+  if (!material.itemType?._id) missingInputs.push('Material type mapping is missing.');
+  if (!(typeof material.stockAvailable === 'number' && material.stockAvailable > 0)) {
+    missingInputs.push('Positive available stock is missing.');
+  }
+  if (averageDailyUsage <= 0) {
+    missingInputs.push(
+      'Usage data is missing: record consumption within the last 30 days or total stock used.',
+    );
+  }
+  // The range only means something once every input is present.
+  const isInChartRange = daysUntilStockOut >= 0 && daysUntilStockOut < SENTINEL_NO_USAGE_DATA;
+  if (missingInputs.length === 0 && !isInChartRange) {
+    missingInputs.push('An estimate is outside the chart range of 0–998 days.');
+  }
+
+  return { averageDailyUsage, daysUntilStockOut, missingInputs };
+};
+
+const formatProjectReadiness = (project) => {
+  const missingInputs = Array.from(project.missingInputs);
+  if (project.materialCount === 0) {
+    missingInputs.push('No materials are mapped to this project.');
+    return { ...project, status: 'Not Configured', missingInputs };
+  }
+  const status = project.readyMaterialCount === project.materialCount ? 'Ready' : 'Partial';
+  return { ...project, status, missingInputs };
 };
 
 // eslint-disable-next-line max-lines-per-function
@@ -770,7 +804,7 @@ const bmMaterialsController = function (BuildingMaterial) {
 
   const bmGetMaterialStockOutRisk = async function (req, res) {
     try {
-      const { projectIds } = req.query || {};
+      const { projectIds, includeReadiness } = req.query || {};
       const queryResult = buildStockOutRiskQuery(projectIds);
       if (queryResult.error) {
         return res.status(queryResult.error.status).json(queryResult.error.body);
@@ -786,22 +820,37 @@ const bmMaterialsController = function (BuildingMaterial) {
       const thirtyDaysAgo = new Date(now);
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - DAYS_IN_STOCK_RISK_PERIOD);
 
-      const stockOutRiskData = materials
-        .filter((material) => isValidMaterialForStockRisk(material))
-        .map((material) => {
-          const { totalUsage } = computeUsageFromUpdateRecords(
-            material.updateRecord,
-            thirtyDaysAgo,
-            now,
-          );
-          const { averageDailyUsage, daysUntilStockOut } = computeAverageDailyAndDaysOut(
-            material,
-            totalUsage,
-          );
-          return { material, averageDailyUsage, daysUntilStockOut };
-        })
-        .filter((x) => x.daysUntilStockOut >= 0 && x.daysUntilStockOut < SENTINEL_NO_USAGE_DATA)
-        .map((x) => buildStockOutRiskItem(x.material, x.averageDailyUsage, x.daysUntilStockOut));
+      const stockOutRiskData = [];
+      const readiness = new Map(
+        (queryResult.query.project?.$in || []).map((id) => [
+          id.toString(),
+          createReadinessEntry(id.toString()),
+        ]),
+      );
+
+      for (const material of materials) {
+        if (!material?.project?._id) continue;
+
+        const projectId = material.project._id.toString();
+        if (!readiness.has(projectId)) {
+          readiness.set(projectId, createReadinessEntry(projectId));
+        }
+        const projectReadiness = readiness.get(projectId);
+        projectReadiness.materialCount += 1;
+
+        const { averageDailyUsage, daysUntilStockOut, missingInputs } = evaluateMaterialReadiness(
+          material,
+          thirtyDaysAgo,
+          now,
+        );
+        missingInputs.forEach((input) => projectReadiness.missingInputs.add(input));
+        if (missingInputs.length > 0) continue;
+
+        projectReadiness.readyMaterialCount += 1;
+        stockOutRiskData.push(
+          buildStockOutRiskItem(material, averageDailyUsage, daysUntilStockOut),
+        );
+      }
 
       stockOutRiskData.sort((a, b) => {
         const daysA = Number(a.daysUntilStockOut) || 0;
@@ -809,7 +858,13 @@ const bmMaterialsController = function (BuildingMaterial) {
         return daysA - daysB;
       });
 
-      res.status(200).json(stockOutRiskData);
+      if (includeReadiness === 'true') {
+        return res.status(200).json({
+          chartData: stockOutRiskData,
+          readiness: Array.from(readiness.values(), formatProjectReadiness),
+        });
+      }
+      return res.status(200).json(stockOutRiskData);
     } catch (err) {
       const { statusCode, errorMessage } = getStockOutRiskErrorResponse(err);
       res.status(statusCode).json({ error: errorMessage });
