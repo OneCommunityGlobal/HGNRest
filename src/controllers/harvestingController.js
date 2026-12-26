@@ -64,9 +64,35 @@ const harvestingController = function (HarvestingEvent) {
     }
   };
 
+  const markHarvested = async (req, res) => {
+    try {
+      const event = await HarvestingEvent.findById(req.params.id);
+
+      if (!event) {
+        return res.status(404).send({ error: 'Harvesting event not found.' });
+      }
+
+      if (event.status === 'harvested') {
+        return res.status(200).send(event);
+      }
+
+      event.status = 'harvested';
+      event.harvested_date = new Date();
+      event.updated_at = new Date();
+      await event.save();
+
+      return res.status(200).send(event);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('Error marking harvesting event as harvested:', err);
+      return res.status(500).send({ error: 'Internal Server Error' });
+    }
+  };
+
   return {
     postEvent,
     getEvents,
+    markHarvested,
   };
 };
 

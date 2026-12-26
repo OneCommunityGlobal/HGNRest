@@ -104,3 +104,4 @@ router.delete(
 
 module.exports = router;
 module.exports.requireAttendanceManager = requireAttendanceManager;
+module.exports.requireCheckInScanner = requireCheckInScanner;
