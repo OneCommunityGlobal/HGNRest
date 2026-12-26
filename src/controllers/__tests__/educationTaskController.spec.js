@@ -1090,7 +1090,13 @@ describe('updateSubmissionGrade', () => {
   });
 
   test('does not overwrite gradeUpdatedAt when publishing a grade that already has one', async () => {
-    EducationTask.findById.mockResolvedValue({ _id: 'x', gradeUpdatedAt: new Date('2020-01-01') });
+    EducationTask.findById.mockResolvedValue({
+      _id: 'x',
+      grade: 'A',
+      marks: 90,
+      maxMarks: 100,
+      gradeUpdatedAt: new Date('2020-01-01'),
+    });
     EducationTask.findByIdAndUpdate.mockReturnValue(makeChain({ _id: 'x' }));
     const res = mockRes();
 
@@ -1105,6 +1111,33 @@ describe('updateSubmissionGrade', () => {
     expect(EducationTask.findByIdAndUpdate).toHaveBeenCalledWith(
       'x',
       expect.not.objectContaining({ gradeUpdatedAt: expect.anything() }),
+      expect.any(Object),
+    );
+  });
+
+  test('records a new grading date when a changed zero score is published', async () => {
+    EducationTask.findById.mockResolvedValue({
+      _id: 'x',
+      marks: 90,
+      maxMarks: 100,
+      grade: 'A',
+      gradeUpdatedAt: new Date('2020-01-01'),
+    });
+    EducationTask.findByIdAndUpdate.mockReturnValue(makeChain({ _id: 'x' }));
+    const res = mockRes();
+    await controller.updateSubmissionGrade(
+      { params: { submissionId: 'x' }, body: { marks: 0, maxMarks: 100, action: 'publish' } },
+      res,
+    );
+    expect(EducationTask.findByIdAndUpdate).toHaveBeenCalledWith(
+      'x',
+      expect.objectContaining({
+        grade: 'F',
+        marks: 0,
+        gradeUpdatedAt: expect.any(Date),
+        gradePostedAt: expect.any(Date),
+        status: 'graded',
+      }),
       expect.any(Object),
     );
   });
