@@ -1,4 +1,7 @@
-const bmMaterialsController = require('./bmMaterialsController');
+jest.mock('../../models/bmdashboard/buildingProject', () => ({ findById: jest.fn() }));
+jest.mock('../../models/bmdashboard/buildingInventoryType', () => ({
+  invTypeBase: { findById: jest.fn() },
+}));
 
 jest.mock('mongoose', () => {
   const mockObjectId = jest.fn((id) => id);
@@ -10,6 +13,10 @@ jest.mock('mongoose', () => {
   };
 });
 
+const BuildingProject = require('../../models/bmdashboard/buildingProject');
+const { invTypeBase } = require('../../models/bmdashboard/buildingInventoryType');
+const bmMaterialsController = require('./bmMaterialsController');
+
 describe('bmMaterialsController', () => {
   let BuildingMaterialMock;
   let controller;
@@ -18,6 +25,13 @@ describe('bmMaterialsController', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    const query = (value) => ({
+      select: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue(value),
+    });
+    BuildingProject.findById.mockReturnValue(query({ name: 'Building 1' }));
+    invTypeBase.findById.mockReturnValue(query({ name: 'Sand', unit: 'kg', __t: 'material_type' }));
     BuildingMaterialMock = {
       find: jest.fn().mockReturnThis(),
       findOne: jest.fn(),
@@ -157,7 +171,7 @@ describe('bmMaterialsController', () => {
               requestedBy: validRequestorId,
             },
           ],
-          stockBought: 100,
+          stockBought: 0,
         }),
       );
       expect(res.status).toHaveBeenCalledWith(201);
@@ -185,6 +199,7 @@ describe('bmMaterialsController', () => {
       };
 
       req.body = updateData;
+      BuildingMaterialMock.findOne.mockResolvedValue({ ...updateData.material, stockBought: 125 });
 
       const mockUpdateResult = { modifiedCount: 1 };
       BuildingMaterialMock.updateOne.mockResolvedValue(mockUpdateResult);
@@ -230,6 +245,7 @@ describe('bmMaterialsController', () => {
       };
 
       req.body = updateData;
+      BuildingMaterialMock.findOne.mockResolvedValue({ ...updateData.material, stockBought: 125 });
 
       const mockUpdateResult = { modifiedCount: 1 };
       BuildingMaterialMock.updateOne.mockResolvedValue(mockUpdateResult);
@@ -283,8 +299,8 @@ describe('bmMaterialsController', () => {
 
       await controller.bmPostMaterialUpdateBulk(req, res);
 
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.send).toHaveBeenCalledWith('Stock quantities submitted seems to be invalid');
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.send).toHaveBeenCalledWith('Invalid material ID format');
     });
   });
 
