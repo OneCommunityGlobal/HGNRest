@@ -232,9 +232,10 @@ const KIInventoryController = () => {
         { presentQuantity: 1, reorderAt: 1, category: 1, expiryDate: 1 },
       ).lean();
       const totalItems = items.length;
-      const criticalStock = items.filter((i) => i.presentQuantity <= i.reorderAt * 0.5).length;
-      const lowStock = items.filter(
-        (i) => i.presentQuantity <= i.reorderAt && i.presentQuantity > i.reorderAt * 0.5,
+      const lowStock = items.filter((i) => i.presentQuantity <= i.reorderAt * 0.5).length;
+
+      const criticalStock = items.filter(
+        (i) => i.presentQuantity > i.reorderAt * 0.5 && i.presentQuantity <= i.reorderAt * 0.75,
       ).length;
 
       const oneYearFromNow = new Date();
