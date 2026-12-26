@@ -1,6 +1,9 @@
 const IntermediateTask = require('../models/intermediateTask');
 const EducationTask = require('../models/educationTask');
 
+// ObjectId.isValid also accepts numbers and any 12-character string, so check the format directly.
+const isValidId = (id) => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id);
+
 const intermediateTaskController = function () {
   // Create new intermediate task
   const createIntermediateTask = async (req, res) => {
@@ -11,6 +14,9 @@ const intermediateTaskController = function () {
       // Validate required fields
       if (!parentTaskId || !title) {
         return res.status(400).json({ error: 'parent_task_id and title are required' });
+      }
+      if (!isValidId(parentTaskId)) {
+        return res.status(400).json({ error: 'Invalid parent task ID' });
       }
 
       // Validate parent task exists
@@ -55,6 +61,9 @@ const intermediateTaskController = function () {
   const getIntermediateTaskById = async (req, res) => {
     try {
       const { id } = req.params;
+      if (!isValidId(id)) {
+        return res.status(400).json({ error: 'Invalid intermediate task ID' });
+      }
 
       const intermediateTask = await IntermediateTask.findById(id).populate(
         'parent_task_id',
@@ -75,6 +84,9 @@ const intermediateTaskController = function () {
   const getIntermediateTasksByParent = async (req, res) => {
     try {
       const { taskId } = req.params;
+      if (!isValidId(taskId)) {
+        return res.status(400).json({ error: 'Invalid parent task ID' });
+      }
 
       // Validate parent task exists
       const parentTask = await EducationTask.findById(taskId);
@@ -131,6 +143,9 @@ const intermediateTaskController = function () {
   const updateIntermediateTask = async (req, res) => {
     try {
       const { id } = req.params;
+      if (!isValidId(id)) {
+        return res.status(400).json({ error: 'Invalid intermediate task ID' });
+      }
       const { title, description, expectedHours, loggedHours, status, dueDate } = req.body;
 
       // Find the intermediate task
@@ -180,6 +195,9 @@ const intermediateTaskController = function () {
   const deleteIntermediateTask = async (req, res) => {
     try {
       const { id } = req.params;
+      if (!isValidId(id)) {
+        return res.status(400).json({ error: 'Invalid intermediate task ID' });
+      }
 
       const intermediateTask = await IntermediateTask.findByIdAndDelete(id);
       if (!intermediateTask) {
