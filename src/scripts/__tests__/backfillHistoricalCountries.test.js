@@ -1,4 +1,77 @@
-const { auditHistoricalCountries } = require('../backfillHistoricalCountries');
+const {
+  auditHistoricalCountries,
+  auditCountryCoverage,
+} = require('../backfillHistoricalCountries');
+
+describe('auditCountryCoverage', () => {
+  it('identifies missing contributing countries', () => {
+    const result = auditCountryCoverage(
+      ['Brazil', 'Canada', 'India'],
+      [{ location: { country: 'Brazil' } }],
+      [],
+    );
+
+    expect(result.missing).toEqual(['canada', 'india']);
+    expect(result.matchedCount).toBe(1);
+    expect(result.missingCount).toBe(2);
+  });
+
+  it('includes historical map locations', () => {
+    const result = auditCountryCoverage(
+      ['Brazil', 'Canada'],
+      [],
+      [{ location: { country: 'Canada' } }],
+    );
+
+    expect(result.matchedCount).toBe(1);
+    expect(result.missing).toEqual(['brazil']);
+  });
+
+  it('normalizes country aliases', () => {
+    const result = auditCountryCoverage(
+      ['United States of America', 'United Kingdom'],
+      [{ location: { country: 'USA' } }, { location: { country: 'UK' } }],
+      [],
+    );
+
+    expect(result.missingCount).toBe(0);
+  });
+
+  it('avoids counting duplicate countries', () => {
+    const result = auditCountryCoverage(
+      ['Brazil', 'Brazil'],
+      [{ location: { country: 'BRAZIL' } }],
+      [{ location: { country: ' Brazil ' } }],
+    );
+
+    expect(result.existingCount).toBe(1);
+    expect(result.officialCount).toBe(1);
+  });
+
+  it('falls back to home country when location is missing', () => {
+    const result = auditCountryCoverage(['India'], [{ homeCountry: { country: 'India' } }], []);
+
+    expect(result.missingCount).toBe(0);
+  });
+
+  it('ignores empty and invalid country values', () => {
+    const result = auditCountryCoverage(
+      ['Canada', '', null],
+      [{}, { location: { country: '  ' } }],
+      [{}],
+    );
+
+    expect(result.existingCount).toBe(0);
+    expect(result.missing).toEqual(['canada']);
+  });
+
+  it('handles an empty database', () => {
+    const result = auditCountryCoverage(['Italy', 'Japan'], [], []);
+
+    expect(result.missingCount).toBe(2);
+    expect(result.matchedCount).toBe(0);
+  });
+});
 
 describe('auditHistoricalCountries', () => {
   const profile = {

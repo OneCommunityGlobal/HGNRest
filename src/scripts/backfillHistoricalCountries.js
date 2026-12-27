@@ -63,13 +63,67 @@ function auditHistoricalCountries(records, profiles) {
   });
 }
 
-module.exports = { auditHistoricalCountries };
+function normalizeCountry(value) {
+  const country = normalize(value);
+
+  const aliases = new Map([
+    ['usa', 'united states'],
+    ['u.s.a.', 'united states'],
+    ['united states of america', 'united states'],
+    ['uk', 'united kingdom'],
+    ['reino unido', 'united kingdom'],
+  ]);
+
+  return aliases.get(country) || country;
+}
+
+function auditCountryCoverage(officialCountries, profiles, locations) {
+  const existing = new Set();
+
+  profiles.forEach((profile) => {
+    const country =
+      normalizeCountry(profile.location?.country) || normalizeCountry(profile.homeCountry?.country);
+
+    if (country) existing.add(country);
+  });
+
+  locations.forEach((location) => {
+    const country = normalizeCountry(location.location?.country);
+
+    if (country) existing.add(country);
+  });
+
+  const official = new Set(officialCountries.map(normalizeCountry).filter(Boolean));
+
+  const missing = [...official].filter((country) => !existing.has(country));
+
+  return {
+    officialCount: official.size,
+    existingCount: existing.size,
+    matchedCount: official.size - missing.length,
+    missingCount: missing.length,
+    missing,
+  };
+}
+
+module.exports = { auditHistoricalCountries, auditCountryCoverage };
 async function runAudit() {
   const fs = require('node:fs');
   const mongoose = require('mongoose');
   const UserProfile = require('../models/userProfile');
 
   const filePath = process.argv[2];
+  const officialPath = process.argv[3];
+
+  if (!officialPath || !fs.existsSync(officialPath)) {
+    throw new Error('Official countries file not found.');
+  }
+
+  const officialCountries = JSON.parse(fs.readFileSync(officialPath, 'utf8'));
+
+  if (!Array.isArray(officialCountries)) {
+    throw new Error('Invalid official countries format.');
+  }
   const uri = process.env.HGN_AUDIT_URI;
 
   if (!filePath || !fs.existsSync(filePath)) {
@@ -108,6 +162,22 @@ async function runAudit() {
       .toArray();
 
     const results = auditHistoricalCountries(records, profiles);
+    const locations = await client
+      .db()
+      .collection('maplocations')
+      .find({}, { projection: { 'location.country': 1 } })
+      .toArray();
+
+    const coverage = auditCountryCoverage(officialCountries, profiles, locations);
+
+    console.table({
+      officialCountries: coverage.officialCount,
+      databaseCountries: coverage.existingCount,
+      matchedCountries: coverage.matchedCount,
+      missingCountries: coverage.missingCount,
+    });
+
+    console.log('Missing countries:', coverage.missing);
 
     const summary = results.reduce((totals, item) => {
       const counts = totals;
