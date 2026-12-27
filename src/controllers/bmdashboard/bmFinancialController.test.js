@@ -13,7 +13,10 @@ describe('building financial controller', () => {
   let res;
   const project = (overrides = {}) => ({
     _id: projectId,
-    members: [{ hours: 2 }, { hours: 3 }],
+    members: [
+      { hours: 2, hourlyRate: 25 },
+      { hours: 3, hourlyRate: 25 },
+    ],
     ...overrides,
   });
   const purchase = (overrides = {}) => ({
@@ -138,7 +141,11 @@ describe('building financial controller', () => {
   );
 
   test('uses zero hours for members without hours while preserving fractional hours', async () => {
-    Project.findById.mockResolvedValue(project({ members: [{}, { hours: 0 }, { hours: 1.5 }] }));
+    Project.findById.mockResolvedValue(
+      project({
+        members: [{}, { hours: 0, hourlyRate: 25 }, { hours: 1.5, hourlyRate: 25 }],
+      }),
+    );
     await controller.getCostBreakdown(req(), res);
     expect(res.json).toHaveBeenCalledWith({ materialsCost: 20, toolsCost: 10, laborCost: 37.5 });
   });
@@ -146,7 +153,7 @@ describe('building financial controller', () => {
   describe('project type reports', () => {
     test('filters projects by type and keeps their costs separate', async () => {
       Project.find.mockResolvedValue([project(), project({ _id: '507f1f77bcf86cd799439012' })]);
-      Project.findById.mockResolvedValue(project({ members: [{ hours: 1 }] }));
+      Project.findById.mockResolvedValue(project({ members: [{ hours: 1, hourlyRate: 25 }] }));
       await controller.getProjectsFinancialsByType(
         req({ query: { projectType: 'commercial' } }),
         res,
