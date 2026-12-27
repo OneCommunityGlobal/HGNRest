@@ -443,8 +443,14 @@ const bmDashboardPrototypeController = function (
       // Try to store weekly/monthly snapshots if needed
       await storeMetricsSnapshot();
 
-      // Get the latest dashboard metrics
-      const metrics = await generateDashboardMetrics();
+      // Reuse the latest dashboard metrics snapshot when available.
+      const latestMetrics = await DashboardMetrics.findOne({
+        snapshotType: 'current',
+      })
+        .sort({ date: -1 })
+        .lean();
+
+      const metrics = latestMetrics?.metrics || (await generateDashboardMetrics());
 
       // Format response to match UI expectations
       const formattedMetrics = {

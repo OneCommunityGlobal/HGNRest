@@ -1,26 +1,16 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
-const config = require('../../config');
 const UserProfile = require('../../models/userProfile');
 const { logException } = require('../../startup/logger');
 
 const authorizePayRateUpdate = async (req, res, next) => {
-  const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
+  const userId = req.user?.requestorId;
 
-  if (!token) {
+  if (!userId) {
     return res.status(401).json({ message: 'Authentication required.' });
   }
 
   try {
-    const decoded = jwt.verify(token, config.JWT_SECRET);
-
-    const expiryTime = new Date(decoded.expiryTimestamp).getTime();
-
-    if (!decoded.userid || !Number.isFinite(expiryTime) || expiryTime <= Date.now()) {
-      return res.status(401).json({ message: 'Invalid or expired token.' });
-    }
-
-    const user = await UserProfile.findById(decoded.userid).select('role isActive');
+    const user = await UserProfile.findById(userId).select('role isActive');
 
     if (!user || !user.isActive) {
       return res.status(403).json({
@@ -28,17 +18,15 @@ const authorizePayRateUpdate = async (req, res, next) => {
       });
     }
 
-    if (!['Owner', 'Administrator'].includes(user.role)) {
-      return res.status(403).json({
-        message: 'Insufficient permissions.',
-      });
-    }
+    // Project-specific authorization is handled by the controller.
+    req.user.role = user.role;
 
-    req.user = { userid: decoded.userid, role: user.role };
     return next();
   } catch (error) {
     logException(error, 'authorizePayRateUpdate');
-    return res.status(401).json({ message: 'Invalid authentication token.' });
+    return res.status(500).json({
+      message: 'Unable to verify account permissions.',
+    });
   }
 };
 const routes = function (buildingProject) {

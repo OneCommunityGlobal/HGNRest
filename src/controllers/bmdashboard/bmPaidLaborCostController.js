@@ -1,4 +1,3 @@
-const LaborCost = require('../../models/laborCost');
 const logger = require('../../startup/logger');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const BMTimeLog = require('../../models/bmdashboard/buildingTimeLogger');
@@ -446,6 +445,22 @@ const fetchActualLaborCosts = async ({ projectsArray, tasksArray, startDate, end
   if (tasksArray.length > 0) {
     timeLogFilter.task = { $in: sanitizeStringArrayForQuery(tasksArray) };
   }
+  if (startDate || endDate) {
+    const rangeStart = startDate
+      ? new Date(`${startDate.slice(0, 10)}T00:00:00.000Z`)
+      : new Date(0);
+
+    const rangeEnd = endDate
+      ? new Date(`${endDate.slice(0, 10)}T23:59:59.999Z`)
+      : new Date(8640000000000000);
+
+    timeLogFilter.intervals = {
+      $elemMatch: {
+        startTime: { $lte: rangeEnd },
+        endTime: { $gte: rangeStart },
+      },
+    };
+  }
 
   const timeLogs = await BMTimeLog.find(timeLogFilter).lean().exec();
   const records = [];
@@ -470,7 +485,7 @@ const fetchActualLaborCosts = async ({ projectsArray, tasksArray, startDate, end
     const budget = (project.laborBudgets || []).find(
       (item) => item.task.trim().toLowerCase() === timeLog.task.trim().toLowerCase(),
     );
-    const budgetKey = `${project._id}:${timeLog.task}`;
+    const budgetKey = `${project._id}:${timeLog.task.trim().toLowerCase()}`;
     const budgetAlreadyCounted = countedBudgets.has(budgetKey);
 
     if (!budgetAlreadyCounted) {

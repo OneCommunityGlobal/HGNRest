@@ -88,11 +88,11 @@ describe('Building Manager Project Controller', () => {
         ],
       });
     });
-    it('should deny an administrator access to another manager’s project', async () => {
+    it('should allow an administrator to access another manager’s project', async () => {
       req.params.projectId = '507f1f77bcf86cd799439011';
 
       req.user = {
-        userid: '507f191e810c19729de860ea',
+        requestorId: '507f191e810c19729de860ea',
         role: 'Administrator',
       };
 
@@ -108,10 +108,8 @@ describe('Building Manager Project Controller', () => {
 
       await controller.fetchProjectHourlyRates(req, res);
 
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith({
-        message: 'Access denied for this project.',
-      });
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.json).toHaveBeenCalledWith({ members: [] });
     });
     it('should reject an invalid project ID', async () => {
       req.params.projectId = 'invalid-id';
@@ -230,14 +228,14 @@ describe('Building Manager Project Controller', () => {
       });
       expect(mockFindOneAndUpdate).not.toHaveBeenCalled();
     });
-    it('should deny access to an unauthorized administrator', async () => {
+    it('should allow an administrator to update a member hourly rate on another manager’s project', async () => {
       const projectId = '507f1f77bcf86cd799439011';
       const memberId = '507f1f77bcf86cd799439012';
 
       req.params = { projectId, memberId };
       req.body = { hourlyRate: 25 };
       req.user = {
-        userid: '507f191e810c19729de860ea',
+        requestorId: '507f191e810c19729de860ea',
         role: 'Administrator',
       };
 
@@ -247,13 +245,15 @@ describe('Building Manager Project Controller', () => {
         }),
       });
 
+      mockFindOneAndUpdate.mockResolvedValue({
+        _id: projectId,
+        members: [{ user: memberId, hourlyRate: 25 }],
+      });
+
       await controller.updateMemberHourlyRate(req, res);
 
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith({
-        message: 'Access denied for this project.',
-      });
-      expect(mockFindOneAndUpdate).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(mockFindOneAndUpdate).toHaveBeenCalled();
     });
     it('should return 404 when the member is not found', async () => {
       const projectId = '507f1f77bcf86cd799439011';
@@ -426,31 +426,29 @@ describe('Building Manager Project Controller', () => {
         message: 'Project not found.',
       });
     });
-    it('should deny an unauthorized administrator', async () => {
+    it('should allow an administrator to update task labor budget on another manager’s project', async () => {
       const projectId = '507f1f77bcf86cd799439011';
 
       req.params = { projectId };
       req.body = { task: 'Electrical Work', budget: 500 };
       req.user = {
-        userid: '507f191e810c19729de860ea',
+        requestorId: '507f191e810c19729de860ea',
         role: 'Administrator',
       };
 
       const project = {
         buildingManager: '507f191e810c19729de860eb',
         laborBudgets: [],
-        save: jest.fn(),
+        save: jest.fn().mockResolvedValue(undefined),
       };
 
       mockFindById.mockResolvedValue(project);
 
       await controller.updateTaskLaborBudget(req, res);
 
-      expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith({
-        message: 'Access denied for this project.',
-      });
-      expect(project.save).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(project.laborBudgets).toEqual([{ task: 'Electrical Work', budget: 500 }]);
+      expect(project.save).toHaveBeenCalledTimes(1);
     });
     it('should return 500 when saving the labor budget fails', async () => {
       const projectId = '507f1f77bcf86cd799439011';

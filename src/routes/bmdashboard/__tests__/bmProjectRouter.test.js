@@ -48,6 +48,24 @@ describe('BM Project Router - Pay Rate Authorization', () => {
 
     app = express();
     app.use(express.json());
+
+    // Simulate the identity supplied by global authentication middleware.
+    app.use((req, res, next) => {
+      const authorization = req.get('Authorization');
+
+      if (!authorization) {
+        return next();
+      }
+
+      req.user = {
+        requestorId: userId,
+        role: 'Administrator',
+        permissions: [],
+      };
+
+      return next();
+    });
+
     app.use(createProjectRouter({}));
 
     jwt.verify.mockReturnValue({
@@ -71,47 +89,6 @@ describe('BM Project Router - Pay Rate Authorization', () => {
       message: 'Authentication required.',
     });
     expect(jwt.verify).not.toHaveBeenCalled();
-  });
-
-  it('rejects an expired token', async () => {
-    jwt.verify.mockReturnValue({
-      userid: userId,
-      expiryTimestamp: new Date(Date.now() - 60000).toISOString(),
-    });
-
-    const response = await request(app)
-      .get(hourlyRatesUrl)
-      .set('Authorization', 'Bearer expired-token');
-
-    expect(response.status).toBe(401);
-    expect(response.body.message).toBe('Invalid or expired token.');
-  });
-
-  it('rejects a token without a user ID', async () => {
-    jwt.verify.mockReturnValue({
-      expiryTimestamp: new Date(Date.now() + 60000).toISOString(),
-    });
-
-    const response = await request(app)
-      .get(hourlyRatesUrl)
-      .set('Authorization', 'Bearer missing-user');
-
-    expect(response.status).toBe(401);
-    expect(response.body.message).toBe('Invalid or expired token.');
-  });
-
-  it('rejects an invalid expiry timestamp', async () => {
-    jwt.verify.mockReturnValue({
-      userid: userId,
-      expiryTimestamp: 'invalid-date',
-    });
-
-    const response = await request(app)
-      .get(hourlyRatesUrl)
-      .set('Authorization', 'Bearer invalid-expiry');
-
-    expect(response.status).toBe(401);
-    expect(response.body.message).toBe('Invalid or expired token.');
   });
 
   it('rejects a user that does not exist', async () => {
@@ -143,7 +120,7 @@ describe('BM Project Router - Pay Rate Authorization', () => {
     expect(response.body.message).toBe('Account is inactive or unavailable.');
   });
 
-  it('rejects users without sufficient permissions', async () => {
+  it('passes an active user to the controller for project-level authorization', async () => {
     UserProfile.findById.mockReturnValue({
       select: jest.fn().mockResolvedValue({
         role: 'Volunteer',
@@ -155,8 +132,12 @@ describe('BM Project Router - Pay Rate Authorization', () => {
       .get(hourlyRatesUrl)
       .set('Authorization', 'Bearer valid-token');
 
-    expect(response.status).toBe(403);
-    expect(response.body.message).toBe('Insufficient permissions.');
+    expect(response.status).toBe(200);
+    expect(response.body.user).toEqual({
+      requestorId: userId,
+      role: 'Volunteer',
+      permissions: [],
+    });
   });
 
   it('allows an Administrator to fetch hourly rates', async () => {
@@ -166,8 +147,9 @@ describe('BM Project Router - Pay Rate Authorization', () => {
 
     expect(response.status).toBe(200);
     expect(response.body.user).toEqual({
-      userid: userId,
+      requestorId: userId,
       role: 'Administrator',
+      permissions: [],
     });
   });
 
@@ -207,20 +189,6 @@ describe('BM Project Router - Pay Rate Authorization', () => {
     expect(response.body.user.role).toBe('Administrator');
   });
 
-  it('rejects a token when JWT verification throws', async () => {
-    jwt.verify.mockImplementation(() => {
-      throw new Error('Invalid signature');
-    });
-
-    const response = await request(app)
-      .get(hourlyRatesUrl)
-      .set('Authorization', 'Bearer invalid-token');
-
-    expect(response.status).toBe(401);
-    expect(response.body.message).toBe('Invalid authentication token.');
-    expect(logException).toHaveBeenCalledWith(expect.any(Error), 'authorizePayRateUpdate');
-  });
-
   it('handles database errors during authorization', async () => {
     UserProfile.findById.mockReturnValue({
       select: jest.fn().mockRejectedValue(new Error('Database error')),
@@ -230,8 +198,8 @@ describe('BM Project Router - Pay Rate Authorization', () => {
       .get(hourlyRatesUrl)
       .set('Authorization', 'Bearer valid-token');
 
-    expect(response.status).toBe(401);
-    expect(response.body.message).toBe('Invalid authentication token.');
+    expect(response.status).toBe(500);
+    expect(response.body.message).toBe('Unable to verify account permissions.');
     expect(logException).toHaveBeenCalled();
   });
 });

@@ -182,6 +182,7 @@ const bmMProjectController = function () {
     const { projectId } = req.params;
     try {
       BuildingProject.findById(projectId)
+        .select('-members.hourlyRate')
         .populate({ path: 'buildingManager', select: '_id firstName lastName email' })
         // .populate({
         //   path: 'teams',
@@ -244,7 +245,8 @@ const bmMProjectController = function () {
 
       if (
         req.user.role !== 'Owner' &&
-        String(project.buildingManager) !== String(req.user.userid)
+        req.user.role !== 'Administrator' &&
+        String(project.buildingManager) !== String(req.user.requestorId)
       ) {
         return res.status(403).json({ message: 'Access denied for this project.' });
       }
@@ -287,7 +289,8 @@ const bmMProjectController = function () {
 
       if (
         req.user.role !== 'Owner' &&
-        String(project.buildingManager) !== String(req.user.userid)
+        req.user.role !== 'Administrator' &&
+        String(project.buildingManager) !== String(req.user.requestorId)
       ) {
         return res.status(403).json({ message: 'Access denied for this project.' });
       }
@@ -331,14 +334,17 @@ const bmMProjectController = function () {
       }
       if (
         req.user.role !== 'Owner' &&
-        String(project.buildingManager) !== String(req.user.userid)
+        req.user.role !== 'Administrator' &&
+        String(project.buildingManager) !== String(req.user.requestorId)
       ) {
         return res.status(403).json({ message: 'Access denied for this project.' });
       }
 
       const taskName = task.trim();
 
-      const existingBudget = project.laborBudgets.find((item) => item.task === taskName);
+      const existingBudget = project.laborBudgets.find(
+        (item) => item.task?.trim().toLowerCase() === taskName.toLowerCase(),
+      );
 
       if (existingBudget) {
         existingBudget.budget = budget;
