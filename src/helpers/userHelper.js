@@ -235,6 +235,10 @@ const userHelper = function () {
     };
   };
 
+  const isClosingOut = (user) => !!(user && user.endDate);
+
+  const CLOSING_OUT_LABEL = '<span style="color: red;"><b>(Closing Out)</b></span>';
+
   const getInfringementEmailBody = function (
     firstName,
     lastName,
@@ -326,7 +330,7 @@ const userHelper = function () {
         <hr style="border-top: 1px dashed #000;"/>
         <p><b>ADMINISTRATIVE DETAILS:</b></p>
         <p><b>Start Date:</b> ${administrativeContent.startDate}</p>
-        <p><b>Name:</b> ${firstName} ${lastName}</p>
+        <p><b>Name:</b> ${administrativeContent.isClosingOut ? `${CLOSING_OUT_LABEL} ` : ''}${firstName} ${lastName}${administrativeContent.pronouns ? ` (${administrativeContent.pronouns})` : ''}</p>
         <p><b>Role:</b> ${administrativeContent.role}</p>
         <p><b>Title:</b> ${administrativeContent.userTitle || 'Volunteer'} </p>
         <p><b>Previous Blue Square Reasons: </b></p>
@@ -814,6 +818,8 @@ const userHelper = function () {
           role: status.role,
           userTitle: status.jobTitle?.[0] ?? 'N/A',
           historyInfringements,
+          isClosingOut: isClosingOut(status),
+          pronouns: status.pronouns,
         };
 
         const emailBody =
@@ -1279,14 +1285,15 @@ const userHelper = function () {
    *
    * Priority order:
    * 1. Met hours, missed summary → handled by completeHoursAndMissedSummary (separate)
-   * 2. 85–99% hours → MISSED_HOURS_BY_<15%
-   * 3. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
-   * 4. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
-   * 5. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
-   * 6. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
-   * 7. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
-   * 8. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
-   * 9. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
+   * 2. 4th blue square → 4TH_BLUE_SQUARE / SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE
+   * 3. Scheduled Time Off → SCHEDULED_TIME_OFF
+   * 4. 85–99% hours → MISSED_HOURS_BY_<15%
+   * 5. 3rd BS, < 2 months → <2MON_THREE_BLUESQUARE
+   * 6. 2nd BS, < 2 months → <2MON_TWO_BLUESQUARE
+   * 7. 2nd BS, < 1 month → <1MON_TWO_BLUESQUARE
+   * 8. 1st BS, < 1 month → <1MON_ONE_BLUESQUARE
+   * 9. 65–84.9% hours → COMPLETED_HOURS_65%_84.9%
+   * 10. 25–64.9% hours, 2+ months → COMPLETED_HOURS_25%_64.9%
    */
   const weeklyAutoReplyEmailFunction = async (emailConfig = {}) => {
     try {
@@ -1453,13 +1460,7 @@ const userHelper = function () {
               await notifyInfringements(
                 user.infringements || [],
                 updatedUser.infringements,
-                updatedUser.firstName,
-                updatedUser.lastName,
-                updatedUser.email,
-                updatedUser.role,
-                updatedUser.startDate,
-                updatedUser.jobTitle ? updatedUser.jobTitle[0] : 'Member',
-                updatedUser.weeklycommittedHours,
+                updatedUser,
               );
             } catch (err) {
               console.error(`[autoReply] infringement email failed for ${user.email}:`, err);
@@ -1503,19 +1504,19 @@ const userHelper = function () {
     // double-emailing. They will have metHours=true and no blue square today.
     if (metHours) return null;
 
-    // Priority 2: 85–99% hours, got a blue square today, fewer than 4 total
-    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
-      return 'MISSED_HOURS_BY_<15%';
-    }
-
-    // Priority 3: 4th blue square (beats all lower priorities regardless of hours bucket)
+    // Priority 2: 4th blue square (beats all lower priorities regardless of hours bucket)
     if (infringementCount === 4 && hasTodayBlueSquare) {
       return hasTimeOff ? 'SCHEDULED_TIME_OFF_AND_4TH_BLUE_SQUARE' : '4TH_BLUE_SQUARE';
     }
 
-    // Priority 4: Scheduled Time Off
+    // Priority 3: Scheduled Time Off
     if (hasTimeOff && hasTodayBlueSquare) {
       return 'SCHEDULED_TIME_OFF';
+    }
+
+    // Priority 4: 85–99% hours, got a blue square today, fewer than 4 total
+    if (nearMiss && hasTodayBlueSquare && infringementCount < 4) {
+      return 'MISSED_HOURS_BY_<15%';
     }
 
     // Priorities 5–8: early-team-member patterns.
@@ -1913,24 +1914,16 @@ const userHelper = function () {
     }
   };
 
-  const notifyInfringements = async (
-    original,
-    current,
-    firstName,
-    lastName,
-    emailAddress,
-    role,
-    startDate,
-    jobTitle,
-    weeklycommittedHours,
-    infringementCCList,
-  ) => {
+  const notifyInfringements = async (original, current, user) => {
     if (!current) return;
+
+    const { firstName, lastName, email } = user;
+
     const newOriginal = original.toObject();
     const newCurrent = current.toObject();
     const totalInfringements = newCurrent.length;
-    let newInfringements = [];
     let historyInfringements = 'No Previous Infringements.';
+
     if (original.length) {
       const sortedForHistory = [...original].sort((a, b) => new Date(b.date) - new Date(a.date));
 
@@ -1943,13 +1936,13 @@ const userHelper = function () {
               /in the week starting Sunday (\d{4})-(\d{2})-(\d{2}) and ending Saturday (\d{4})-(\d{2})-(\d{2})/g;
             sentences = sentences.map((sentence) =>
               sentence.replace(dateRegex, (match, year1, month1, day1, year2, month2, day2) => {
-                const startDate = moment(`${year1}-${month1}-${day1}`, 'YYYY-MM-DD').format(
+                const weekStart = moment(`${year1}-${month1}-${day1}`, 'YYYY-MM-DD').format(
                   'M-D-YYYY',
                 );
-                const endDate = moment(`${year2}-${month2}-${day2}`, 'YYYY-MM-DD').format(
+                const weekEnd = moment(`${year2}-${month2}-${day2}`, 'YYYY-MM-DD').format(
                   'M-D-YYYY',
                 );
-                return `in the week starting Sunday ${startDate} and ending Saturday ${endDate}`;
+                return `in the week starting Sunday ${weekStart} and ending Saturday ${weekEnd}`;
               }),
             );
             if (sentences[0].includes('System auto-assigned infringement for two reasons')) {
@@ -1994,25 +1987,30 @@ const userHelper = function () {
         })
         .join('');
     }
+
     const administrativeContent = {
-      startDate: moment(startDate).utc().format('M-D-YYYY'),
-      role,
-      userTitle: jobTitle,
+      startDate: moment(user.startDate).utc().format('M-D-YYYY'),
+      role: user.role,
+      userTitle: user.jobTitle?.[0],
+      weeklycommittedHours: user.weeklycommittedHours,
       historyInfringements,
+      isClosingOut: isClosingOut({ endDate: user.endDate }),
+      pronouns: user.pronouns,
     };
-    newInfringements = _.differenceWith(newCurrent, newOriginal, (arrVal, othVal) =>
-      arrVal._id.equals(othVal._id),
+
+    const newInfringements = _.differenceWith(newCurrent, newOriginal, (a, b) =>
+      a._id.equals(b._id),
     );
 
     const assignments = await BlueSquareEmailAssignment.find().populate('assignedTo').exec();
     const bccEmails = assignments.map((a) => a.email);
-
-    const combinedCCList = [...new Set([...(infringementCCList || []), ...DEFAULT_CC_EMAILS])];
+    // Callers never passed a per-user CC list, so keep CC limited to the defaults
+    const combinedCCList = [...new Set(DEFAULT_CC_EMAILS)];
     const combinedBCCList = [...new Set([...(bccEmails || []), ...DEFAULT_BCC_EMAILS])];
 
     newInfringements.forEach((element) => {
       emailSender(
-        emailAddress,
+        email,
         'New Infringement Assigned',
         getInfringementEmailBody(
           firstName,
@@ -2026,7 +2024,7 @@ const userHelper = function () {
         ),
         null,
         combinedCCList,
-        emailAddress,
+        email,
         combinedBCCList,
         { type: 'blue_square_assignment' },
       );
@@ -3339,6 +3337,8 @@ const userHelper = function () {
           role: user.role,
           userTitle: user.jobTitle?.[0] || 'Volunteer',
           historyInfringements: 'Previously assigned blue square – resend only.',
+          isClosingOut: isClosingOut(user),
+          pronouns: user.pronouns,
         };
 
         const emailBody =
@@ -3472,7 +3472,7 @@ const userHelper = function () {
     const emailBody = `
     <p>Management,</p>
     <p>
-      Please note that ${firstName} ${lastName}, who was previously PAUSED in the Highest Good Network on 
+      Please note that ${firstName} ${lastName}, who was previously PAUSED in the Highest Good Network on
       ${formattedPausedOn}, has now been RESUMED and is active again.
     </p>
     <p>
@@ -3498,7 +3498,7 @@ const userHelper = function () {
     const emailBody = `
     <p>Management,</p>
     <p>
-      Please note that ${firstName} ${lastName}, who was previously DEACTIVATED from the Highest Good Network on 
+      Please note that ${firstName} ${lastName}, who was previously DEACTIVATED from the Highest Good Network on
       ${formattedPreviousEndDate}, has now been REACTIVATED.
     </p>
     <p>

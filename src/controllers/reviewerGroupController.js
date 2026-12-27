@@ -49,7 +49,8 @@ const reviewerGroupController = function (ReviewerGroup) {
   const getReviewerGroups = async (req, res) => {
     // Same gate as the dashboard read itself, so a viewer who can see the table
     // can always see the dropdown that filters it.
-    if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+    const requestor = req.body?.requestor || req.user;
+    if (!(await hasPermission(requestor, 'getReports'))) {
       return res.status(403).send('You are not authorized to view reviewer groups.');
     }
 
