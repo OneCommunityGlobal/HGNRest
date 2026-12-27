@@ -1,4 +1,5 @@
 const UserProfile = require('../models/userProfile');
+const MapLocation = require('../models/mapLocation');
 const overviewReportHelper = require('./overviewReportHelper');
 
 describe('getCountryCounts', () => {
@@ -23,7 +24,7 @@ describe('getCountryCounts', () => {
     const lean = jest.fn().mockResolvedValue(profiles);
     const find = jest.spyOn(UserProfile, 'find').mockReturnValue({ lean });
 
-    const counts = await overviewReportHelper().getCountryCounts();
+    const counts = await overviewReportHelper().getCountryCounts([]);
 
     expect(find).toHaveBeenCalledWith(
       {},
@@ -37,4 +38,94 @@ describe('getCountryCounts', () => {
     );
     expect(counts).toEqual({ allTime: 4, active: 2 });
   });
+});
+it('includes historical contributors in the all-time country count', async () => {
+  const profiles = [
+    {
+      isActive: true,
+      location: { country: 'Canada', coords: { lat: 45, lng: -75 } },
+    },
+  ];
+
+  jest.spyOn(UserProfile, 'find').mockReturnValue({
+    lean: jest.fn().mockResolvedValue(profiles),
+  });
+
+  const historicalLocations = [
+    { location: { country: 'Brazil' } },
+    { location: { country: 'Japan' } },
+  ];
+
+  const counts = await overviewReportHelper().getCountryCounts(historicalLocations);
+
+  expect(counts).toEqual({ allTime: 3, active: 1 });
+});
+
+it('prevents duplicate countries across historical and current profiles', async () => {
+  jest.spyOn(UserProfile, 'find').mockReturnValue({
+    lean: jest
+      .fn()
+      .mockResolvedValue([
+        { location: { country: 'United States' } },
+        { location: { country: 'Canada' } },
+      ]),
+  });
+
+  const historicalLocations = [
+    { location: { country: 'USA' } },
+    { location: { country: '  canada  ' } },
+    { location: { country: 'United States of America' } },
+    { location: { country: 'Brazil' } },
+    { location: { country: 'BRAZIL' } },
+  ];
+
+  const counts = await overviewReportHelper().getCountryCounts(historicalLocations);
+
+  expect(counts).toEqual({ allTime: 3, active: 0 });
+});
+
+it('ignores missing and empty historical countries', async () => {
+  jest.spyOn(UserProfile, 'find').mockReturnValue({
+    lean: jest.fn().mockResolvedValue([]),
+  });
+
+  const historicalLocations = [
+    { location: { country: '' } },
+    { location: { country: '   ' } },
+    { location: { country: null } },
+    { location: {} },
+    {},
+  ];
+
+  const counts = await overviewReportHelper().getCountryCounts(historicalLocations);
+
+  expect(counts).toEqual({ allTime: 0, active: 0 });
+});
+it('loads historical countries when locations are not supplied', async () => {
+  jest.spyOn(UserProfile, 'find').mockReturnValue({
+    lean: jest.fn().mockResolvedValue([
+      {
+        isActive: true,
+        location: {
+          country: 'Canada',
+          coords: { lat: 45, lng: -75 },
+        },
+      },
+    ]),
+  });
+
+  const findLocations = jest.spyOn(MapLocation, 'find').mockReturnValue({
+    lean: jest
+      .fn()
+      .mockResolvedValue([
+        { location: { country: 'Brazil' } },
+        { location: { country: 'Japan' } },
+        { location: { country: 'CANADA' } },
+      ]),
+  });
+
+  const counts = await overviewReportHelper().getCountryCounts();
+
+  expect(findLocations).toHaveBeenCalledWith({}, { 'location.country': 1 });
+  expect(counts).toEqual({ allTime: 3, active: 1 });
 });

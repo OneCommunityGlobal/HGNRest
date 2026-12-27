@@ -5,6 +5,7 @@
 /* eslint-disable guard-for-in */
 /* eslint-disable no-unused-vars */
 const moment = require('moment');
+const MapLocation = require('../models/mapLocation');
 const Team = require('../models/team');
 const UserProfile = require('../models/userProfile');
 const {
@@ -109,7 +110,9 @@ function validateDateParameters(
 }
 
 /** Count distinct volunteer countries, including profiles without map coordinates. */
-async function getCountryCounts() {
+async function getCountryCounts(manualLocations) {
+  const historicalLocations =
+    manualLocations ?? (await MapLocation.find({}, { 'location.country': 1 }).lean());
   const profiles = await UserProfile.find(
     {},
     {
@@ -120,8 +123,10 @@ async function getCountryCounts() {
       'homeCountry.country': 1,
     },
   ).lean();
+
   const allTime = new Set();
   const active = new Set();
+
   const aliases = new Map([
     ['united states of america', 'united states'],
     ['usa', 'united states'],
@@ -130,14 +135,23 @@ async function getCountryCounts() {
     ['reino unido', 'united kingdom'],
   ]);
 
-  profiles.forEach((profile) => {
-    const country = profile.location?.country?.trim() || profile.homeCountry?.country?.trim();
-    if (!country) return;
+  const normalizeCountry = (country) => {
+    if (typeof country !== 'string') return '';
 
-    const normalized = country.replace(/\s+/g, ' ').toLowerCase();
-    const countryKey = aliases.get(normalized) || normalized;
+    const normalized = country.trim().replace(/\s+/g, ' ').toLowerCase();
+    return aliases.get(normalized) || normalized;
+  };
+
+  profiles.forEach((profile) => {
+    const countryKey =
+      normalizeCountry(profile.location?.country) || normalizeCountry(profile.homeCountry?.country);
+
+    if (!countryKey) return;
+
     allTime.add(countryKey);
+
     const { lat, lng } = profile.location?.coords || {};
+
     if (
       profile.isActive === true &&
       lat !== null &&
@@ -146,6 +160,15 @@ async function getCountryCounts() {
       lng !== undefined
     ) {
       active.add(countryKey);
+    }
+  });
+
+  // Include historical contributors recorded before HGN data collection.
+  historicalLocations.forEach((profile) => {
+    const countryKey = normalizeCountry(profile.location?.country);
+
+    if (countryKey) {
+      allTime.add(countryKey);
     }
   });
 
