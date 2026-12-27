@@ -425,6 +425,22 @@ const calculateTimeLogCost = (timeLog, hourlyRate, startDate, endDate) => {
     cost: hours * hourlyRate,
   };
 };
+const addDateRangeFilter = (timeLogFilter, startDate, endDate) => {
+  if (!startDate && !endDate) return;
+
+  const rangeStart = startDate ? new Date(`${startDate.slice(0, 10)}T00:00:00.000Z`) : new Date(0);
+
+  const rangeEnd = endDate
+    ? new Date(`${endDate.slice(0, 10)}T23:59:59.999Z`)
+    : new Date(8640000000000000);
+
+  timeLogFilter.intervals = {
+    $elemMatch: {
+      startTime: { $lte: rangeEnd },
+      endTime: { $gte: rangeStart },
+    },
+  };
+};
 const fetchActualLaborCosts = async ({ projectsArray, tasksArray, startDate, endDate }) => {
   const projectFilter = {};
 
@@ -445,22 +461,7 @@ const fetchActualLaborCosts = async ({ projectsArray, tasksArray, startDate, end
   if (tasksArray.length > 0) {
     timeLogFilter.task = { $in: sanitizeStringArrayForQuery(tasksArray) };
   }
-  if (startDate || endDate) {
-    const rangeStart = startDate
-      ? new Date(`${startDate.slice(0, 10)}T00:00:00.000Z`)
-      : new Date(0);
-
-    const rangeEnd = endDate
-      ? new Date(`${endDate.slice(0, 10)}T23:59:59.999Z`)
-      : new Date(8640000000000000);
-
-    timeLogFilter.intervals = {
-      $elemMatch: {
-        startTime: { $lte: rangeEnd },
-        endTime: { $gte: rangeStart },
-      },
-    };
-  }
+  addDateRangeFilter(timeLogFilter, startDate, endDate);
 
   const timeLogs = await BMTimeLog.find(timeLogFilter).lean().exec();
   const records = [];
