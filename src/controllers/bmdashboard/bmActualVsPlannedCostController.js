@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const { getProjectBudget, budgetTotal } = require('../../utilities/projectBudgetHelper');
 const {
@@ -5,8 +6,25 @@ const {
   buildingEquipment,
 } = require('../../models/bmdashboard/buildingInventoryItem');
 
+const DAYS_PER_UNIT = { day: 1, week: 7, month: 30, year: 365 };
+
+// estUsageTime is free text from the equipment purchase form, e.g. "5 days", "2 weeks", "1 month".
+// A bare number counts as days; text without a number counts as 0.
+const usageTimeToDays = (estUsageTime) => {
+  const match = /(\d+(?:\.\d+)?)\s*(day|week|month|year)?/i.exec(String(estUsageTime ?? ''));
+  if (!match) return 0;
+  const unit = (match[2] || 'day').toLowerCase();
+  return Number(match[1]) * DAYS_PER_UNIT[unit];
+};
+
+const roundCurrency = (value) => Math.round(value * 100) / 100;
+
 const getExpensesByProject = async (req, res) => {
   const { projectId } = req.params;
+
+  if (!mongoose.Types.ObjectId.isValid(projectId)) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
 
   try {
     // Fetch project data directly from the database
@@ -18,7 +36,7 @@ const getExpensesByProject = async (req, res) => {
 
     // Extract members and hours worked
     const members = project.members || [];
-    const hoursWorked = members.reduce((sum, member) => sum + member.hours, 0);
+    const hoursWorked = members.reduce((sum, member) => sum + (Number(member?.hours) || 0), 0);
     const numMembers = members.length;
 
     const unitMaterialCost = 10; // Assume each unit costs $10
@@ -28,7 +46,12 @@ const getExpensesByProject = async (req, res) => {
     // No random fallbacks: the same project must always return the same numbers.
     const [materials, equipment] = await Promise.all([
       buildingMaterial.find({ project: projectId }, 'stockBought').lean(),
-      buildingEquipment.find({ project: projectId }, 'purchaseRecord.estUsageTime').lean(),
+      buildingEquipment
+        .find(
+          { project: projectId },
+          'purchaseRecord.estUsageTime purchaseRecord.quantity purchaseRecord.status',
+        )
+        .lean(),
     ]);
 
     // Calculate material cost (sum of all materials' quantity * unit cost)
@@ -37,23 +60,28 @@ const getExpensesByProject = async (req, res) => {
       0,
     );
 
-    // Calculate equipment cost (rental rate * number of days rented, e.g. "5 days")
+    // Calculate equipment cost: rental rate * days rented * quantity, for approved rentals only.
+    // Pending and rejected purchase requests are not money spent yet.
     const totalEquipmentCost = equipment.reduce((acc, item) => {
-      const rentalDays = (item.purchaseRecord || []).reduce(
-        (total, record) => total + (Number.parseInt(record.estUsageTime, 10) || 0),
-        0,
-      );
-      return acc + rentalDays * unitRentalRate;
+      const rentalCost = (item.purchaseRecord || [])
+        .filter((record) => record.status === 'Approved')
+        .reduce(
+          (total, record) =>
+            total +
+            usageTimeToDays(record.estUsageTime) * (Number(record.quantity) || 0) * unitRentalRate,
+          0,
+        );
+      return acc + rentalCost;
     }, 0);
 
     // Calculate labor cost
     const baseRate = 20;
     const adjustmentFactor = Math.max(0.5, 1 - 0.01 * numMembers);
     // hoursWorked is already summed across members, so it is not multiplied by numMembers again
-    const laborCost = baseRate * hoursWorked * adjustmentFactor;
+    const laborCost = roundCurrency(baseRate * hoursWorked * adjustmentFactor);
 
     // Calculate total actual cost
-    const totalActualCost = totalMaterialsCost + totalEquipmentCost + laborCost;
+    const totalActualCost = roundCurrency(totalMaterialsCost + totalEquipmentCost + laborCost);
 
     // Planned costs come from the budget set on the Project Dashboard; 0 when none is set
     const budget = await getProjectBudget(projectId);
@@ -88,4 +116,4 @@ const getExpensesByProject = async (req, res) => {
   }
 };
 
-module.exports = { getExpensesByProject };
+module.exports = { getExpensesByProject, usageTimeToDays };

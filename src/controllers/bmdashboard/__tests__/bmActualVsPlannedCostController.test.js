@@ -20,7 +20,7 @@ const {
   buildingEquipment,
 } = require('../../../models/bmdashboard/buildingInventoryItem');
 const { getProjectBudget } = require('../../../utilities/projectBudgetHelper');
-const { getExpensesByProject } = require('../bmActualVsPlannedCostController');
+const { getExpensesByProject, usageTimeToDays } = require('../bmActualVsPlannedCostController');
 
 const PROJECT_ID = '507f1f77bcf86cd799439011';
 
@@ -33,9 +33,9 @@ const makeRes = () => {
   return res;
 };
 
-const callEndpoint = async () => {
+const callEndpoint = async (projectId = PROJECT_ID) => {
   const res = makeRes();
-  await getExpensesByProject({ params: { projectId: PROJECT_ID } }, res);
+  await getExpensesByProject({ params: { projectId } }, res);
   return res;
 };
 
@@ -50,7 +50,7 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
     );
     buildingMaterial.find.mockReturnValue(lean([{ stockBought: 50 }]));
     buildingEquipment.find.mockReturnValue(
-      lean([{ purchaseRecord: [{ estUsageTime: '10 days' }] }]),
+      lean([{ purchaseRecord: [{ estUsageTime: '10 days', quantity: 1, status: 'Approved' }] }]),
     );
     getProjectBudget.mockResolvedValue(null);
   });
@@ -99,6 +99,60 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
     expect(plannedByCategory(payload)).toEqual({ Labor: 0, Equipment: 0, Materials: 0 });
   });
 
+  it('converts weeks and months to days and multiplies by quantity', async () => {
+    buildingEquipment.find.mockReturnValue(
+      lean([
+        {
+          purchaseRecord: [
+            { estUsageTime: '2 weeks', quantity: 1, status: 'Approved' },
+            { estUsageTime: '1 month', quantity: 2, status: 'Approved' },
+          ],
+        },
+      ]),
+    );
+
+    const payload = (await callEndpoint()).json.mock.calls[0][0];
+
+    // (14 days * 1 + 30 days * 2) * $50
+    expect(payload.breakdown[1].actualCost).toBe(3700);
+  });
+
+  it('does not count pending or rejected equipment requests as actual cost', async () => {
+    buildingEquipment.find.mockReturnValue(
+      lean([
+        {
+          purchaseRecord: [
+            { estUsageTime: '10 days', quantity: 1, status: 'Pending' },
+            { estUsageTime: '10 days', quantity: 1, status: 'Rejected' },
+          ],
+        },
+      ]),
+    );
+
+    const payload = (await callEndpoint()).json.mock.calls[0][0];
+
+    expect(payload.breakdown[1].actualCost).toBe(0);
+  });
+
+  it('ignores members with missing or non-numeric hours', async () => {
+    BuildingProject.findById.mockReturnValue(
+      lean({ name: 'Building 3', members: [{ hours: 100 }, {}, { hours: 'n/a' }] }),
+    );
+
+    const payload = (await callEndpoint()).json.mock.calls[0][0];
+
+    // 100 hours * $20 * 0.97 adjustment for 3 members
+    expect(payload.breakdown[0].actualCost).toBe(1940);
+    expect(Number.isNaN(payload.totalActualCost)).toBe(false);
+  });
+
+  it('returns 400 for an invalid project ID without querying the database', async () => {
+    const res = await callEndpoint('not-a-valid-id');
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(BuildingProject.findById).not.toHaveBeenCalled();
+  });
+
   it('returns 404 when the project does not exist', async () => {
     BuildingProject.findById.mockReturnValue(lean(null));
 
@@ -106,5 +160,22 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
 
     expect(res.status).toHaveBeenCalledWith(404);
     expect(getProjectBudget).not.toHaveBeenCalled();
+  });
+});
+
+describe('usageTimeToDays', () => {
+  it.each([
+    ['5 days', 5],
+    ['1 day', 1],
+    ['2 weeks', 14],
+    ['1 month', 30],
+    ['3 Months', 90],
+    ['1 year', 365],
+    ['7', 7],
+    ['', 0],
+    [undefined, 0],
+    ['a few days', 0],
+  ])('%p is %p days', (input, days) => {
+    expect(usageTimeToDays(input)).toBe(days);
   });
 });
