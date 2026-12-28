@@ -100,6 +100,19 @@ describe('weeklySummariesFilterController', () => {
       },
     );
 
+    it.each(protectedCalls)(
+      '%s returns 500 when the permission lookup fails',
+      async (name, req) => {
+        hasPermission.mockRejectedValue(new Error('roles unavailable'));
+
+        await controller[name]({ ...req, body: { ...req.body, requestor: volunteer } }, res);
+
+        expect(res.status).toHaveBeenCalledTimes(1);
+        expect(res.status).toHaveBeenCalledWith(500);
+        expect(res.json).toHaveBeenCalledWith({ error: 'roles unavailable' });
+      },
+    );
+
     it('lets Owners in without checking permissions', async () => {
       jest.spyOn(WeeklySummariesFilter, 'findByIdAndDelete').mockResolvedValue({ _id: FILTER_ID });
 
@@ -196,15 +209,6 @@ describe('weeklySummariesFilterController', () => {
       expect(res.status).toHaveBeenCalledWith(400);
       expect(res.json).toHaveBeenCalledWith({ error: 'validation failed' });
     });
-
-    it('returns 400 when the permission lookup fails', async () => {
-      hasPermission.mockRejectedValue(new Error('roles unavailable'));
-
-      await controller.createFilter({ body: { requestor: volunteer, filterName: 'abc' } }, res);
-
-      expect(res.status).toHaveBeenCalledWith(400);
-      expect(res.json).toHaveBeenCalledWith({ error: 'roles unavailable' });
-    });
   });
 
   describe('getFilterById', () => {
@@ -253,7 +257,7 @@ describe('weeklySummariesFilterController', () => {
 
       expect(update).toHaveBeenCalledWith(
         FILTER_ID,
-        { requestor: owner, filterName: 'new' },
+        { filterName: 'new' },
         { new: true, runValidators: true },
       );
       expect(res.json).toHaveBeenCalledWith(updated);
@@ -296,7 +300,7 @@ describe('weeklySummariesFilterController', () => {
 
       expect(update).toHaveBeenCalledWith(
         FILTER_ID,
-        { $set: { requestor: owner, selectedCodes: ['B2'] } },
+        { $set: { selectedCodes: ['B2'] } },
         { new: true, runValidators: true },
       );
       expect(res.json).toHaveBeenCalledWith(updated);
@@ -424,6 +428,7 @@ describe('weeklySummariesFilterController', () => {
     it.each([
       ['oldTeamCodes', { newTeamCode: 'NEW' }],
       ['newTeamCode', { oldTeamCodes: ['OLD'] }],
+      ['newTeamCode (only spaces)', { oldTeamCodes: ['OLD'], newTeamCode: '  ' }],
     ])('returns 400 when %s is missing', async (_field, body) => {
       const find = jest.spyOn(UserProfile, 'find');
 
@@ -475,7 +480,7 @@ describe('weeklySummariesFilterController', () => {
       expect(filter.selectedExtraMembers).toEqual(['m9']);
     });
 
-    it('trims the old codes but saves the new code exactly as sent', async () => {
+    it('trims the new code and cleans up copies saved with extra spaces', async () => {
       jest.spyOn(UserProfile, 'find').mockResolvedValue([]);
       const plain = filterDoc({ selectedCodes: ['NEW'] });
       const padded = filterDoc({ selectedCodes: ['OLD', ' NEW '] });
@@ -486,10 +491,8 @@ describe('weeklySummariesFilterController', () => {
         res,
       );
 
-      // "NEW" is matched as an old code and replaced by the untrimmed " NEW "
-      expect(plain.selectedCodes).toEqual([' NEW ']);
-      // a filter that already has " NEW " is not given a second copy
-      expect(padded.selectedCodes).toEqual([' NEW ']);
+      expect(plain.selectedCodes).toEqual(['NEW']);
+      expect(padded.selectedCodes).toEqual(['NEW']);
     });
 
     it('returns 500 and logs when the user lookup fails', async () => {
@@ -508,16 +511,17 @@ describe('weeklySummariesFilterController', () => {
       expect(res.json).toHaveBeenCalledWith({ error: 'Update failed', details: 'db down' });
     });
 
-    it('throws without answering when oldTeamCodes is not a list', async () => {
-      // The .map() runs before the try block, so Express 4 never sends a response.
-      await expect(
-        controller.updateFiltersWithReplacedTeamCode(
-          { body: { oldTeamCodes: 'OLD', newTeamCode: 'NEW' } },
-          res,
-        ),
-      ).rejects.toThrow(TypeError);
-      expect(res.status).not.toHaveBeenCalled();
-      expect(res.json).not.toHaveBeenCalled();
+    it('returns 400 when oldTeamCodes is not a list', async () => {
+      const find = jest.spyOn(UserProfile, 'find');
+
+      await controller.updateFiltersWithReplacedTeamCode(
+        { body: { oldTeamCodes: 'OLD', newTeamCode: 'NEW' } },
+        res,
+      );
+
+      expect(find).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ error: 'oldTeamCodes must be a list' });
     });
   });
 });
