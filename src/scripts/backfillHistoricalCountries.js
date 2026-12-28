@@ -208,59 +208,136 @@ function buildHistoricalMapRecords(candidates, coordinates) {
     skippedCount: skipped.length,
   };
 }
+async function importHistoricalRecords(collection, records, apply = false) {
+  const mongoose = require('mongoose');
+  const crypto = require('node:crypto');
+  const MapLocation = require('../models/mapLocation');
+
+  const documents = records.map((record) => {
+    const country = normalizeCountry(record.location.country);
+
+    const id = crypto
+      .createHash('sha256')
+      .update(`historical-country:${country}`)
+      .digest('hex')
+      .slice(0, 24);
+
+    const document = new MapLocation({
+      ...record,
+      _id: new mongoose.Types.ObjectId(id),
+      isActive: false,
+    });
+
+    const error = document.validateSync();
+
+    if (error) {
+      throw new Error('Historical record validation failed.');
+    }
+
+    return document.toObject();
+  });
+
+  if (!apply || !documents.length) {
+    return {
+      planned: documents.length,
+      inserted: 0,
+    };
+  }
+
+  const operations = documents.map((document) => ({
+    updateOne: {
+      filter: {
+        _id: document._id,
+        'location.country': document.location.country,
+      },
+      update: {
+        $setOnInsert: document,
+      },
+      upsert: true,
+    },
+  }));
+
+  const result = await collection.bulkWrite(operations, {
+    ordered: true,
+  });
+
+  return {
+    planned: documents.length,
+    inserted: result.upsertedCount ?? result.nUpserted ?? 0,
+  };
+}
+
 module.exports = {
   auditHistoricalCountries,
   auditCountryCoverage,
   selectHistoricalContributors,
   buildHistoricalMapRecords,
+  importHistoricalRecords,
 };
+
 async function runAudit() {
   const fs = require('node:fs');
   const mongoose = require('mongoose');
   const UserProfile = require('../models/userProfile');
 
-  const filePath = process.argv[2];
-  const officialPath = process.argv[3];
+  const [recordsPath, countriesPath, coordinatesPath, ...flags] = process.argv.slice(2);
 
-  if (!officialPath || !fs.existsSync(officialPath)) {
-    throw new Error('Official countries file not found.');
+  const apply = flags.includes('--apply');
+
+  if (flags.some((flag) => flag !== '--apply')) {
+    throw new Error('Invalid command options.');
   }
 
-  const officialCountries = JSON.parse(fs.readFileSync(officialPath, 'utf8'));
-
-  if (!Array.isArray(officialCountries)) {
-    throw new Error('Invalid official countries format.');
-  }
   const uri = process.env.HGN_AUDIT_URI;
 
-  if (!filePath || !fs.existsSync(filePath)) {
-    throw new Error('Historical records file not found.');
-  }
-
-  const records = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-
-  if (!Array.isArray(records)) {
-    throw new Error('Invalid historical records format.');
-  }
-
   if (!uri) {
-    throw new Error('A read-only database connection is required.');
+    throw new Error('Database connection is required.');
   }
 
-  const client = new mongoose.mongo.MongoClient(uri);
+  const readJson = (path) => {
+    if (!path || !fs.existsSync(path)) {
+      throw new Error('Required input file not found.');
+    }
+
+    return JSON.parse(fs.readFileSync(path, 'utf8'));
+  };
+
+  const records = readJson(recordsPath);
+  const countries = readJson(countriesPath);
+  const coordinates = readJson(coordinatesPath);
+
+  if (
+    !Array.isArray(records) ||
+    !Array.isArray(countries) ||
+    !coordinates ||
+    typeof coordinates !== 'object' ||
+    Array.isArray(coordinates)
+  ) {
+    throw new Error('Invalid input data.');
+  }
+
+  const client = new mongoose.mongo.MongoClient(uri, {
+    useNewUrlParser: true,
+    useUnifiedTopology: true,
+  });
 
   try {
     await client.connect();
 
-    const profiles = await client
-      .db()
+    const db = client.db();
+
+    if (apply && process.env.HGN_IMPORT_DB !== db.databaseName) {
+      throw new Error('Explicit database confirmation required.');
+    }
+
+    const collection = db.collection('maplocations');
+
+    const profiles = await db
       .collection(UserProfile.collection.name)
       .find(
         {},
         {
           projection: {
-            firstName: 1,
-            lastName: 1,
             'location.country': 1,
             'homeCountry.country': 1,
           },
@@ -268,41 +345,45 @@ async function runAudit() {
       )
       .toArray();
 
-    const results = auditHistoricalCountries(records, profiles);
-    const locations = await client
-      .db()
-      .collection('maplocations')
-      .find({}, { projection: { 'location.country': 1 } })
-      .toArray();
+    const getLocations = () =>
+      collection.find({}, { projection: { 'location.country': 1 } }).toArray();
 
-    const coverage = auditCountryCoverage(officialCountries, profiles, locations);
+    const locations = await getLocations();
+
+    const coverage = auditCountryCoverage(countries, profiles, locations);
+
     const selection = selectHistoricalContributors(records, coverage.missing);
 
+    const generated = buildHistoricalMapRecords(selection.candidates, coordinates);
+
+    if (apply && generated.skippedCount > 0) {
+      throw new Error('Resolve invalid records before applying.');
+    }
+
+    const result = await importHistoricalRecords(collection, generated.records, apply);
+
+    const finalLocations = apply ? await getLocations() : locations;
+
+    const finalCoverage = auditCountryCoverage(countries, profiles, finalLocations);
+
     console.table({
+      mode: apply ? 'APPLY' : 'DRY RUN',
+      officialCountries: coverage.officialCount,
+      existingCountries: coverage.existingCount,
+      missingCountries: coverage.missingCount,
       selectedContributors: selection.selectedCount,
+      validatedRecords: result.planned,
+      insertedRecords: result.inserted,
+      skippedRecords: generated.skippedCount,
       unresolvedCountries: selection.unresolvedCount,
+      remainingMissingCountries: finalCoverage.missingCount,
     });
 
     console.log('Countries requiring review:', selection.unresolved);
 
-    console.table({
-      officialCountries: coverage.officialCount,
-      databaseCountries: coverage.existingCount,
-      matchedCountries: coverage.matchedCount,
-      missingCountries: coverage.missingCount,
-    });
-
-    console.log('Missing countries:', coverage.missing);
-
-    const summary = results.reduce((totals, item) => {
-      const counts = totals;
-      counts[item.status] = (counts[item.status] || 0) + 1;
-      return counts;
-    }, {});
-
-    console.table(summary);
-    console.log('Total historical records:', records.length);
-    console.log('Read-only audit completed. No records modified.');
+    if (!apply) {
+      console.log('Dry run completed. No database records modified.');
+    }
   } finally {
     await client.close();
   }
@@ -310,7 +391,9 @@ async function runAudit() {
 
 if (require.main === module) {
   runAudit().catch(() => {
-    console.error('Audit failed. Check the input file and database configuration.');
+    console.error(
+      'Historical import failed. Check configuration and input data. Verify database state before retrying.',
+    );
     process.exitCode = 1;
   });
 }

@@ -3,6 +3,7 @@ const {
   auditCountryCoverage,
   selectHistoricalContributors,
   buildHistoricalMapRecords,
+  importHistoricalRecords,
 } = require('../backfillHistoricalCountries');
 
 describe('auditCountryCoverage', () => {
@@ -312,5 +313,99 @@ describe('buildHistoricalMapRecords', () => {
     const second = selectHistoricalContributors([candidate], coverage.missing);
 
     expect(second.selectedCount).toBe(0);
+  });
+});
+describe('importHistoricalRecords', () => {
+  const record = {
+    firstName: 'Alex',
+    lastName: 'Smith',
+    jobTitle: 'Software Engineer',
+    isActive: false,
+    location: {
+      country: 'Canada',
+      userProvided: 'Canada (approximate country-level location)',
+      city: '',
+      coords: { lat: '60', lng: '-95' },
+    },
+  };
+
+  let collection;
+
+  beforeEach(() => {
+    collection = {
+      bulkWrite: jest.fn().mockResolvedValue({
+        upsertedCount: 1,
+      }),
+    };
+  });
+
+  it('defaults to dry-run mode without database writes', async () => {
+    const result = await importHistoricalRecords(collection, [record]);
+
+    expect(result.planned).toBe(1);
+    expect(result.inserted).toBe(0);
+    expect(collection.bulkWrite).not.toHaveBeenCalled();
+  });
+
+  it('inserts records when apply is enabled', async () => {
+    const result = await importHistoricalRecords(collection, [record], true);
+
+    expect(collection.bulkWrite).toHaveBeenCalledTimes(1);
+    expect(result.inserted).toBe(1);
+  });
+
+  it('uses insert-only updates to preserve existing records', async () => {
+    await importHistoricalRecords(collection, [record], true);
+
+    const operations = collection.bulkWrite.mock.calls[0][0];
+
+    expect(operations[0].updateOne.upsert).toBe(true);
+    expect(operations[0].updateOne.update).toHaveProperty('$setOnInsert');
+    expect(operations[0].updateOne.update).not.toHaveProperty('$set');
+  });
+
+  it('generates consistent identifiers across repeated imports', async () => {
+    await importHistoricalRecords(collection, [record], true);
+    await importHistoricalRecords(collection, [record], true);
+
+    const first = collection.bulkWrite.mock.calls[0][0][0];
+    const second = collection.bulkWrite.mock.calls[1][0][0];
+
+    expect(first.updateOne.filter._id.toString()).toBe(second.updateOne.filter._id.toString());
+  });
+
+  it('rejects invalid records before writing', async () => {
+    const invalid = {
+      ...record,
+      location: { country: 'Canada' },
+    };
+
+    await expect(importHistoricalRecords(collection, [record, invalid], true)).rejects.toThrow();
+
+    expect(collection.bulkWrite).not.toHaveBeenCalled();
+  });
+
+  it('avoids database writes for empty records', async () => {
+    const result = await importHistoricalRecords(collection, [], true);
+
+    expect(result.planned).toBe(0);
+    expect(result.inserted).toBe(0);
+    expect(collection.bulkWrite).not.toHaveBeenCalled();
+  });
+
+  it('keeps historical contributors inactive', async () => {
+    await importHistoricalRecords(collection, [{ ...record, isActive: true }], true);
+
+    const operations = collection.bulkWrite.mock.calls[0][0];
+
+    expect(operations[0].updateOne.update.$setOnInsert.isActive).toBe(false);
+  });
+
+  it('propagates database write failures', async () => {
+    collection.bulkWrite.mockRejectedValueOnce(new Error('Write failed'));
+
+    await expect(importHistoricalRecords(collection, [record], true)).rejects.toThrow(
+      'Write failed',
+    );
   });
 });
