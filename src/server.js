@@ -1,3 +1,4 @@
+// v1.0.0
 /* eslint-disable import/order */
 /* eslint-disable no-magic-numbers */
 /* eslint-disable quotes */
@@ -16,6 +17,7 @@ require('./startup/db')();
 require('./routes/liveJournalRoutes');
 require('./cronjobs/userProfileJobs')();
 require('./cronjobs/pullRequestReviewJobs')();
+require('./cronjobs/projectRiskJobs')();
 require('./jobs/analyticsAggregation').scheduleDaily();
 require('./jobs/jobApplicationRetentionJob').startJobApplicationRetentionJob();
 require('./cronjobs/bidWinnerJobs')();
