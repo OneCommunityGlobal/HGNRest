@@ -4,6 +4,7 @@ const {
   selectHistoricalContributors,
   buildHistoricalMapRecords,
   importHistoricalRecords,
+  parseAuditOptions,
 } = require('../backfillHistoricalCountries');
 
 describe('auditCountryCoverage', () => {
@@ -407,5 +408,34 @@ describe('importHistoricalRecords', () => {
     await expect(importHistoricalRecords(collection, [record], true)).rejects.toThrow(
       'Write failed',
     );
+  });
+});
+describe('parseAuditOptions', () => {
+  it('defaults to dry-run mode', () => {
+    expect(parseAuditOptions([])).toEqual({ apply: false });
+  });
+
+  it('accepts the explicit apply flag', () => {
+    expect(parseAuditOptions(['--apply'])).toEqual({ apply: true });
+  });
+
+  it.each([
+    ['../example.json'],
+    ['C:\\example.json'],
+    ['/tmp/example.json'],
+    ['--unknown'],
+    ['--apply=true'],
+  ])('rejects unsupported argument %s', (argument) => {
+    expect(() => parseAuditOptions([argument])).toThrow('Invalid command options.');
+  });
+
+  it('rejects multiple arguments', () => {
+    expect(() => parseAuditOptions(['--apply', 'example.json'])).toThrow(
+      'Invalid command options.',
+    );
+  });
+
+  it('rejects duplicate apply flags', () => {
+    expect(() => parseAuditOptions(['--apply', '--apply'])).toThrow('Invalid command options.');
   });
 });

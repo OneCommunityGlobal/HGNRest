@@ -1,3 +1,6 @@
+const MAX_LATITUDE = 90;
+const MAX_LONGITUDE = 180;
+const OBJECT_ID_HEX_LENGTH = 24;
 const normalize = (value) =>
   typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').toLowerCase() : '';
 
@@ -172,8 +175,8 @@ function buildHistoricalMapRecords(candidates, coordinates) {
       !coords ||
       !Number.isFinite(coords.lat) ||
       !Number.isFinite(coords.lng) ||
-      Math.abs(coords.lat) > 90 ||
-      Math.abs(coords.lng) > 180
+      Math.abs(coords.lat) > MAX_LATITUDE ||
+      Math.abs(coords.lng) > MAX_LONGITUDE
     ) {
       skipped.push({ country, reason: 'Invalid coordinates' });
       return;
@@ -220,7 +223,7 @@ async function importHistoricalRecords(collection, records, apply = false) {
       .createHash('sha256')
       .update(`historical-country:${country}`)
       .digest('hex')
-      .slice(0, 24);
+      .slice(0, OBJECT_ID_HEX_LENGTH);
 
     const document = new MapLocation({
       ...record,
@@ -267,44 +270,53 @@ async function importHistoricalRecords(collection, records, apply = false) {
   };
 }
 
-module.exports = {
-  auditHistoricalCountries,
-  auditCountryCoverage,
-  selectHistoricalContributors,
-  buildHistoricalMapRecords,
-  importHistoricalRecords,
-};
-
-async function runAudit() {
-  const fs = require('node:fs');
-  const mongoose = require('mongoose');
-  const UserProfile = require('../models/userProfile');
-
-  const [recordsPath, countriesPath, coordinatesPath, ...flags] = process.argv.slice(2);
-
-  const apply = flags.includes('--apply');
-
-  if (flags.some((flag) => flag !== '--apply')) {
+function parseAuditOptions(flags) {
+  if (flags.length > 1 || flags.some((flag) => flag !== '--apply')) {
     throw new Error('Invalid command options.');
   }
 
-  const uri = process.env.HGN_AUDIT_URI;
+  return {
+    apply: flags.includes('--apply'),
+  };
+}
 
-  if (!uri) {
-    throw new Error('Database connection is required.');
+function loadHistoricalData() {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+
+  const inputDirectory = path.join(os.homedir(), 'hgn-historical-data');
+
+  const directoryInfo = fs.lstatSync(inputDirectory);
+
+  if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink()) {
+    throw new Error('Invalid historical data directory.');
   }
 
-  const readJson = (path) => {
-    if (!path || !fs.existsSync(path)) {
-      throw new Error('Required input file not found.');
+  const allowedFiles = [
+    'updatedHistoricalCountries.json',
+    'updatedOfficialCountries.json',
+    'historicalCountryCoordinates.json',
+  ];
+
+  const readJson = (filename) => {
+    if (!allowedFiles.includes(filename)) {
+      throw new Error('Unapproved input file.');
     }
 
-    return JSON.parse(fs.readFileSync(path, 'utf8'));
+    const filePath = path.join(inputDirectory, filename);
+    const fileInfo = fs.lstatSync(filePath);
+
+    if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
+      throw new Error('Invalid historical data file.');
+    }
+
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
   };
 
-  const records = readJson(recordsPath);
-  const countries = readJson(countriesPath);
-  const coordinates = readJson(coordinatesPath);
+  const records = readJson('updatedHistoricalCountries.json');
+  const countries = readJson('updatedOfficialCountries.json');
+  const coordinates = readJson('historicalCountryCoordinates.json');
 
   if (
     !Array.isArray(records) ||
@@ -315,6 +327,32 @@ async function runAudit() {
   ) {
     throw new Error('Invalid input data.');
   }
+
+  return { records, countries, coordinates };
+}
+
+module.exports = {
+  auditHistoricalCountries,
+  auditCountryCoverage,
+  selectHistoricalContributors,
+  buildHistoricalMapRecords,
+  importHistoricalRecords,
+  parseAuditOptions,
+  loadHistoricalData,
+};
+
+async function runAudit() {
+  const mongoose = require('mongoose');
+  const UserProfile = require('../models/userProfile');
+
+  const { apply } = parseAuditOptions(process.argv.slice(2));
+  const uri = process.env.HGN_AUDIT_URI;
+
+  if (!uri) {
+    throw new Error('Database connection is required.');
+  }
+
+  const { records, countries, coordinates } = loadHistoricalData();
 
   const client = new mongoose.mongo.MongoClient(uri, {
     useNewUrlParser: true,
