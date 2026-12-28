@@ -170,6 +170,7 @@ describe('TimeEntryController - postTimeEntry', () => {
     helper.hasPermission.mockResolvedValue(true);
 
     await controller.postTimeEntry(req, res);
+    console.log('Hi');
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.send).toHaveBeenCalledWith({ error: 'Bad request' });
