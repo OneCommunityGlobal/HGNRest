@@ -175,6 +175,17 @@ describe('getStudentCommentsbyStudent', () => {
     ]);
   });
 
+  test('returns 404 when the task id is not a valid ObjectId', async () => {
+    const castError = Object.assign(new Error('Cast to ObjectId failed'), { name: 'CastError' });
+    StudentTask.findOne.mockRejectedValue(castError);
+    const req = { params: { taskId: '1' }, body: { requestor: studentRequestor } };
+    const res = mockRes();
+
+    await controller.getStudentCommentsbyStudent(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
   test('lets any logged-in user read their own comments', async () => {
     StudentTask.findOne.mockResolvedValue(null);
     const req = { params: { taskId: 'task-1' }, body: { requestor: educatorRequestor } };

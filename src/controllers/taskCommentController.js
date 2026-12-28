@@ -6,14 +6,30 @@ const StudentTask = require('../models/bmdashboard/studentTask');
 const ANY_LOGGED_IN_USER = null;
 const studentRoles = ANY_LOGGED_IN_USER;
 // Matches the case-variant convention used in educatorController.js's validRoles.
-const educatorRoles = ['admin', 'educator', 'Educator', 'teacher', 'Teacher', 'owner', 'Owner', 'Administrator'];
+const educatorRoles = [
+  'admin',
+  'educator',
+  'Educator',
+  'teacher',
+  'Teacher',
+  'owner',
+  'Owner',
+  'Administrator',
+];
 
 const hasRole = (requestor, allowedRoles) =>
   !!requestor?.requestorId &&
   (allowedRoles === ANY_LOGGED_IN_USER || allowedRoles.includes(requestor.role));
 
 const findTaskByTaskId = async (taskId) => {
-  const task = await StudentTask.findOne({ taskId });
+  let task;
+  try {
+    task = await StudentTask.findOne({ taskId });
+  } catch (err) {
+    // An id that isn't a valid ObjectId (e.g. a sample task "1") can't match any task;
+    // Mongoose throws a CastError for it, which should be a 404, not a server error
+    if (err.name !== 'CastError') throw err;
+  }
   if (!task) {
     return { error: { status: 404, message: 'Task does not exist' } };
   }
