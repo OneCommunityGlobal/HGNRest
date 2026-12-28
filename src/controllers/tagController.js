@@ -6,7 +6,7 @@ const logger = require('../startup/logger');
 
 // Query params arrive as text: use the fallback when the value is not a number.
 const toInteger = (value, fallback) => {
-  const number = parseInt(value, 10);
+  const number = Number.parseInt(value, 10);
   return Number.isNaN(number) ? fallback : number;
 };
 
