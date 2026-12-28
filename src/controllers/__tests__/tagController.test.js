@@ -3,7 +3,7 @@ jest.mock('../../utilities/nodeCache', () => {
     hasCache: jest.fn(),
     getCache: jest.fn(),
     setCache: jest.fn(),
-    removeCache: jest.fn(),
+    clearByPrefix: jest.fn(),
     setKeyTimeToLive: jest.fn(),
   };
   return () => mockCache;
@@ -78,7 +78,8 @@ describe('tagController', () => {
         $group: { _id: '$tagName', frequency: { $sum: '$frequency' } },
       });
       expect(pipeline[2]).toEqual({ $project: { _id: 0, tag: '$_id', frequency: 1 } });
-      expect(pipeline[3].$sort.frequency).toBe(-1);
+      // $project renames tagName to tag, so ties are sorted by tag
+      expect(pipeline[3]).toEqual({ $sort: { frequency: -1, tag: 1 } });
       expect(pipeline[4]).toEqual({ $limit: 20 });
       expect(cache.setCache).toHaveBeenCalledWith('frequent_tags:all:::20', { data: tags });
       expect(res.status).toHaveBeenCalledWith(200);
@@ -136,7 +137,8 @@ describe('tagController', () => {
       ['0', 1],
       ['-7', 1],
       ['42', 42],
-    ])('clamps limit %s to %i', async (limit, expected) => {
+      ['abc', 20],
+    ])('turns limit %s into %i', async (limit, expected) => {
       const aggregate = jest.spyOn(Tag, 'aggregate').mockResolvedValue([]);
 
       await controller.getFrequentTags(makeReq({ query: { limit } }), res);
@@ -259,6 +261,19 @@ describe('tagController', () => {
       });
     });
 
+    it('uses the defaults when page and limit are not numbers', async () => {
+      jest.spyOn(Project, 'findById').mockResolvedValue({ _id: PROJECT_ID });
+      jest.spyOn(Tag, 'countDocuments').mockResolvedValue(0);
+      const chain = findChain([]);
+      jest.spyOn(Tag, 'find').mockReturnValue(chain);
+
+      await controller.getTagsByProject(req({ page: 'abc', limit: 'abc' }), res);
+
+      expect(chain.skip).toHaveBeenCalledWith(0);
+      expect(chain.limit).toHaveBeenCalledWith(20);
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
+
     it('returns 500 and logs when the lookup fails', async () => {
       const error = new Error('cast failed');
       jest.spyOn(Project, 'findById').mockRejectedValue(error);
@@ -317,11 +332,11 @@ describe('tagController', () => {
       expect(change.$inc).toEqual({ frequency: 1 });
       expect(change.$setOnInsert.createdAt).toBeInstanceOf(Date);
       expect(options).toEqual({ new: true, upsert: true });
-      expect(cache.removeCache.mock.calls.map(([key]) => key)).toEqual([
-        `frequent_tags:${PROJECT_ID}*`,
-        'frequent_tags:all*',
-        `tags_project:${PROJECT_ID}*`,
-        `tag_suggestions:*${PROJECT_ID}*`,
+      expect(cache.clearByPrefix.mock.calls.map(([prefix]) => prefix)).toEqual([
+        `frequent_tags:${PROJECT_ID}:`,
+        'frequent_tags:all:',
+        `tags_project:${PROJECT_ID}:`,
+        'tag_suggestions:',
       ]);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith(saved);
@@ -335,7 +350,7 @@ describe('tagController', () => {
       await controller.upsertTag(makeReq({ body }), res);
 
       expect(logger.logException).toHaveBeenCalledWith(error);
-      expect(cache.removeCache).not.toHaveBeenCalled();
+      expect(cache.clearByPrefix).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({
         error: 'Failed to create or update tag',
@@ -485,11 +500,11 @@ describe('tagController', () => {
 
       expect(findOne).not.toHaveBeenCalled();
       expect(tag.remove).toHaveBeenCalled();
-      expect(cache.removeCache.mock.calls.map(([key]) => key)).toEqual([
-        `frequent_tags:${PROJECT_ID}*`,
-        'frequent_tags:all*',
-        `tags_project:${PROJECT_ID}*`,
-        `tag_suggestions:*${PROJECT_ID}*`,
+      expect(cache.clearByPrefix.mock.calls.map(([prefix]) => prefix)).toEqual([
+        `frequent_tags:${PROJECT_ID}:`,
+        'frequent_tags:all:',
+        `tags_project:${PROJECT_ID}:`,
+        'tag_suggestions:',
       ]);
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ message: 'Tag deleted successfully' });
@@ -523,7 +538,7 @@ describe('tagController', () => {
 
       await controller.deleteTag(makeReq({ params: { tagId: 'missing' } }), res);
 
-      expect(cache.removeCache).not.toHaveBeenCalled();
+      expect(cache.clearByPrefix).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(404);
       expect(res.json).toHaveBeenCalledWith({ error: 'Tag not found' });
     });
@@ -536,7 +551,7 @@ describe('tagController', () => {
       await controller.deleteTag(makeReq({ params: { tagId: 'custom-7' } }), res);
 
       expect(logger.logException).toHaveBeenCalledWith(error);
-      expect(cache.removeCache).not.toHaveBeenCalled();
+      expect(cache.clearByPrefix).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({
         error: 'Failed to delete tag',
