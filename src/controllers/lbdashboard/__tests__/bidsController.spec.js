@@ -51,7 +51,8 @@ const ORDER = {
     { rel: 'approve', href: 'https://www.sandbox.paypal.com/checkoutnow?token=ORDER-1' },
   ],
 };
-const VALID_CARD = { cardNumber: '4111111111111111', expiry: '12/31/2030', cvv: '123' };
+const expiryYear = new Date().getFullYear() + 3;
+const VALID_CARD = { cardNumber: '4111111111111111', expiry: `12/31/${expiryYear}`, cvv: '123' };
 
 // ---------------------------------------------------------------------------- helpers
 
@@ -144,13 +145,18 @@ afterEach(() => {
 // ---------------------------------------------------------------------------- tests
 
 describe('getPayPalAccessToken', () => {
-  it('returns the token from PayPal using basic auth with the client credentials', async () => {
+  test.failing('returns the access token without the internal status wrapper', async () => {
+    const res = makeRes();
+    await controller.getPayPalAccessToken({}, res);
+    expect(res.json).toHaveBeenCalledWith({ paypalAccessToken: TOKEN });
+  });
+
+  it('requests the token using basic auth with the client credentials', async () => {
     const res = makeRes();
 
     await controller.getPayPalAccessToken({}, res);
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith({ paypalAccessToken: { status: 200, data: TOKEN } });
     const [url, body, { headers }] = postCall('/v1/oauth2/token');
     expect(url).toBe(`${BASE_URL}/v1/oauth2/token`);
     expect(body).toBe('grant_type=client_credentials');
@@ -225,7 +231,7 @@ describe('getBids', () => {
 });
 
 describe('postBids', () => {
-  it.each([
+  const invalidBids = [
     [
       'the email is unknown',
       { email: 'nobody@example.com' },
@@ -258,14 +264,22 @@ describe('postBids', () => {
       'Bid price should be greater than 0',
       null,
     ],
-  ])('rejects the bid when %s', async (_, overrides, error, arrange) => {
+  ];
+
+  it.each(invalidBids)('rejects the bid when %s', async (_, overrides, error, arrange) => {
     arrange?.();
     const res = makeRes();
 
     await controller.postBids({ body: bidBody(overrides) }, res);
 
-    expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({ success: false, error });
+  });
+
+  test.failing.each(invalidBids)('responds 400: %s', async (_, overrides, error, arrange) => {
+    arrange?.();
+    const res = makeRes();
+    await controller.postBids({ body: bidBody(overrides) }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
   });
 
   // BUG: compares the result object to 200 (`savedBids !== 200`), so a saved bid still gets a 500.
@@ -352,6 +366,13 @@ describe('createOrderWithoutCard', () => {
 });
 
 describe('createOrder (with card)', () => {
+  test.failing('returns the order without the internal status wrapper', async () => {
+    mockPost({ '/v2/checkout/orders': ORDER });
+    const res = makeRes();
+    await controller.createOrder({ body: cardBody() }, res);
+    expect(res.json).toHaveBeenCalledWith({ success: true, data: ORDER });
+  });
+
   it('creates an order with the card, item breakdown and yyyy-mm expiry', async () => {
     mockPost({ '/v2/checkout/orders': ORDER });
     const res = makeRes();
@@ -359,12 +380,11 @@ describe('createOrder (with card)', () => {
     await controller.createOrder({ body: cardBody() }, res);
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: { status: 200, data: ORDER } });
     const [, payload] = postCall('/v2/checkout/orders');
     expect(payload.intent).toBe('AUTHORIZE');
     expect(payload.payment_source.card).toEqual({
       number: VALID_CARD.cardNumber,
-      expiry: '2030-12',
+      expiry: `${expiryYear}-12`,
       security_code: '123',
     });
     const [unit] = payload.purchase_units;
@@ -389,7 +409,7 @@ describe('createOrder (with card)', () => {
     ],
     [
       'the expiry is not MM/DD/YYYY',
-      { card: { ...VALID_CARD, expiry: '2030-12-31' } },
+      { card: { ...VALID_CARD, expiry: `${expiryYear}-12-31` } },
       'Invalid expiry format. Use MM/DD/YYYY (e.g., 01/31/2025)',
     ],
     [
@@ -452,7 +472,7 @@ describe('getPaymentCardToken', () => {
       payment_source: {
         card: {
           number: VALID_CARD.cardNumber,
-          expiry: '2030-12',
+          expiry: `${expiryYear}-12`,
           security_code: '123',
           name: null,
         },
@@ -537,7 +557,7 @@ describe('orderAuthorize (with card)', () => {
     expect(url).toBe(`${BASE_URL}/v2/checkout/orders/ORDER-1/authorize`);
     expect(payload.payment_source.card).toEqual({
       number: VALID_CARD.cardNumber,
-      expiry: '2030-12',
+      expiry: `${expiryYear}-12`,
       security_code: '123',
     });
   });
@@ -640,6 +660,15 @@ describe('voidPayment', () => {
     expect(res.status).toHaveBeenCalledWith(204);
   });
 
+  test.failing('ends a successful 204 response without sending JSON', async () => {
+    mockPost({ '/void': {} });
+    const res = makeRes();
+    res.end = jest.fn();
+    await controller.voidPayment({ body: { authorId: 'AUTH-1' } }, res);
+    expect(res.json).not.toHaveBeenCalled();
+    expect(res.end).toHaveBeenCalled();
+  });
+
   it('responds 500 when PayPal cannot void it', async () => {
     mockPost({ '/void': paypalError('AUTHORIZATION_ALREADY_CAPTURED') });
     const res = makeRes();
@@ -691,24 +720,36 @@ describe('postBidsAndPay (with card)', () => {
     },
   );
 
-  it.each([
+  const invalidPayments = [
     ['the card is invalid', { card: { ...VALID_CARD, cardNumber: '1234' } }, 'Invalid CardNumber'],
     ['the phone number is not a US number', { phone: '12345' }, 'Invalid PhoneNumber'],
     ['the cardholder name is missing', { name: '' }, 'Invalid cardholder name'],
-  ])('responds 500 without creating an order when %s', async (_, overrides, error) => {
+  ];
+
+  it.each(invalidPayments)(
+    'rejects payment without creating an order when %s',
+    async (_, overrides, error) => {
+      const res = makeRes();
+
+      await controller.postBidsAndPay({ body: cardBody(overrides) }, res);
+
+      expect(postCall('/v2/checkout/orders')).toBeUndefined();
+      expect(res.json).toHaveBeenCalledWith({ success: false, error });
+    },
+  );
+
+  test.failing.each(invalidPayments)('responds 400: %s', async (_, overrides) => {
     const res = makeRes();
-
     await controller.postBidsAndPay({ body: cardBody(overrides) }, res);
-
-    expect(postCall('/v2/checkout/orders')).toBeUndefined();
-    expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith({ success: false, error });
+    expect(res.status).toHaveBeenCalledWith(400);
   });
 
-  it.each([
+  const missingRecords = [
     ['email', () => Users.findOne.mockResolvedValue(null), 'Invalid email'],
     ['listing', () => Listings.findOne.mockResolvedValue(null), 'Invalid listingId'],
-  ])('responds 500 for an unknown %s', async (_, arrange, error) => {
+  ];
+
+  it.each(missingRecords)('rejects an unknown %s', async (_, arrange, error) => {
     arrange();
     const res = makeRes();
 
@@ -716,6 +757,13 @@ describe('postBidsAndPay (with card)', () => {
 
     expect(res.json).toHaveBeenCalledWith({ success: false, error });
     expect(Bids).not.toHaveBeenCalled();
+  });
+
+  test.failing.each(missingRecords)('responds 400: %s', async (_, arrange) => {
+    arrange();
+    const res = makeRes();
+    await controller.postBidsAndPay({ body: cardBody() }, res);
+    expect(res.status).toHaveBeenCalledWith(400);
   });
 
   it('responds 500 when the access token cannot be obtained', async () => {
@@ -1109,7 +1157,7 @@ describe('card validation details', () => {
     ],
     [
       'the expiry is not MM/DD/YYYY',
-      { expiry: '12/2030' },
+      { expiry: `12/${expiryYear}` },
       'Invalid expiry format. Use MM/DD/YYYY (e.g., 01/31/2025)',
     ],
     ['the cvv is invalid', { cvv: '12' }, 'Invalid cvv'],
@@ -1132,7 +1180,7 @@ describe('card validation details', () => {
     ],
     [
       'the expiry is not MM/DD/YYYY',
-      { expiry: '12/2030' },
+      { expiry: `12/${expiryYear}` },
       'Invalid expiry format. Use MM/DD/YYYY (e.g., 01/31/2025)',
     ],
     ['the card has expired', { expiry: '01/31/2020' }, 'Invalid expiration date'],
