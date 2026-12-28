@@ -273,14 +273,13 @@ router.get('/logs/:lessonPlanId', async (req, res) => {
     return res.status(400).json({ message: 'Invalid lesson plan ID' });
   }
   try {
-    if (canOnlyUseOwnLessonPlans(requestor.role)) {
-      const lessonPlan = await LessonPlan.findById(lessonPlanId);
-      if (!lessonPlan) return res.status(404).json({ message: 'Lesson plan not found' });
-      if (String(lessonPlan.createdBy) !== requestor.requestorId) {
-        return res
-          .status(403)
-          .json({ message: 'You may only view logs for your own lesson plans' });
-      }
+    const lessonPlan = await LessonPlan.findById(lessonPlanId);
+    if (!lessonPlan) return res.status(404).json({ message: 'Lesson plan not found' });
+    if (
+      canOnlyUseOwnLessonPlans(requestor.role) &&
+      String(lessonPlan.createdBy) !== requestor.requestorId
+    ) {
+      return res.status(403).json({ message: 'You may only view logs for your own lesson plans' });
     }
     // Only names are needed to show who made each change, so editor emails are not returned.
     const logs = await LessonPlanLog.find({ lessonPlanId })

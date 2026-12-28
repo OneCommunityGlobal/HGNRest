@@ -368,8 +368,6 @@ describe('GET /api/educator/logs/:lessonPlanId', () => {
   it.each(['Administrator', 'Owner'])('allows %s to view logs for any plan', async (role) => {
     authenticatedRequestor = { requestorId: thirdId, role };
     expect((await getLogs()).status).toBe(200);
-    // No ownership lookup is needed for administrators and owners.
-    expect(LessonPlan.findById).not.toHaveBeenCalled();
     expect(LessonPlanLog.find).toHaveBeenCalledWith({ lessonPlanId: planId });
   });
 
@@ -399,11 +397,17 @@ describe('GET /api/educator/logs/:lessonPlanId', () => {
     expect(LessonPlanLog.find).not.toHaveBeenCalled();
   });
 
-  it('returns 404 when an educator asks for logs of a missing plan', async () => {
-    LessonPlan.findById.mockResolvedValue(null);
-    expect((await getLogs()).status).toBe(404);
-    expect(LessonPlanLog.find).not.toHaveBeenCalled();
-  });
+  it.each(['Educator', 'Manager', 'Administrator', 'Owner'])(
+    'returns 404 when %s asks for logs of a missing plan',
+    async (role) => {
+      authenticatedRequestor = { requestorId: educatorId, role };
+      LessonPlan.findById.mockResolvedValue(null);
+      const response = await getLogs();
+      expect(response.status).toBe(404);
+      expect(response.body.message).toBe('Lesson plan not found');
+      expect(LessonPlanLog.find).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not log request parameters or error details when lesson-plan logs fail', async () => {
     const sensitiveDetails = 'untrusted log query details';
