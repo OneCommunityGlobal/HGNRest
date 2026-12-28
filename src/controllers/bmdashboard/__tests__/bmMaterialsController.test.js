@@ -1,4 +1,6 @@
 // Mock utilities BEFORE requiring the controller
+// These modules exist on disk: virtual mocks produce different module IDs after another suite
+// resolves the real paths, letting real async dependencies escape the mocks in related-test runs.
 // Note: Paths are relative to the controller file, not the test file
 jest.mock('../../../utilities/queryParamParser', () => ({
   parseMultiSelectQueryParam: jest.fn(),
