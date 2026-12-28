@@ -36,6 +36,8 @@ const COMMUNITY_PORTAL_PERMISSIONS = Object.freeze({
   MANAGE_ALL_EVENTS: 'manageAllCommunityEvents',
   // Update event resources whose `managedBy` is the requestor
   MANAGE_ASSIGNED_RESOURCES: 'manageAssignedEventResources',
+  // Scan attendee QR codes or bracelets to check people in at on-site events
+  CHECK_IN_ATTENDEES: 'checkInEventAttendees',
 });
 
 // Manual attendance correction stays limited to these roles (unchanged from before Phase 3).

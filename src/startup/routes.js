@@ -356,6 +356,8 @@ const weeklySummaryEmailAssignmentRouter = require('../routes/WeeklySummaryEmail
   userProfile,
 );
 
+const bidOverviewRouter = require('../routes/lbdashboard/bidOverviewRouter');
+
 // Automations
 const appAccessRouter = require('../routes/automation/appAccessRouter');
 const dropboxRouter = require('../routes/automation/dropboxRouter');
@@ -491,6 +493,7 @@ const resourceRequestRouter = require('../routes/resourceRequestRouter')(
   userProfile,
   resourceRequestController,
 );
+const serverTimeRouter = require('../routes/serverTimeRouter');
 
 //education portal
 
@@ -771,6 +774,7 @@ module.exports = function (app) {
 
   app.use('/api/education', browsableLessonPlanRouter);
 
+  app.use('/api/lb/bidoverview', bidOverviewRouter);
   app.use('/api/educator/reportdownload', downloadReportRouter);
   app.use('/api/educator/insights', educationInsightsRouter);
 
@@ -789,6 +793,7 @@ module.exports = function (app) {
 
   app.use('/api/analytics', analyticsRouter);
 
+  app.use('/api', serverTimeRouter);
   // Kitchen and Inventory - Garden Management
   app.use('/api/kitchenandinventory/gardenmanagement/calendar', gardenCalendarRouter);
   app.use('/api/kitchenandinventory/gardenmanagement/seeds', seedInventoryRouter);
