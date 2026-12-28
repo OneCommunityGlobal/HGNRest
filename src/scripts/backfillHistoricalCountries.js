@@ -72,6 +72,8 @@ function normalizeCountry(value) {
     ['united states of america', 'united states'],
     ['uk', 'united kingdom'],
     ['reino unido', 'united kingdom'],
+    ['türkiye', 'turkey'],
+    ['turkiye', 'turkey'],
   ]);
 
   return aliases.get(country) || country;
@@ -105,8 +107,113 @@ function auditCountryCoverage(officialCountries, profiles, locations) {
     missing,
   };
 }
+function selectHistoricalContributors(records, missingCountries) {
+  const missing = new Set(missingCountries.map(normalizeCountry).filter(Boolean));
 
-module.exports = { auditHistoricalCountries, auditCountryCoverage };
+  const selected = new Map();
+
+  records.forEach((record) => {
+    const country = normalizeCountry(record.country);
+    const name = typeof record.name === 'string' ? record.name.trim() : '';
+    const role = typeof record.role === 'string' ? record.role.trim() : '';
+
+    if (!missing.has(country) || !name) return;
+
+    if (/https?:\/\/|[?@]|\bwww\./i.test(name)) return;
+
+    if (!/^[\p{L}\p{M}\s.'’-]+$/u.test(name)) return;
+
+    const hasFullName = name.split(/\s+/).length > 1;
+    const score = (hasFullName ? 2 : 0) + (role ? 1 : 0);
+
+    const existing = selected.get(country);
+
+    if (!existing || score > existing.score) {
+      selected.set(country, {
+        country: record.country.trim(),
+        name,
+        role,
+        score,
+      });
+    }
+  });
+
+  const candidates = [...selected.values()].map(({ country, name, role }) => ({
+    country,
+    name,
+    role,
+  }));
+
+  const unresolved = [...missing].filter((country) => !selected.has(country));
+
+  return {
+    candidates,
+    unresolved,
+    selectedCount: candidates.length,
+    unresolvedCount: unresolved.length,
+  };
+}
+function buildHistoricalMapRecords(candidates, coordinates) {
+  const records = [];
+  const skipped = [];
+  const processed = new Set();
+
+  candidates.forEach((candidate) => {
+    const country = normalizeCountry(candidate.country);
+    const name = candidate.name?.trim();
+    const coords = coordinates[country];
+
+    if (!country || !name || processed.has(country)) {
+      skipped.push({ country, reason: 'Invalid or duplicate record' });
+      return;
+    }
+
+    if (
+      !coords ||
+      !Number.isFinite(coords.lat) ||
+      !Number.isFinite(coords.lng) ||
+      Math.abs(coords.lat) > 90 ||
+      Math.abs(coords.lng) > 180
+    ) {
+      skipped.push({ country, reason: 'Invalid coordinates' });
+      return;
+    }
+
+    const [firstName, ...remainingNames] = name.split(/\s+/);
+
+    records.push({
+      title: 'Prior to HGN Data Collection',
+      firstName,
+      lastName: remainingNames.join(' '),
+      jobTitle: candidate.role?.trim() || '',
+      isActive: false,
+      location: {
+        userProvided: `${candidate.country} (approximate country-level location)`,
+        country: candidate.country.trim(),
+        city: '',
+        coords: {
+          lat: String(coords.lat),
+          lng: String(coords.lng),
+        },
+      },
+    });
+
+    processed.add(country);
+  });
+
+  return {
+    records,
+    skipped,
+    generatedCount: records.length,
+    skippedCount: skipped.length,
+  };
+}
+module.exports = {
+  auditHistoricalCountries,
+  auditCountryCoverage,
+  selectHistoricalContributors,
+  buildHistoricalMapRecords,
+};
 async function runAudit() {
   const fs = require('node:fs');
   const mongoose = require('mongoose');
@@ -169,6 +276,14 @@ async function runAudit() {
       .toArray();
 
     const coverage = auditCountryCoverage(officialCountries, profiles, locations);
+    const selection = selectHistoricalContributors(records, coverage.missing);
+
+    console.table({
+      selectedContributors: selection.selectedCount,
+      unresolvedCountries: selection.unresolvedCount,
+    });
+
+    console.log('Countries requiring review:', selection.unresolved);
 
     console.table({
       officialCountries: coverage.officialCount,

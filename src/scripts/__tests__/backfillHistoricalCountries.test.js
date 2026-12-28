@@ -1,6 +1,8 @@
 const {
   auditHistoricalCountries,
   auditCountryCoverage,
+  selectHistoricalContributors,
+  buildHistoricalMapRecords,
 } = require('../backfillHistoricalCountries');
 
 describe('auditCountryCoverage', () => {
@@ -144,5 +146,171 @@ describe('auditHistoricalCountries', () => {
     const result = auditHistoricalCountries([incomplete], [profile]);
 
     expect(result[0].status).toBe('incomplete');
+  });
+});
+describe('selectHistoricalContributors', () => {
+  it('selects only one contributor per missing country', () => {
+    const result = selectHistoricalContributors(
+      [
+        { country: 'Australia', name: 'Alex' },
+        { country: 'Australia', name: 'John Smith' },
+      ],
+      ['Australia'],
+    );
+
+    expect(result.selectedCount).toBe(1);
+    expect(result.candidates[0].name).toBe('John Smith');
+  });
+
+  it('prioritizes full names with roles', () => {
+    const result = selectHistoricalContributors(
+      [
+        { country: 'Canada', name: 'Alex Smith' },
+        { country: 'Canada', name: 'John Doe', role: 'Engineer' },
+      ],
+      ['Canada'],
+    );
+
+    expect(result.candidates[0].name).toBe('John Doe');
+    expect(result.candidates[0].role).toBe('Engineer');
+  });
+
+  it('accepts first names when full names are unavailable', () => {
+    const result = selectHistoricalContributors([{ country: 'Italy', name: 'Marco' }], ['Italy']);
+
+    expect(result.selectedCount).toBe(1);
+  });
+
+  it('excludes countries already represented', () => {
+    const result = selectHistoricalContributors(
+      [
+        { country: 'Canada', name: 'Alex Smith' },
+        { country: 'Brazil', name: 'Carlos Silva' },
+      ],
+      ['Brazil'],
+    );
+
+    expect(result.selectedCount).toBe(1);
+    expect(result.candidates[0].country).toBe('Brazil');
+  });
+
+  it('flags countries without contributor names', () => {
+    const result = selectHistoricalContributors([{ country: 'Peru', name: '' }], ['Peru']);
+
+    expect(result.selectedCount).toBe(0);
+    expect(result.unresolved).toEqual(['peru']);
+  });
+
+  it('ignores malformed names containing URLs', () => {
+    const result = selectHistoricalContributors(
+      [{ country: 'Brazil', name: 'https://example.com' }],
+      ['Brazil'],
+    );
+
+    expect(result.selectedCount).toBe(0);
+  });
+
+  it('normalizes country aliases during selection', () => {
+    const result = selectHistoricalContributors(
+      [{ country: 'USA', name: 'Alex Smith' }],
+      ['United States of America'],
+    );
+
+    expect(result.selectedCount).toBe(1);
+    expect(result.unresolvedCount).toBe(0);
+  });
+
+  it('handles an empty list of missing countries', () => {
+    const result = selectHistoricalContributors([{ country: 'Italy', name: 'Marco' }], []);
+
+    expect(result.selectedCount).toBe(0);
+    expect(result.unresolvedCount).toBe(0);
+  });
+});
+describe('buildHistoricalMapRecords', () => {
+  const candidate = {
+    name: 'Alex Smith',
+    country: 'Canada',
+    role: 'Software Engineer',
+  };
+
+  const coordinates = {
+    canada: { lat: 60, lng: -95 },
+  };
+
+  it('generates a valid historical map record', () => {
+    const result = buildHistoricalMapRecords([candidate], coordinates);
+
+    expect(result.generatedCount).toBe(1);
+    expect(result.records[0]).toEqual(
+      expect.objectContaining({
+        firstName: 'Alex',
+        lastName: 'Smith',
+        jobTitle: 'Software Engineer',
+        isActive: false,
+        title: 'Prior to HGN Data Collection',
+      }),
+    );
+  });
+
+  it('stores coordinates as strings', () => {
+    const result = buildHistoricalMapRecords([candidate], coordinates);
+
+    expect(result.records[0].location.coords).toEqual({
+      lat: '60',
+      lng: '-95',
+    });
+  });
+
+  it('supports contributors without last names or roles', () => {
+    const result = buildHistoricalMapRecords([{ name: 'Alex', country: 'Canada' }], coordinates);
+
+    expect(result.records[0].lastName).toBe('');
+    expect(result.records[0].jobTitle).toBe('');
+  });
+
+  it('prevents duplicate countries', () => {
+    const result = buildHistoricalMapRecords(
+      [candidate, { ...candidate, name: 'John Doe' }],
+      coordinates,
+    );
+
+    expect(result.generatedCount).toBe(1);
+    expect(result.skippedCount).toBe(1);
+  });
+
+  it('skips countries without coordinates', () => {
+    const result = buildHistoricalMapRecords([candidate], {});
+
+    expect(result.generatedCount).toBe(0);
+    expect(result.skippedCount).toBe(1);
+  });
+
+  it.each([
+    { lat: 91, lng: 10 },
+    { lat: 10, lng: 181 },
+    { lat: -91, lng: 10 },
+    { lat: 10, lng: -181 },
+  ])('rejects out-of-range coordinates', (coords) => {
+    const result = buildHistoricalMapRecords([candidate], { canada: coords });
+
+    expect(result.generatedCount).toBe(0);
+    expect(result.skippedCount).toBe(1);
+  });
+
+  it('accepts valid zero coordinates', () => {
+    const result = buildHistoricalMapRecords([candidate], { canada: { lat: 0, lng: 0 } });
+
+    expect(result.generatedCount).toBe(1);
+  });
+
+  it('does not regenerate previously represented countries', () => {
+    const first = buildHistoricalMapRecords([candidate], coordinates);
+
+    const coverage = auditCountryCoverage(['Canada'], [], first.records);
+
+    const second = selectHistoricalContributors([candidate], coverage.missing);
+
+    expect(second.selectedCount).toBe(0);
   });
 });
