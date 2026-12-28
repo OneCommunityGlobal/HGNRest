@@ -133,7 +133,28 @@ const getTeamCodeCounts = async () => {
 
   return counts;
 };
-const getTeamNotesByCode = async (profiles) => {
+
+// Notes used to be saved per person. Until a team saves a shared note, show the
+// newest old note from its members so nothing written before is lost.
+const getOldNotesByCode = (profiles, metadataByUserId) => {
+  const newestByCode = new Map();
+
+  profiles.forEach((profile) => {
+    const teamCode = normalizeTeamCode(profile.teamCode);
+    const metadata = metadataByUserId.get(String(profile._id));
+    if (!teamCode || !metadata?.teamNotes) return;
+
+    const updatedAt = new Date(metadata.updatedAt || 0).getTime();
+    const newest = newestByCode.get(teamCode);
+    if (!newest || updatedAt > newest.updatedAt) {
+      newestByCode.set(teamCode, { teamNotes: metadata.teamNotes, updatedAt });
+    }
+  });
+
+  return new Map([...newestByCode].map(([teamCode, { teamNotes }]) => [teamCode, teamNotes]));
+};
+
+const getTeamNotesByCode = async (profiles, metadataByUserId) => {
   const teamCodes = [
     ...new Set(profiles.map((profile) => normalizeTeamCode(profile.teamCode)).filter(Boolean)),
   ];
@@ -144,8 +165,12 @@ const getTeamNotesByCode = async (profiles) => {
     teamCode: { $in: teamCodes },
   }).lean();
 
-  return new Map(records.map((record) => [record.teamCode, record.teamNotes]));
+  return new Map([
+    ...getOldNotesByCode(profiles, metadataByUserId),
+    ...records.map((record) => [record.teamCode, record.teamNotes]),
+  ]);
 };
+
 const getMetadataByUserId = async (responses, lookups) => {
   const userIds = [
     ...new Set(
@@ -197,7 +222,6 @@ const getMemberQuestionnaireData = (response) => ({
 
 const getMemberMetadataFields = (metadata) => ({
   teamRole: metadata?.teamRole || '',
-  teamNotes: metadata?.teamNotes || '',
   callTime: normalizeCallTime(metadata?.callTime),
 });
 const formatMember = (response, context) => {
@@ -225,10 +249,8 @@ const buildDashboardResponse = async () => {
     getTeamCodeCounts(),
   ]);
   const lookups = createProfileLookups(profiles);
-  const [metadataByUserId, teamNotesByCode] = await Promise.all([
-    getMetadataByUserId(responses, lookups),
-    getTeamNotesByCode(profiles),
-  ]);
+  const metadataByUserId = await getMetadataByUserId(responses, lookups);
+  const teamNotesByCode = await getTeamNotesByCode(profiles, metadataByUserId);
 
   const context = {
     lookups,
