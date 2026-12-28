@@ -4,6 +4,9 @@ const {
   mongoWeekOf,
   weekMeetsRequirement,
   summariseWeeks,
+  getCurrentWeekReviews,
+  reconcileWeeklyReviewCounts,
+  resolveTotalReviews,
   SUCCESSFUL_WEEKS_REQUIRED,
 } = require('./promotionEligibilityHelper');
 
@@ -280,5 +283,91 @@ describe('summariseWeeks', () => {
     expect(summariseWeeks({ weeklyCounts: undefined, prsNeeded: 7, currentWeek: CURRENT })).toEqual(
       { successfulWeeks: 0, remainingWeeks: 2, weeklyRequirementsMet: false },
     );
+  });
+});
+
+describe('getCurrentWeekReviews', () => {
+  const CURRENT = { year: 2026, week: 33 };
+
+  test('returns the review count for the current week when present', () => {
+    const counts = [
+      { year: 2026, week: 33, reviewCount: 8 },
+      { year: 2026, week: 32, reviewCount: 10 },
+    ];
+    expect(getCurrentWeekReviews(counts, CURRENT)).toBe(8);
+  });
+
+  test('returns 0 when the current week has no entry or malformed inputs', () => {
+    expect(getCurrentWeekReviews([{ year: 2026, week: 32, reviewCount: 10 }], CURRENT)).toBe(0);
+    expect(getCurrentWeekReviews(null, CURRENT)).toBe(0);
+    expect(getCurrentWeekReviews([{ year: 2026, week: 33, reviewCount: -2 }], CURRENT)).toBe(0);
+    expect(getCurrentWeekReviews([{ year: 2026, week: 33, reviewCount: 5 }], null)).toBe(0);
+  });
+});
+
+describe('reconcileWeeklyReviewCounts and resolveTotalReviews', () => {
+  const CURRENT = { year: 2026, week: 33 };
+
+  test('uses graded qualifying counts for graded weeks and preserves task counts for ungraded weeks', () => {
+    const result = reconcileWeeklyReviewCounts({
+      taskWeeklyCounts: [
+        { year: 2026, week: 33, reviewCount: 1 }, // single generic PR review task
+        { year: 2026, week: 32, reviewCount: 10 }, // historical ungraded task week
+      ],
+      gradedWeeklyCounts: [
+        { year: 2026, week: 33, reviewCount: 10 }, // 10 graded qualifying PRs this week
+      ],
+      currentWeek: CURRENT,
+    });
+
+    expect(result.weeklyCounts).toEqual([
+      { year: 2026, week: 33, reviewCount: 10 },
+      { year: 2026, week: 32, reviewCount: 10 },
+    ]);
+    expect(result.gradedTotalReviews).toBe(10);
+    expect(result.ungradedTaskReviews).toBe(10);
+  });
+
+  test('treats a graded week with 0 qualifying reviews as 0 instead of falling back to task proxy', () => {
+    const result = reconcileWeeklyReviewCounts({
+      taskWeeklyCounts: [{ year: 2026, week: 33, reviewCount: 7 }],
+      gradedWeeklyCounts: [{ year: 2026, week: 33, reviewCount: 0 }],
+      currentWeek: CURRENT,
+    });
+
+    expect(result.weeklyCounts).toEqual([{ year: 2026, week: 33, reviewCount: 0 }]);
+    expect(result.gradedTotalReviews).toBe(0);
+    expect(result.ungradedTaskReviews).toBe(0);
+  });
+
+  test('ignores entries from weeks after currentWeek', () => {
+    const result = reconcileWeeklyReviewCounts({
+      taskWeeklyCounts: [{ year: 2026, week: 34, reviewCount: 9 }],
+      gradedWeeklyCounts: [
+        { year: 2027, week: 1, reviewCount: 9 },
+        { year: 2026, week: 33, reviewCount: 4 },
+      ],
+      currentWeek: CURRENT,
+    });
+
+    expect(result.weeklyCounts).toEqual([{ year: 2026, week: 33, reviewCount: 4 }]);
+  });
+
+  test('resolves lifetime totalReviews without double-counting generic tasks', () => {
+    expect(
+      resolveTotalReviews({
+        taskTotalReviews: 1,
+        gradedTotalReviews: 10,
+        ungradedTaskReviews: 7,
+      }),
+    ).toBe(17);
+
+    expect(
+      resolveTotalReviews({
+        taskTotalReviews: 25,
+        gradedTotalReviews: 0,
+        ungradedTaskReviews: 7,
+      }),
+    ).toBe(25);
   });
 });

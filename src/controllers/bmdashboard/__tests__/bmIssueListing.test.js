@@ -56,20 +56,18 @@ describe('Logged issues in the issue dashboard', () => {
     expect(Boolean(saved.closedDate)).toBe(resolved);
   });
 
-  it('renames building issues through the dashboard route', async () => {
+  it('renames building issues at the 50-character limit', async () => {
+    const newName = 'x'.repeat(50);
     const findByIdAndUpdate = jest.fn().mockResolvedValue({ _id: id });
     const controller = controllerFactory(
       { findByIdAndUpdate },
       { findByIdAndUpdate: jest.fn().mockResolvedValue(null) },
     );
     const res = response();
-    await controller.bmRenameInjuryIssue(
-      { params: { id }, body: { newName: 'Safety incident' } },
-      res,
-    );
+    await controller.bmRenameInjuryIssue({ params: { id }, body: { newName } }, res);
     expect(findByIdAndUpdate).toHaveBeenCalledWith(
       id,
-      { issueTitle: ['Safety incident'] },
+      { issueTitle: [newName] },
       { new: true, runValidators: true },
     );
     expect(res.status).toHaveBeenCalledWith(200);

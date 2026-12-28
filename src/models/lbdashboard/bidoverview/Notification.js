@@ -6,14 +6,17 @@ const notificationSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    // not required: /api/lb/bids creates notifications without it
+    property_id: {
+      type: String,
+    },
     message: {
       type: String,
       required: true,
     },
     timestamp: {
-      type: String,
-      required: true,
-      match: /^\d{4}-\d{2}-\d{2}$/, // Ensures the format is like "2025-02-27"
+      type: Date,
+      default: Date.now,
     },
   },
   { timestamps: true },
