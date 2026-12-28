@@ -125,6 +125,8 @@ const bmToolController = (BuildingTool, ToolType) => {
     } = req.body;
     try {
       const newPurchaseRecord = {
+        // Record when the request was submitted (not the schema's default).
+        date: new Date(),
         quantity,
         priority,
         estUsageTime,
@@ -225,7 +227,9 @@ const bmToolController = (BuildingTool, ToolType) => {
       if (!updatedTool) {
         return res
           .status(400)
-          .send('Purchase status can only be updated from \'Pending\'. The record may have already been updated.');
+          .send(
+            "Purchase status can only be updated from 'Pending'. The record may have already been updated.",
+          );
       }
 
       return res.status(200).send(`Purchase ${status.toLowerCase()} successfully`);

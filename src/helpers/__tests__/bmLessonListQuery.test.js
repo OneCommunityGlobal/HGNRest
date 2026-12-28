@@ -37,15 +37,21 @@ describe('lesson list query validation', () => {
   });
   test.each([21, 50, 51])('rejects %i supplied entries before deduplication', (length) => {
     const tags = Array.from({ length }, (_, i) => `tag${i}`);
-    expect(() => parse({ tags })).toThrow('Use at most 20 supplied tag entries before deduplication.');
+    expect(() => parse({ tags })).toThrow(
+      'Use at most 20 supplied tag entries before deduplication.',
+    );
   });
   test.each([[Array(21).fill('Safety')], [Array(21).fill('')]])(
-    'duplicate or blank entries cannot bypass the supplied-entry limit', (tags) => {
-      expect(() => parse({ tags })).toThrow('Use at most 20 supplied tag entries before deduplication.');
+    'duplicate or blank entries cannot bypass the supplied-entry limit',
+    (tags) => {
+      expect(() => parse({ tags })).toThrow(
+        'Use at most 20 supplied tag entries before deduplication.',
+      );
     },
   );
   test.each([{}, { 0: 'Safety' }, { name: 'Safety' }, null])(
-    'object-shaped input %p explains the format without assuming overflow', (tags) => {
+    'object-shaped input %p explains the format without assuming overflow',
+    (tags) => {
       expect(() => parse({ tags })).toThrow(
         'tags must be a string or an array of strings. Use repeated unindexed parameters ' +
           '(tags=first&tags=second), with at most 20 supplied entries.',

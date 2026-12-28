@@ -778,6 +778,7 @@ describe('Building Issue Controller', () => {
       const mockIssues = [
         {
           _id: TEST_ISSUE_ID,
+          projectId: TEST_ISSUE_ID,
           issueTitle: ['Old Issue'],
           issueDate: mockIssueDate,
         },
@@ -792,8 +793,53 @@ describe('Building Issue Controller', () => {
       const result = res.json.mock.calls[0][0];
       expect(result.data).toHaveLength(1);
       expect(result.data[0].issueId).toBe(TEST_ISSUE_ID);
+      expect(result.data[0].projectId).toBe(TEST_ISSUE_ID);
       expect(result.data[0].title).toBe('Old Issue');
       expect(result.data[0].daysOpen).toBeGreaterThan(0);
+    });
+
+    it('should fall back to description or issueText when issueTitle is missing and include projectId', async () => {
+      const mockIssues = [
+        {
+          _id: TEST_ISSUE_ID,
+          projectId: 'proj-desc',
+          issueTitle: [],
+          description: '  Description fallback text  ',
+          issueDate: mockIssueDate,
+        },
+        {
+          _id: '507f1f77bcf86cd799439012',
+          projectId: 'proj-text',
+          issueTitle: ['   '],
+          issueText: ['Labor shortage causing project delays'],
+          issueDate: mockIssueDate,
+        },
+        {
+          _id: '507f1f77bcf86cd799439013',
+          projectId: 'proj-empty',
+          issueTitle: [],
+          issueText: [],
+          issueDate: mockIssueDate,
+        },
+      ];
+
+      mockBuildingIssue.find.mockReturnValue(mockFindChain(mockIssues));
+
+      await controller.getLongestOpenIssues(req, res);
+
+      const { data } = res.json.mock.calls[0][0];
+      expect(data[0]).toMatchObject({
+        projectId: 'proj-desc',
+        title: 'Description fallback text',
+      });
+      expect(data[1]).toMatchObject({
+        projectId: 'proj-text',
+        title: 'Labor shortage causing project delays',
+      });
+      expect(data[2]).toMatchObject({
+        projectId: 'proj-empty',
+        title: 'Untitled',
+      });
     });
 
     it('should filter by projectIds when provided', async () => {
@@ -807,17 +853,66 @@ describe('Building Issue Controller', () => {
       expect(callArgs.projectId.$in).toContain(TEST_ISSUE_ID);
     });
 
-    it('should filter by startDate and endDate when provided', async () => {
-      req.query.startDate = '2022-01-01';
-      req.query.endDate = '2024-12-31';
-
+    it('shows issues open during the range: caps issueDate at the end date, no start filter', async () => {
+      req.query.startDate = '2026-11-11';
+      req.query.endDate = '2026-11-21';
       mockBuildingIssue.find.mockReturnValue(mockFindChain([]));
 
       await controller.getLongestOpenIssues(req, res);
 
       const callArgs = mockBuildingIssue.find.mock.calls[0][0];
-      expect(callArgs.issueDate.$gte).toEqual(new Date('2022-01-01'));
-      expect(callArgs.issueDate.$lte).toEqual(new Date('2024-12-31'));
+      expect(callArgs.issueDate.$gte).toBeUndefined();
+      expect(callArgs.issueDate.$lte).toBeInstanceOf(Date);
+      expect(callArgs.issueDate.$lte.getTime()).toBeGreaterThanOrEqual(
+        new Date('2026-11-21T00:00:00').getTime(),
+      );
+    });
+
+    it('keeps issues opened before the start date that are still open', async () => {
+      req.query.startDate = '2026-11-11';
+      req.query.endDate = '2026-11-21';
+      const openedLongAgo = {
+        _id: TEST_ISSUE_ID,
+        issueTitle: ['Elevator door not closing'],
+        issueDate: new Date('2024-11-19'),
+      };
+      mockBuildingIssue.find.mockReturnValue(mockFindChain([openedLongAgo]));
+
+      await controller.getLongestOpenIssues(req, res);
+
+      const callArgs = mockBuildingIssue.find.mock.calls[0][0];
+      expect(openedLongAgo.issueDate <= callArgs.issueDate.$lte).toBe(true);
+      expect(res.json.mock.calls[0][0].data[0].title).toBe('Elevator door not closing');
+    });
+
+    it('does not filter by a start date alone', async () => {
+      req.query.startDate = '2026-11-11';
+      mockBuildingIssue.find.mockReturnValue(mockFindChain([]));
+
+      await controller.getLongestOpenIssues(req, res);
+
+      expect(mockBuildingIssue.find).toHaveBeenCalledWith({ status: 'open' });
+    });
+
+    it('returns 400 for an invalid end date', async () => {
+      req.query.endDate = 'not-a-date';
+
+      await controller.getLongestOpenIssues(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+    });
+
+    it('should filter by projects and dates query params when provided', async () => {
+      req.query = { projects: `${TEST_ISSUE_ID}, `, dates: '2022-01-01,2024-12-31' };
+      await controller.getLongestOpenIssues(req, res);
+
+      expect(mockBuildingIssue.find).toHaveBeenCalledWith({
+        status: 'open',
+        projectId: { $in: [TEST_ISSUE_ID] },
+        issueDate: {
+          $lte: new Date('2024-12-31T23:59:59.999Z'),
+        },
+      });
     });
 
     it('should return top 5 issues sorted by daysOpen', async () => {
@@ -867,6 +962,7 @@ describe('Building Issue Controller', () => {
       const mockIssues = [
         {
           _id: TEST_ISSUE_ID,
+          projectId: TEST_ISSUE_ID,
           name: 'Expensive Issue',
           openDate: mockOpenDate,
           totalCost: 5000,
@@ -881,9 +977,16 @@ describe('Building Issue Controller', () => {
       expect(res.json).toHaveBeenCalled();
       const result = res.json.mock.calls[0][0];
       expect(result.data).toHaveLength(1);
-      expect(result.data[0].issueId).toBe(TEST_ISSUE_ID);
-      expect(result.data[0].title).toBe('Expensive Issue');
-      expect(result.data[0].totalCost).toBe(5000);
+      expect(result.data[0]).toMatchObject({
+        issueId: TEST_ISSUE_ID,
+        projectId: TEST_ISSUE_ID,
+        title: 'Expensive Issue',
+        name: 'Expensive Issue',
+        issueName: 'Expensive Issue',
+        openDate: mockOpenDate,
+        totalCost: 5000,
+        cost: 5000,
+      });
       expect(result.data[0].daysOpen).toBeGreaterThan(0);
     });
 
@@ -898,17 +1001,66 @@ describe('Building Issue Controller', () => {
       expect(callArgs.projectId.$in).toContain(TEST_ISSUE_ID);
     });
 
-    it('should filter by startDate and endDate when provided', async () => {
-      req.query.startDate = '2022-01-01';
-      req.query.endDate = '2024-12-31';
-
+    it('shows issues open during the range: caps openDate at the end date, no start filter', async () => {
+      req.query.startDate = '2026-11-11';
+      req.query.endDate = '2026-11-21';
       mockInjuryIssue.find.mockReturnValue(mockFindChain([]));
 
       await controller.getMostExpensiveIssues(req, res);
 
       const callArgs = mockInjuryIssue.find.mock.calls[0][0];
-      expect(callArgs.openDate.$gte).toEqual(new Date('2022-01-01'));
-      expect(callArgs.openDate.$lte).toEqual(new Date('2024-12-31'));
+      expect(callArgs.openDate.$gte).toBeUndefined();
+      expect(callArgs.openDate.$lte).toBeInstanceOf(Date);
+      expect(callArgs.openDate.$lte.getTime()).toBeGreaterThanOrEqual(
+        new Date('2026-11-21T00:00:00').getTime(),
+      );
+    });
+
+    it('keeps issues opened before the start date', async () => {
+      req.query.startDate = '2026-11-11';
+      req.query.endDate = '2026-11-21';
+      const openedLongAgo = {
+        _id: TEST_ISSUE_ID,
+        name: 'Elevator door not closing',
+        openDate: new Date('2024-11-19'),
+        totalCost: 2200,
+      };
+      mockInjuryIssue.find.mockReturnValue(mockFindChain([openedLongAgo]));
+
+      await controller.getMostExpensiveIssues(req, res);
+
+      const callArgs = mockInjuryIssue.find.mock.calls[0][0];
+      expect(openedLongAgo.openDate <= callArgs.openDate.$lte).toBe(true);
+      expect(res.json.mock.calls[0][0].data[0].title).toBe('Elevator door not closing');
+    });
+
+    it('does not filter by a start date alone', async () => {
+      req.query.startDate = '2026-11-11';
+      mockInjuryIssue.find.mockReturnValue(mockFindChain([]));
+
+      await controller.getMostExpensiveIssues(req, res);
+
+      expect(mockInjuryIssue.find).toHaveBeenCalledWith({});
+    });
+
+    it('returns 400 for an invalid end date', async () => {
+      req.query.endDate = 'not-a-date';
+
+      await controller.getMostExpensiveIssues(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+    });
+
+    it('should support projects and dates aliases for most expensive issues', async () => {
+      req.query = { projects: TEST_ISSUE_ID, dates: '2023-03-01,2023-09-01' };
+      await controller.getMostExpensiveIssues(req, res);
+
+      expect(mockInjuryIssue.find).toHaveBeenCalledWith({
+        projectId: { $in: [TEST_ISSUE_ID] },
+        openDate: {
+          $lte: new Date('2023-09-01T23:59:59.999Z'),
+        },
+      });
     });
 
     it('should exclude issues with null or undefined totalCost', async () => {
@@ -956,6 +1108,72 @@ describe('Building Issue Controller', () => {
 
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({ message: 'Error fetching most expensive issues' });
+    });
+  });
+
+  describe('buildIssueFilterQuery', () => {
+    it('normalizes projectIds and projects aliases while ignoring blanks', () => {
+      const fromProjectIds = bmIssueController.buildIssueFilterQuery(
+        { projectIds: ` ${TEST_ISSUE_ID} , , proj-2 ` },
+        'issueDate',
+        { status: 'open' },
+      );
+      expect(fromProjectIds).toEqual({
+        status: 'open',
+        projectId: { $in: [TEST_ISSUE_ID, 'proj-2'] },
+      });
+
+      const fromProjects = bmIssueController.buildIssueFilterQuery(
+        { projects: ` ${TEST_ISSUE_ID} ` },
+        'openDate',
+        {},
+      );
+      expect(fromProjects).toEqual({
+        projectId: { $in: [TEST_ISSUE_ID] },
+      });
+
+      const emptyProjects = bmIssueController.buildIssueFilterQuery(
+        { projects: ' ,  ' },
+        'openDate',
+        {},
+      );
+      expect(emptyProjects).toEqual({});
+    });
+
+    it('normalizes startDate, endDate, and comma-separated dates aliases', () => {
+      const fromStartEnd = bmIssueController.buildIssueFilterQuery(
+        { startDate: '2023-01-01', endDate: '2023-06-30' },
+        'issueDate',
+        {},
+      );
+      expect(fromStartEnd).toEqual({
+        issueDate: {
+          $lte: new Date('2023-06-30T23:59:59.999Z'),
+        },
+      });
+
+      const fromDatesOnlyStart = bmIssueController.buildIssueFilterQuery(
+        { dates: '2023-02-01,' },
+        'openDate',
+        {},
+      );
+      expect(fromDatesOnlyStart).toEqual({});
+
+      const fromDatesRange = bmIssueController.buildIssueFilterQuery(
+        { dates: '2023-02-01, 2023-12-31' },
+        'openDate',
+        {},
+      );
+      expect(fromDatesRange).toEqual({
+        openDate: { $lte: new Date('2023-12-31T23:59:59.999Z') },
+      });
+
+      const fromEndOnly = bmIssueController.buildIssueFilterQuery(
+        { endDate: '2023-12-31T10:30:00.000Z' },
+        'openDate',
+        {},
+      );
+      expect(fromEndOnly.openDate.$lte).toBeInstanceOf(Date);
     });
   });
 });

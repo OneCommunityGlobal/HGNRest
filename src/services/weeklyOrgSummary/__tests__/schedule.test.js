@@ -14,9 +14,9 @@ const SCHEDULED = new Date('2026-10-25T15:00:00Z');
 describe('weeklyOrgSummary schedule', () => {
   it('computes the scheduled instant in the configured timezone', () => {
     expect(getScheduledFor(new Date('2026-10-28T12:00:00Z'), settings)).toEqual(SCHEDULED);
-    expect(getScheduledFor(new Date('2026-10-28T12:00:00Z'), { ...settings, timezone: 'UTC' })).toEqual(
-      new Date('2026-10-25T08:00:00Z'),
-    );
+    expect(
+      getScheduledFor(new Date('2026-10-28T12:00:00Z'), { ...settings, timezone: 'UTC' }),
+    ).toEqual(new Date('2026-10-25T08:00:00Z'));
   });
 
   it('is not due before the scheduled time', () => {
@@ -47,8 +47,12 @@ describe('weeklyOrgSummary schedule', () => {
   });
 
   it('validates schedule input', () => {
-    expect(validateSettings({ dayOfWeek: 1, hour: 9, minute: 30, timezone: 'Asia/Kolkata' })).toEqual([]);
-    expect(validateSettings({ dayOfWeek: 7, hour: 24, minute: 60, timezone: 'Nope/Zone' })).toHaveLength(4);
+    expect(
+      validateSettings({ dayOfWeek: 1, hour: 9, minute: 30, timezone: 'Asia/Kolkata' }),
+    ).toEqual([]);
+    expect(
+      validateSettings({ dayOfWeek: 7, hour: 24, minute: 60, timezone: 'Nope/Zone' }),
+    ).toHaveLength(4);
     expect(validateSettings({ enabled: 'yes' })).toHaveLength(1);
     expect(validateSettings({ alertRecipients: ['a@b.co', 'bad'] })).toHaveLength(1);
   });

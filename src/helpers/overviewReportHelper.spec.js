@@ -305,6 +305,31 @@ describe('overviewReportHelper tests', () => {
         expect(result).toEqual({ current: 11 });
       },
     );
+
+    it("never excludes 'person' entryType time entries from worked hours (regression: previously excluded via $not/$nin, undercounting Total Hours Worked)", async () => {
+      let conditions;
+      jest.spyOn(UserProfile, 'aggregate').mockImplementation(async (pipeline) => {
+        const stage = pipeline.find((s) => s.$project?.timeEntryData?.$filter);
+        if (stage) conditions = stage.$project.timeEntryData.$filter.cond.$and;
+        return [{ totaltime_hrs: 0 }];
+      });
+
+      const { getTotalHoursWorked } = overviewReportHelper();
+      await getTotalHoursWorked('2026-07-19', '2026-07-25');
+
+      expect(conditions).toBeDefined();
+      const entryTypeConditions = conditions.filter((cond) =>
+        JSON.stringify(cond).includes('$$timeentry.entryType'),
+      );
+      entryTypeConditions.forEach((cond) => {
+        // No exclusion ($not / $nin) on entryType...
+        expect(JSON.stringify(cond)).not.toMatch(/"\$not"|"\$nin"/);
+        // ...and any inclusion list must contain 'person'.
+        if (cond.$in) expect(cond.$in[1]).toEqual(expect.arrayContaining(['person']));
+      });
+      // Inactive (deleted) time entries are still skipped.
+      expect(conditions).toContainEqual({ $ne: ['$$timeentry.isActive', false] });
+    });
   });
 
   // Runs the real aggregation against seeded data, so the inclusion/exclusion rules are
@@ -581,6 +606,151 @@ describe('getTotalSummariesSubmitted', () => {
     expect(aggregateSpy).toHaveBeenCalledTimes(2);
     expect(result.count).toBe(20);
     expect(result.comparisonPercentage).toBeDefined();
+  });
+});
+
+describe('getTotalSummariesSubmitted matches the Weekly Summaries Report', () => {
+  // eslint-disable-next-line global-require
+  const { getReportUserMatch } = require('../utilities/weeklySummaryReportScope');
+
+  afterEach(() => jest.restoreAllMocks());
+
+  const getPipeline = async (...dates) => {
+    const aggregateSpy = jest.spyOn(UserProfile, 'aggregate').mockResolvedValue([]);
+    await overviewReportHelper().getTotalSummariesSubmitted(...dates);
+    return aggregateSpy.mock.calls[0][0];
+  };
+
+  it('uses full Pacific-time days in winter (PST, UTC-8)', async () => {
+    const pipeline = await getPipeline('2026-12-06', '2026-12-12');
+    const cond = pipeline[1].$project.summaryCount.$size.$filter.cond.$and;
+
+    expect(cond[0].$gte[1]).toEqual(new Date('2026-12-06T08:00:00.000Z'));
+    expect(cond[1].$lte[1]).toEqual(new Date('2026-12-13T07:59:59.999Z'));
+  });
+
+  it('uses full Pacific-time days in summer (PDT, UTC-7)', async () => {
+    const pipeline = await getPipeline('2026-07-05', '2026-07-11');
+    const cond = pipeline[1].$project.summaryCount.$size.$filter.cond.$and;
+
+    expect(cond[0].$gte[1]).toEqual(new Date('2026-07-05T07:00:00.000Z'));
+    expect(cond[1].$lte[1]).toEqual(new Date('2026-07-12T06:59:59.999Z'));
+  });
+
+  it('counts the same users the Weekly Summaries Report lists', async () => {
+    const pipeline = await getPipeline('2026-12-06', '2026-12-12');
+
+    expect(pipeline[0].$match).toEqual(
+      getReportUserMatch(
+        new Date('2026-12-06T08:00:00.000Z'),
+        new Date('2026-12-13T07:59:59.999Z'),
+      ),
+    );
+  });
+
+  it('groups summaries by the week they were written for (dueDate), not uploadDate', async () => {
+    const pipeline = await getPipeline('2026-12-06', '2026-12-12');
+    const conditionText = JSON.stringify(pipeline[1].$project.summaryCount.$size.$filter.cond);
+
+    expect(conditionText).toContain('$$summary.dueDate');
+    expect(conditionText).not.toContain('uploadDate');
+  });
+
+  describe('against a real MongoDB', () => {
+    // eslint-disable-next-line global-require
+    const { MongoClient } = require('mongodb');
+
+    let mongoServer;
+    let client;
+    let collection;
+
+    // Week of Sun Dec 6 - Sat Dec 12, 2026 (Pacific). Due dates are the end of each week.
+    const DUE_THIS_WEEK = new Date('2026-12-13T07:59:59.999Z');
+    const DUE_LAST_WEEK = new Date('2026-12-06T07:59:59.999Z');
+    const DUE_NEXT_WEEK = new Date('2026-12-20T07:59:59.999Z');
+
+    beforeAll(async () => {
+      // Always an isolated test server, never the application database.
+      mongoServer = await MongoMemoryServer.create();
+      client = await MongoClient.connect(mongoServer.getUri(), { useUnifiedTopology: true });
+      collection = client.db('total_summaries_regression').collection('userProfiles');
+
+      await collection.insertMany([
+        {
+          name: 'active, submitted on time',
+          isActive: true,
+          weeklySummaries: [
+            { dueDate: DUE_NEXT_WEEK, summary: '' },
+            {
+              dueDate: DUE_THIS_WEEK,
+              summary: '<p>Done</p>',
+              uploadDate: new Date('2026-12-10T18:00:00Z'),
+            },
+            {
+              dueDate: DUE_LAST_WEEK,
+              summary: '<p>Earlier week, but uploaded late into this week</p>',
+              uploadDate: new Date('2026-12-07T18:00:00Z'),
+            },
+          ],
+        },
+        {
+          name: 'active, submitted late (uploaded the following Sunday)',
+          isActive: true,
+          weeklySummaries: [
+            {
+              dueDate: DUE_THIS_WEEK,
+              summary: '<p>Late</p>',
+              uploadDate: new Date('2026-12-13T18:00:00Z'),
+            },
+          ],
+        },
+        {
+          name: 'active, legacy summary without uploadDate',
+          isActive: true,
+          weeklySummaries: [{ dueDate: DUE_THIS_WEEK, summary: '<p>Legacy</p>' }],
+        },
+        {
+          name: 'active, did not submit',
+          isActive: true,
+          weeklySummaries: [{ dueDate: DUE_THIS_WEEK, summary: '   ' }],
+        },
+        {
+          name: 'paused',
+          isActive: false,
+          inactiveReason: 'Paused',
+          endDate: new Date('2026-12-09T18:00:00Z'),
+          weeklySummaries: [{ dueDate: DUE_THIS_WEEK, summary: '<p>Paused</p>' }],
+        },
+        {
+          name: 'left during the week',
+          isActive: false,
+          inactiveReason: 'SeparatedWithNotice',
+          endDate: new Date('2026-12-09T18:00:00Z'),
+          weeklySummaries: [{ dueDate: DUE_THIS_WEEK, summary: '<p>Final week</p>' }],
+        },
+        {
+          name: 'left months ago',
+          isActive: false,
+          inactiveReason: 'SeparatedWithNotice',
+          endDate: new Date('2026-08-01T18:00:00Z'),
+          weeklySummaries: [{ dueDate: DUE_THIS_WEEK, summary: '<p>Stale</p>' }],
+        },
+        { name: 'active, no summaries array', isActive: true },
+      ]);
+    });
+
+    afterAll(async () => {
+      if (client) await client.close();
+      if (mongoServer) await mongoServer.stop();
+    });
+
+    it('counts exactly the summaries the report shows for the week', async () => {
+      const pipeline = await getPipeline('2026-12-06', '2026-12-12');
+      const [result] = await collection.aggregate(pipeline).toArray();
+
+      // On time + late + legacy + left during the week.
+      expect(result.totalSummaries).toBe(4);
+    });
   });
 });
 
