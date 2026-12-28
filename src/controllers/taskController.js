@@ -1,6 +1,7 @@
 /* eslint-disable no-restricted-syntax */
 /* eslint-disable radix */
 const mongoose = require('mongoose');
+const moment = require('moment-timezone');
 const WBS = require('../models/wbs');
 const Project = require('../models/project');
 const UserProfile = require('../models/userProfile');
@@ -1624,6 +1625,35 @@ const taskController = function (Task) {
     }
   };
 
+  // Deadline Administration > "Extensions Granted This Week". An extension is one increase of a
+  // task's estimated hours, read from the change log. The week is Sunday to Saturday, Pacific Time.
+  const getExtensionsThisWeek = async (req, res) => {
+    try {
+      const { requestor } = req.body;
+      const canView =
+        ['Administrator', 'Owner', 'Core Team'].includes(requestor?.role) ||
+        (await hasPermission(requestor, 'viewAndInteractWithTaskDeadlinesBoxes'));
+      if (!canView) {
+        return res.status(403).send({ error: 'You are not authorized to view task extensions.' });
+      }
+
+      const now = moment().tz('America/Los_Angeles');
+      const weekStart = now.clone().startOf('week').toDate();
+      const weekEnd = now.clone().endOf('week').toDate();
+      const count = await TaskChangeLog.countDocuments({
+        changeType: 'hours_change',
+        field: 'estimatedHours',
+        timestamp: { $gte: weekStart, $lte: weekEnd },
+        $expr: { $gt: ['$newValue', '$oldValue'] },
+      });
+
+      return res.status(200).send({ count, weekStart, weekEnd });
+    } catch (error) {
+      logger.logException(error);
+      return res.status(500).send({ error: 'Could not count task extensions.' });
+    }
+  };
+
   return {
     postTask,
     getTasks,
@@ -1648,6 +1678,7 @@ const taskController = function (Task) {
     getUserTaskChangeLogs,
     getResolvedTasks,
     replicateTasks,
+    getExtensionsThisWeek,
   };
 };
 
