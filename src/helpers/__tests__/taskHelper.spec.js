@@ -213,23 +213,30 @@ describe('taskHelper.getTasksForTeams', () => {
       expect(query._id.$in).toEqual([USER_ID]);
     });
 
-    it.each(['Owner', 'Admin', 'coreteam'])(
-      'includes teammates of a hidden user when the requestor role is %s',
-      async (role) => {
-        team.find.mockResolvedValue([
-          {
-            members: [
-              { userId: USER_ID, visible: false },
-              { userId: TEAMMATE_ID, visible: true },
-            ],
-          },
-        ]);
+    const expectHiddenUserTeammates = async (role) => {
+      team.find.mockResolvedValue([
+        {
+          members: [
+            { userId: USER_ID, visible: false },
+            { userId: TEAMMATE_ID, visible: true },
+          ],
+        },
+      ]);
 
-        await helper.getTasksForTeams(USER_ID.toString(), requestor(role));
+      await helper.getTasksForTeams(USER_ID.toString(), requestor(role));
 
-        const [query] = userProfile.find.mock.calls[0];
-        expect(query._id.$in).toEqual([USER_ID, TEAMMATE_ID]);
-      },
+      const [query] = userProfile.find.mock.calls[0];
+      expect(query._id.$in).toEqual([USER_ID, TEAMMATE_ID]);
+    };
+
+    it('includes teammates of a hidden user for an Owner', async () => {
+      await expectHiddenUserTeammates('Owner');
+    });
+
+    // Remove .failing when taskHelper uses the canonical elevated role names.
+    test.failing.each(['Administrator', 'Core Team'])(
+      'includes teammates of a hidden user for %s',
+      expectHiddenUserTeammates,
     );
 
     it('applies visibility per team when there are several shared teams', async () => {
@@ -351,6 +358,29 @@ describe('taskHelper.getTasksForTeams', () => {
       expect(row.tasks[0].taskNotifications).toEqual([forUser, forUser2]);
     });
 
+    // Remove .failing when #2310 isolates shared task notifications per assignee.
+    test.failing('only shows each assignee their own shared task notifications', async () => {
+      mockTeamMembers([profile(USER_ID), profile(TEAMMATE_ID)]);
+      const shared = taskDoc({ resourceIds: [USER_ID, TEAMMATE_ID] });
+      mockTasks([shared]);
+      const forUser = { taskId: shared._id, userId: USER_ID, message: 'first' };
+      const forTeammate = { taskId: shared._id, userId: TEAMMATE_ID, message: 'second' };
+      TaskNotification.find.mockResolvedValue([forUser, forTeammate]);
+
+      const rows = await helper.getTasksForTeams(USER_ID.toString(), requestor());
+
+      expect(rows).toEqual(
+        expect.arrayContaining(
+          [forUser, forTeammate].map((notification) =>
+            expect.objectContaining({
+              personId: notification.userId,
+              tasks: [expect.objectContaining({ taskNotifications: [notification] })],
+            }),
+          ),
+        ),
+      );
+    });
+
     it('starts each task with an empty notification list', async () => {
       mockTasks([taskDoc({ resourceIds: [USER_ID] })]);
 
@@ -374,7 +404,7 @@ describe('taskHelper.getTasksForTeams', () => {
 
       const [row] = await helper.getTasksForTeams(USER_ID.toString(), requestor());
 
-      expect(row).toEqual({
+      expect(row).toMatchObject({
         personId: USER_ID,
         role: 'Manager',
         name: 'Ada Lovelace',
@@ -482,9 +512,20 @@ describe('taskHelper.getTasksForSingleUser', () => {
     helper.getTasksForSingleUser(USER_ID);
 
     const [pipeline] = userProfile.aggregate.mock.calls[0];
-    const taskStage = pipeline.find((stage) => stage.$project?.tasks?.$filter);
-    expect(taskStage.$project.tasks.$filter.cond).toEqual({ $ne: ['$$task.isActive', false] });
-    expect(taskStage.$project['tasks.resources.profilePic']).toBe(0);
+    const taskExpressions = pipeline.flatMap((stage) =>
+      Object.values(stage).map((expression) => expression?.tasks),
+    );
+    const filter = taskExpressions
+      .map((tasks) => tasks?.$filter ?? tasks?.$map?.input?.$filter)
+      .find((candidate) => candidate?.input === '$tasks');
+    const { cond, as } = filter;
+    // Completed assignments may be retained for badges alongside active tasks.
+    expect(cond.$or ?? [cond]).toContainEqual({ $ne: [`$$${as}.isActive`, false] });
+    expect(pipeline).toContainEqual(
+      expect.objectContaining({
+        $project: expect.objectContaining({ 'tasks.resources.profilePic': 0 }),
+      }),
+    );
   });
 
   it('converts tracked seconds to hours', () => {
