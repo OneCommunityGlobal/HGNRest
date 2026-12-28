@@ -51,7 +51,9 @@ const parseTags = (value) => {
   }
   const values = Array.isArray(value) ? value : [value];
   if (values.length > MAX_TAGS) {
-    throw new LessonListQueryError(`Use at most ${MAX_TAGS} supplied tag entries before deduplication.`);
+    throw new LessonListQueryError(
+      `Use at most ${MAX_TAGS} supplied tag entries before deduplication.`,
+    );
   }
   if (values.some((tag) => tag.length > MAX_TAG_LENGTH)) {
     throw new LessonListQueryError(

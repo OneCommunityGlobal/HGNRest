@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const BuildingTimeLog = require('../../models/bmdashboard/buildingTimeLogger');
+const { MAX_SESSION_MS } = require('../../utilities/bmTimeLogLimits');
 const logger = require('../../startup/logger');
 const { hasPermission } = require('../../utilities/permissions');
 
@@ -43,7 +44,7 @@ function validateParams(query) {
 }
 
 function buildMatch({ startDate, endDate, project, member }) {
-  const match = { status: 'completed', totalElapsedTime: { $gt: 0 } };
+  const match = { status: 'completed', totalElapsedTime: { $gt: 0, $lte: MAX_SESSION_MS } };
   if (startDate && endDate) {
     match.createdAt = {
       $gte: new Date(`${startDate}T00:00:00.000Z`),
@@ -69,7 +70,10 @@ function formatDistribution(rows) {
 }
 
 async function getFilterOptions() {
-  const completedMatch = { status: 'completed', totalElapsedTime: { $gt: 0 } };
+  const completedMatch = {
+    status: 'completed',
+    totalElapsedTime: { $gt: 0, $lte: MAX_SESSION_MS },
+  };
   const [projects, members] = await Promise.all([
     BuildingTimeLog.aggregate([
       { $match: completedMatch },

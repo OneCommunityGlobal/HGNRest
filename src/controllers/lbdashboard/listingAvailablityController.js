@@ -29,7 +29,9 @@ const listingAvailablityController = (Availability) => {
       }
       let availability = await Availability.findOne({ listingId });
       if (availability) {
-        return res.status(HTTP_CONFLICT).json({ error: 'Availability already exists for this listing' });
+        return res
+          .status(HTTP_CONFLICT)
+          .json({ error: 'Availability already exists for this listing' });
       }
       availability = new Availability({ ...data, listingId });
       await availability.save();
