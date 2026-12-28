@@ -26,6 +26,8 @@ const routes = function (ListingHome) {
       controller.createListing,
     );
 
+  listingRouter.route('/listing/getById').post(controller.getListingById);
+
   listingRouter
     .route('/listings/id')
     .get(controller.getListingById)
