@@ -114,3 +114,50 @@ test('a failed note write returns a private generic error without forwarding sen
   expect(notes.create).toHaveBeenCalledTimes(1);
   expect(unexpectedError).not.toHaveBeenCalled();
 });
+
+test.each(['target profile', 'permission or reportee'])(
+  'denies Notes and summary without consulting notes when the %s lookup rejects',
+  async (lookup) => {
+    const actorId = new Types.ObjectId().toHexString();
+    const subjectId = new Types.ObjectId().toHexString();
+    const users = {
+      findById: (id) => ({
+        select: () => ({
+          lean: async () => {
+            if (String(id) === actorId) return { isActive: true, role: 'Manager' };
+            if (lookup === 'target profile') throw new Error('Private lookup failure');
+            return { email: 'subject@example.test' };
+          },
+        }),
+      }),
+    };
+    const notes = { exists: jest.fn(), distinct: jest.fn(), find: jest.fn() };
+    const app = express();
+    app.use((req, _res, next) => {
+      req.user = { requestorId: actorId };
+      next();
+    });
+    app.use(
+      '/api/userProfile/:subjectId/notes',
+      createRouter({
+        users,
+        notes,
+        canEditNotes: async () => {
+          throw new Error('Private lookup failure');
+        },
+      }),
+    );
+    const endpoint = `/api/userProfile/${subjectId}/notes`;
+    await Promise.all(
+      [endpoint, `${endpoint}/summary`, `${endpoint}/audit`].map((path) =>
+        request(app)
+          .get(path)
+          .expect('Cache-Control', 'private, no-store')
+          .expect(403, 'Forbidden'),
+      ),
+    );
+    expect(notes.exists).not.toHaveBeenCalled();
+    expect(notes.distinct).not.toHaveBeenCalled();
+    expect(notes.find).not.toHaveBeenCalled();
+  },
+);

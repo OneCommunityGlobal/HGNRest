@@ -173,8 +173,16 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
       const isSubject = subject.equals(actorId);
       const actor = await users.findById(actorId).select('role isActive permissions email').lean();
       if (!actor?.isActive) return res.sendStatus(403);
-      const target = isSubject ? actor : await users.findById(subject).select('email role').lean();
-      const canEdit = Boolean(target) && (await canEditNotes(actor, target, isSubject));
+      let canEdit;
+      try {
+        const target = isSubject
+          ? actor
+          : await users.findById(subject).select('email role').lean();
+        canEdit = Boolean(target) && (await canEditNotes(actor, target, isSubject));
+      } catch {
+        // A failed profile, grant, or reportee lookup cannot authorize Notes access.
+        return res.sendStatus(403);
+      }
       if (!isSubject && !canEdit) return res.sendStatus(403);
       const canDelete = actor.role === 'Owner';
       res.locals.profileNotes = { actorId, subjectId: subject, isSubject, canEdit, canDelete };

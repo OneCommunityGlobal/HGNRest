@@ -14,11 +14,15 @@ function setup(permissions = [NOTES_PERMISSION, 'getUserProfiles', 'getReportees
 }
 
 test.each(['Owner', 'Administrator', 'Manager'])('honors the role grant for %s', async (role) => {
-  await expect(setup()({ role }, subject)).resolves.toBe(true);
+  await expect(setup()({ role, email: 'actor@example.test' }, subject)).resolves.toBe(true);
 });
 
 test('an individual grant also requires existing profile access', async () => {
-  const actor = { role: 'Mentor', permissions: { frontPermissions: [NOTES_PERMISSION] } };
+  const actor = {
+    role: 'Mentor',
+    email: 'mentor@example.test',
+    permissions: { frontPermissions: [NOTES_PERMISSION] },
+  };
   await expect(setup([])(actor, subject)).resolves.toBe(false);
   await expect(setup(['getUserProfiles'])(actor, subject)).resolves.toBe(true);
   await expect(setup([])(actor, subject, true)).resolves.toBe(true);
@@ -41,7 +45,25 @@ test('restricts protected profiles to approved accounts', async () => {
 });
 
 test('Managers cannot access Notes for an unrelated or role-restricted profile', async () => {
-  const manager = { role: 'Manager' };
+  const manager = { role: 'Manager', email: 'manager@example.test' };
   await expect(setup()(manager, { ...subject, _id: 'unrelated' })).resolves.toBe(false);
   await expect(setup()(manager, { ...subject, role: 'Administrator' })).resolves.toBe(false);
+});
+
+test('denies scoped access when a protected-profile identity cannot be determined', async () => {
+  const manager = { role: 'Manager', email: 'manager@example.test' };
+  await expect(setup()(manager, { ...subject, email: undefined })).resolves.toBe(false);
+  await expect(setup()({ ...manager, email: undefined }, subject)).resolves.toBe(false);
+});
+
+test('an individual grant takes precedence over removal of the role default', async () => {
+  const manager = {
+    role: 'Manager',
+    email: 'manager@example.test',
+    permissions: {
+      frontPermissions: [NOTES_PERMISSION],
+      removedDefaultPermissions: [NOTES_PERMISSION],
+    },
+  };
+  await expect(setup()(manager, subject)).resolves.toBe(true);
 });
