@@ -175,8 +175,8 @@ async function getCountryCounts(manualLocations) {
   return {
     allTime: allTime.size,
     active: active.size,
-    allTimeCountries: [...allTime].sort(),
-    activeCountries: [...active].sort(),
+    allTimeCountries: [...allTime].sort((a, b) => a.localeCompare(b)),
+    activeCountries: [...active].sort((a, b) => a.localeCompare(b)),
   };
 }
 

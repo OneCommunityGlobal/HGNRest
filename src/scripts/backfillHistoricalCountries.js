@@ -293,14 +293,14 @@ function loadHistoricalData() {
     throw new Error('Invalid historical data directory.');
   }
 
-  const allowedFiles = [
+  const allowedFiles = new Set([
     'updatedHistoricalCountries.json',
     'updatedOfficialCountries.json',
     'historicalCountryCoordinates.json',
-  ];
+  ]);
 
   const readJson = (filename) => {
-    if (!allowedFiles.includes(filename)) {
+    if (!allowedFiles.has(filename)) {
       throw new Error('Unapproved input file.');
     }
 
