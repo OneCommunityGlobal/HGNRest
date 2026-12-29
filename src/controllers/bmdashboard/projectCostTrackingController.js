@@ -48,14 +48,14 @@ const projectCostTrackingController = function (ProjectCostTracking) {
       // Get actual cost data and the project's planned budget
       const [costData, budget] = await Promise.all([
         ProjectCostTracking.find(query).sort({ date: 1 }),
-        getProjectBudget(id),
+        getProjectBudget(id, toDate),
       ]);
 
       // Process data for response
       const result = {
         actual: {},
         predicted: {},
-        // Budget set on the Project Dashboard; null when none is set
+        // Budget in effect on toDate (or today); null when there is none
         plannedBudget: budget ? budgetTotal(budget) : null,
         hasBudget: Boolean(budget),
       };

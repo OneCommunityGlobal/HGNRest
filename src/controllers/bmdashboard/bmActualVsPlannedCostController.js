@@ -1,10 +1,16 @@
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const { getProjectBudget, budgetTotal } = require('../../utilities/projectBudgetHelper');
+const yearMonthDayDateValidator = require('../../utilities/yearMonthDayDateValidator');
 
 const getExpensesByProject = async (req, res) => {
   const { projectId } = req.params;
+  const toDate = req.query?.toDate;
 
   try {
+    if (toDate && !yearMonthDayDateValidator(toDate)) {
+      return res.status(400).json({ error: 'toDate must be YYYY-MM-DD' });
+    }
+
     // Fetch project data directly from the database
     const project = await BuildingProject.findById(projectId).lean();
 
@@ -52,8 +58,8 @@ const getExpensesByProject = async (req, res) => {
     // Calculate total actual cost
     const totalActualCost = totalMaterialsCost + totalEquipmentCost + laborCost;
 
-    // Planned costs come from the budget set on the Project Dashboard; 0 when none is set
-    const budget = await getProjectBudget(projectId);
+    // Planned costs come from the budget in effect on toDate (or today); 0 when there is none
+    const budget = await getProjectBudget(projectId, toDate);
     const planned = budget?.categories || {};
 
     // Prepare the response
