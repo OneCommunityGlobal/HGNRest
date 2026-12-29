@@ -76,7 +76,7 @@ const formquestions = [
   {
     title: 'general',
     subject: 'availability',
-    text: 'Confirm your availability in PACIFIC TIMEZONE (PT)',
+    text: 'Confirm your availability in PACIFIC TIMEZONE (PT). Choose ALL that apply.',
     page: '2',
     qno: 11,
   },
