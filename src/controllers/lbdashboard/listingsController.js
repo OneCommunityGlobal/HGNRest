@@ -9,6 +9,7 @@ const userProfile = require('../../models/userProfile');
 const config = require('../../config');
 const Role = require('../../models/role');
 const Village = require('../../models/lbdashboard/villages');
+const BidOverview = require('../../models/lbdashboard/bidoverview/Bid');
 
 const verifyToken = async (req) => {
   const token = req.headers.authorization;
@@ -34,6 +35,30 @@ const verifyToken = async (req) => {
   } catch (error) {
     throw new Error('Invalid or expired token');
   }
+};
+
+const getHighestBidsByListing = async (listings) => {
+  const listingIds = listings.map((listing) => String(listing._id));
+
+  const highestBids = await BidOverview.aggregate([
+    { $match: { property_id: { $in: listingIds } } },
+    {
+      $addFields: {
+        amount: {
+          $convert: {
+            input: '$bid_amount',
+            to: 'double',
+            onError: null,
+            onNull: null,
+          },
+        },
+      },
+    },
+    { $match: { amount: { $gt: 0 } } },
+    { $group: { _id: '$property_id', highestBid: { $max: '$amount' } } },
+  ]);
+
+  return new Map(highestBids.map((bid) => [bid._id, bid.highestBid]));
 };
 
 const listingsController = (ListingHome) => {
@@ -102,6 +127,8 @@ const listingsController = (ListingHome) => {
         });
       }
 
+      const highestBidByListing = await getHighestBidsByListing(listings);
+
       const processedListings = await Promise.all(
         listings.map(async (listing) => {
           let images = [];
@@ -114,6 +141,7 @@ const listingsController = (ListingHome) => {
           }
           return {
             ...listing,
+            bidAmount: highestBidByListing.get(String(listing._id)) ?? listing.price ?? 0,
             images: images.length > 0 ? images : ['https://via.placeholder.com/300x200?text=Unit'],
             createdOn: listing.createdOn ? listing.createdOn.toISOString().split('T')[0] : null,
             updatedOn: listing.updatedOn ? listing.updatedOn.toISOString().split('T')[0] : null,
