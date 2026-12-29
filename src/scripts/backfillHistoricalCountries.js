@@ -163,7 +163,10 @@ function buildHistoricalMapRecords(candidates, coordinates) {
 
   candidates.forEach((candidate) => {
     const country = normalizeCountry(candidate.country);
-    const name = candidate.name?.trim();
+    const name = candidate.name
+      ?.trim()
+      .replace(/^(?:Eng|Dr|Prof|Mr|Mrs|Ms)\.\s+/i, '')
+      .trim();
     const coords = coordinates[country];
 
     if (!country || !name || processed.has(country)) {
@@ -416,8 +419,20 @@ async function runAudit() {
       unresolvedCountries: selection.unresolvedCount,
       remainingMissingCountries: finalCoverage.missingCount,
     });
+    if (!apply) {
+      console.log('Validated historical contributors proposed for import:');
 
-    console.log('Countries requiring review:', selection.unresolved);
+      console.table(
+        generated.records.map((record) => ({
+          country: record.location.country,
+          firstName: record.firstName,
+          lastName: record.lastName || 'Not available',
+          role: record.jobTitle || 'Not available',
+          status: 'Inactive',
+          locationAccuracy: 'Approximate country-level',
+        })),
+      );
+    }
 
     if (!apply) {
       console.log('Dry run completed. No database records modified.');

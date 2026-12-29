@@ -254,7 +254,20 @@ describe('buildHistoricalMapRecords', () => {
       }),
     );
   });
+  it.each(['Eng.', 'Dr.', 'Prof.', 'Mr.', 'Mrs.', 'Ms.'])(
+    'removes the title %s from contributor names',
+    (title) => {
+      const result = buildHistoricalMapRecords(
+        [{ ...candidate, name: `${title} Alex Smith` }],
+        coordinates,
+      );
 
+      expect(result.generatedCount).toBe(1);
+      expect(result.records[0].firstName).toBe('Alex');
+      expect(result.records[0].lastName).toBe('Smith');
+      expect(result.records[0].jobTitle).toBe('Software Engineer');
+    },
+  );
   it('stores coordinates as strings', () => {
     const result = buildHistoricalMapRecords([candidate], coordinates);
 
