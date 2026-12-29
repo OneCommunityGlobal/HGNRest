@@ -172,7 +172,12 @@ async function getCountryCounts(manualLocations) {
     }
   });
 
-  return { allTime: allTime.size, active: active.size };
+  return {
+    allTime: allTime.size,
+    active: active.size,
+    allTimeCountries: [...allTime].sort(),
+    activeCountries: [...active].sort(),
+  };
 }
 
 /** aggregates role distribution statistics

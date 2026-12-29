@@ -36,7 +36,12 @@ describe('getCountryCounts', () => {
         'homeCountry.country': 1,
       },
     );
-    expect(counts).toEqual({ allTime: 4, active: 2 });
+    expect(counts).toEqual({
+      allTime: 4,
+      active: 2,
+      allTimeCountries: ['canada', 'france', 'united kingdom', 'united states'],
+      activeCountries: ['united kingdom', 'united states'],
+    });
   });
 });
 it('includes historical contributors in the all-time country count', async () => {
@@ -58,7 +63,12 @@ it('includes historical contributors in the all-time country count', async () =>
 
   const counts = await overviewReportHelper().getCountryCounts(historicalLocations);
 
-  expect(counts).toEqual({ allTime: 3, active: 1 });
+  expect(counts).toEqual({
+    allTime: 3,
+    active: 1,
+    allTimeCountries: ['brazil', 'canada', 'japan'],
+    activeCountries: ['canada'],
+  });
 });
 
 it('prevents duplicate countries across historical and current profiles', async () => {
@@ -81,7 +91,12 @@ it('prevents duplicate countries across historical and current profiles', async 
 
   const counts = await overviewReportHelper().getCountryCounts(historicalLocations);
 
-  expect(counts).toEqual({ allTime: 3, active: 0 });
+  expect(counts).toEqual({
+    allTime: 3,
+    active: 0,
+    allTimeCountries: ['brazil', 'canada', 'united states'],
+    activeCountries: [],
+  });
 });
 
 it('ignores missing and empty historical countries', async () => {
@@ -99,7 +114,12 @@ it('ignores missing and empty historical countries', async () => {
 
   const counts = await overviewReportHelper().getCountryCounts(historicalLocations);
 
-  expect(counts).toEqual({ allTime: 0, active: 0 });
+  expect(counts).toEqual({
+    allTime: 0,
+    active: 0,
+    allTimeCountries: [],
+    activeCountries: [],
+  });
 });
 it('loads historical countries when locations are not supplied', async () => {
   jest.spyOn(UserProfile, 'find').mockReturnValue({
@@ -127,5 +147,10 @@ it('loads historical countries when locations are not supplied', async () => {
   const counts = await overviewReportHelper().getCountryCounts();
 
   expect(findLocations).toHaveBeenCalledWith({}, { 'location.country': 1 });
-  expect(counts).toEqual({ allTime: 3, active: 1 });
+  expect(counts).toEqual({
+    allTime: 3,
+    active: 1,
+    allTimeCountries: ['brazil', 'canada', 'japan'],
+    activeCountries: ['canada'],
+  });
 });
