@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
+const Joi = require('joi');
 const moment = require('moment');
 const {
   fetchImagesFromAzureBlobStorage,
@@ -10,6 +11,15 @@ const config = require('../../config');
 const Role = require('../../models/role');
 const Village = require('../../models/lbdashboard/villages');
 const BidOverview = require('../../models/lbdashboard/bidoverview/Bid');
+const buildPagedVillageQuery = require('./pagedVillageQuery');
+
+const emailSchema = Joi.string().email({ tlds: { allow: false } });
+
+const getHostEmail = (host) => {
+  if (host?.privacySettings?.email === false || typeof host?.email !== 'string') return null;
+  const email = host.email.trim();
+  return emailSchema.validate(email).error ? null : email;
+};
 
 const verifyToken = async (req) => {
   const token = req.headers.authorization;
@@ -59,39 +69,46 @@ const getHighestBidsByListing = async (listings) => {
   ]);
 
   return new Map(highestBids.map((bid) => [bid._id, bid.highestBid]));
+}
+const buildAvailabilityFilter = (availableFrom, availableTo) => {
+  const conditions = [];
+
+  if (availableFrom) {
+    const from = new Date(availableFrom);
+    if (typeof availableFrom !== 'string' || Number.isNaN(from.getTime())) {
+      return { error: 'Invalid availableFrom date' };
+    }
+    conditions.push({ availableTo: { $gte: from } });
+  }
+
+  if (availableTo) {
+    const to = new Date(availableTo);
+    if (typeof availableTo !== 'string' || Number.isNaN(to.getTime())) {
+      return { error: 'Invalid availableTo date' };
+    }
+    conditions.push({ availableFrom: { $lte: to } });
+  }
+
+  return { conditions };
 };
 
 const listingsController = (ListingHome) => {
   const getListings = async (req, res) => {
     try {
-      const page = req.headers.page || 1;
-      const size = req.headers.size || 10;
-      const { village } = req.headers;
-      const availableFrom = req.headers.availablefrom;
-      const availableTo = req.headers.availableto;
+      const availableFrom = req.query?.availableFrom ?? req.headers.availablefrom;
+      const availableTo = req.query?.availableTo ?? req.headers.availableto;
 
-      const pageNum = parseInt(page, 10);
-      const sizeNum = parseInt(size, 10);
+      const { pageNum, sizeNum, skip, query, error: queryError } = await buildPagedVillageQuery(req);
+      if (queryError) return res.status(400).json({ error: queryError });
 
-      if (Number.isNaN(pageNum)) return res.status(400).json({ error: 'Invalid page number' });
-      if (Number.isNaN(sizeNum) || sizeNum < 1 || sizeNum > 100) {
-        return res.status(400).json({ error: 'Invalid page size (1-100)' });
+      const { conditions, error: availabilityError } = buildAvailabilityFilter(
+        availableFrom,
+        availableTo,
+      );
+      if (availabilityError) {
+        return res.status(400).json({ error: availabilityError });
       }
-
-      const skip = (pageNum - 1) * sizeNum;
-
-      const query = {};
-      if (village) query.village = village;
-
-      if (availableFrom || availableTo) {
-        query.$and = [];
-        if (availableFrom) {
-          query.$and.push({ availableTo: { $gte: new Date(availableFrom) } });
-        }
-        if (availableTo) {
-          query.$and.push({ availableFrom: { $lte: new Date(availableTo) } });
-        }
-      }
+      if (conditions.length) query.$and = conditions;
 
       const total = await ListingHome.countDocuments(query);
       const totalPages = Math.ceil(total / sizeNum);
@@ -184,7 +201,7 @@ const listingsController = (ListingHome) => {
 
       const listing = await ListingHome.findById(id)
         .populate([
-          { path: 'createdBy', select: '_id firstName lastName' },
+          { path: 'createdBy', select: '_id firstName lastName email privacySettings.email' },
           { path: 'updatedBy', select: '_id firstName lastName' },
         ])
         .lean();
@@ -210,10 +227,16 @@ const listingsController = (ListingHome) => {
         }
       }
 
+      // Keep profile contact details out of the nested creator, even for private hosts.
+      const { createdBy: host, ...details } = listing;
       res.json({
         status: 200,
         data: {
-          ...listing,
+          ...details,
+          createdBy: host
+            ? { _id: host._id, firstName: host.firstName, lastName: host.lastName }
+            : null,
+          hostEmail: getHostEmail(host),
           unitAmenities: listing.amenities || [],
           villageAmenities,
           villageName,

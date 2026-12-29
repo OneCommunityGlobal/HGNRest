@@ -51,6 +51,7 @@ describe('listingAndBiddingAdvancedAccess route protection', () => {
 
   const openRoutes = [
     ['listings', 'GET /listings'],
+    ['listings', 'POST /listing/getById'],
     ['listings', 'GET /listings/id'],
     ['bidding', 'GET /biddings'],
     ['bidding', 'GET /bidding/id'],
