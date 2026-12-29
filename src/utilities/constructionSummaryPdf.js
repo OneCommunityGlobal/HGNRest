@@ -8,7 +8,7 @@ const CLOSED_SECTION_TITLES = '[data-pdf-section]:not(:has([data-pdf-content])) 
 const LOADING_SIGNS =
   '.weekly-project-summary-container :is(.spinner-border, .fa-spinner, [aria-busy="true"]:not(output), :text-matches("^ *Loading.*([.]{3}|…)")):visible';
 const LOAD_TIMEOUT_MS = 120000;
-// One export takes several minutes, more on a slow server
+// One export takes a minute or more, longer on a slow server
 const EXPORT_TIMEOUT_MS = 1800000;
 
 // The BM dashboard has its own login page, which only accepts the email in lowercase

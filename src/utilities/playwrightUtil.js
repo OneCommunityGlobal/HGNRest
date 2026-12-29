@@ -70,7 +70,7 @@ const openLoggedInBrowser = async () => {
     await page.click('.btn.btn-primary');
 
     // Wait for navigation after login
-    await page.waitForNavigation({ waitUntil: 'networkidle' });
+    await page.waitForNavigation({ waitUntil: 'networkidle', timeout: 120000 });
     assertLoggedIn(page);
 
     return { browser, context, page };
