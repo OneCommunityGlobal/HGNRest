@@ -1,7 +1,8 @@
 const express = require('express');
+const { requireListingAndBiddingAdvancedAccess } = require('../../middleware/requirePermission');
+const villagesController = require('../../controllers/lbdashboard/villages');
 
 const villageRouter = express.Router();
-const villagesController = require('../../controllers/lbdashboard/villages');
 
 const controller = villagesController();
 
@@ -12,15 +13,25 @@ villageRouter.get('/', controller.getAllVillages);
 villageRouter.get('/region/:regionId', controller.getVillageByRegion);
 
 // Create a new village
-villageRouter.post('/', controller.validateVillage, controller.createVillage);
+villageRouter.post(
+  '/',
+  requireListingAndBiddingAdvancedAccess,
+  controller.validateVillage,
+  controller.createVillage,
+);
 
 // Get a single village by ID
 villageRouter.get('/:id', controller.getVillageById);
 
 // Update a village
-villageRouter.put('/:id', controller.validateVillage, controller.updateVillage);
+villageRouter.put(
+  '/:id',
+  requireListingAndBiddingAdvancedAccess,
+  controller.validateVillage,
+  controller.updateVillage,
+);
 
 // Delete a village
-villageRouter.delete('/:id', controller.deleteVillage);
+villageRouter.delete('/:id', requireListingAndBiddingAdvancedAccess, controller.deleteVillage);
 
 module.exports = villageRouter;

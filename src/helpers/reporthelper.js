@@ -3,6 +3,7 @@
 const moment = require('moment-timezone');
 const userProfile = require('../models/userProfile');
 const { getFinalWeekIndex } = require('../utilities/finalWeekIndex');
+const { getReportUserMatch } = require('../utilities/weeklySummaryReportScope');
 
 const ISO_DATE_LENGTH = 10;
 
@@ -64,16 +65,7 @@ const reporthelper = function () {
         // Active users, plus users who left during the requested weeks so
         // their final week can still be reported. Paused users are
         // excluded because they are expected to return.
-        $match: {
-          $or: [
-            { isActive: true },
-            {
-              isActive: false,
-              inactiveReason: { $ne: 'Paused' },
-              endDate: { $gte: pstStart, $lte: pstEnd },
-            },
-          ],
-        },
+        $match: getReportUserMatch(pstStart, pstEnd),
       },
       {
         $lookup: {
@@ -103,6 +95,7 @@ const reporthelper = function () {
           isActive: 1,
           firstName: 1,
           lastName: 1,
+          pronouns: 1,
           role: 1,
           email: 1,
           mediaUrl: 1,
