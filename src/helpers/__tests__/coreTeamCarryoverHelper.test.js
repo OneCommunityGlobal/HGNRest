@@ -378,7 +378,7 @@ describe('Core Team carryover helper coverage', () => {
       expect(emailBody).toContain('not submitting a weekly summary');
     });
 
-    it('skips infringement assignment when an approved time-off request covers the week', async () => {
+    it('assigns infringement with the time-off reason when an approved time-off request covers the week', async () => {
       const coreTeamUser = buildCoreTeamUser(1);
       userProfile.find.mockResolvedValueOnce([coreTeamUser]).mockResolvedValueOnce([]);
       timeOffRequest.find.mockResolvedValueOnce([
@@ -392,7 +392,20 @@ describe('Core Team carryover helper coverage', () => {
 
       await assignBlueSquareForTimeNotMet();
 
-      expect(emailSender).not.toHaveBeenCalled();
+      expect(emailSender).toHaveBeenCalled();
+      const emailBody = emailSender.mock.calls[0][2];
+      expect(emailBody).toContain('Approved vacation');
+      expect(userProfile.findByIdAndUpdate).toHaveBeenCalledWith(
+        userId,
+        expect.objectContaining({
+          $push: {
+            infringements: expect.objectContaining({
+              description: 'Approved vacation',
+            }),
+          },
+        }),
+        { new: true },
+      );
     });
 
     it('includes active BCC recipients when blue square email assignments exist', async () => {

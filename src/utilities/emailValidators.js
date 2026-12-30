@@ -1,4 +1,10 @@
+const { domainToASCII } = require('node:url');
 const { EMAIL_CONFIG } = require('../config/emailConfig');
+const { IANA_TLDS } = require('./ianaTlds');
+
+const MAX_EMAIL_LENGTH = 254;
+// Zero-width and word-joiner characters ride along with copy-paste and are invisible on screen
+const HIDDEN_CHARACTERS = /[\u200B-\u200D\u2060\uFEFF]/;
 
 /**
  * Validate email address format
@@ -7,8 +13,32 @@ const { EMAIL_CONFIG } = require('../config/emailConfig');
  */
 function isValidEmailAddress(email) {
   if (!email || typeof email !== 'string') return false;
+  // Check length first: the regex slows down badly on huge input (a public-route stall)
+  if (email.trim().length > MAX_EMAIL_LENGTH) return false;
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   return emailRegex.test(email.trim());
+}
+
+/**
+ * Check that an email address is well formed and ends in a real top-level domain,
+ * so typos like "name@gmail.con" are caught (the basic format check accepts them).
+ * @param {string} email - Email address to validate
+ * @returns {string} Error message, or '' when the address is acceptable
+ */
+function getEmailDomainError(email) {
+  if (!isValidEmailAddress(email)) return 'Please enter a valid email address.';
+  if (HIDDEN_CHARACTERS.test(email)) {
+    return 'This email has a hidden character in it. Please retype it.';
+  }
+  const domain = email.trim().split('@').pop();
+  if (domain.endsWith('.')) return 'Please enter a valid email address.';
+  const tld = domain.split('.').pop();
+  // IANA lists internationalized TLDs in punycode (e.g. "xn--fiqs8s")
+  const asciiTld = (domainToASCII(domain).split('.').pop() || tld).toLowerCase();
+  if (!IANA_TLDS.has(asciiTld)) {
+    return `".${tld}" isn't a valid email domain ending. Check for a typo.`;
+  }
+  return '';
 }
 
 /**
@@ -19,12 +49,19 @@ function isValidEmailAddress(email) {
  */
 function normalizeRecipientsToArray(input) {
   const arr = Array.isArray(input) ? input : [input];
-  const trimmed = arr
-    .map((e) => (typeof e === 'string' ? e.trim() : ''))
-    .filter((e) => e.length > 0);
-  // Dedupe case-insensitively
+
+  const splitEmails = arr.flatMap((e) => {
+    if (typeof e !== 'string') return [];
+
+    return e
+      .split(',') // 🔥 KEY FIX
+      .map((email) => email.trim())
+      .filter(Boolean);
+  });
+
+  // dedupe case-insensitively
   const seen = new Set();
-  return trimmed.filter((e) => {
+  return splitEmails.filter((e) => {
     const key = e.toLowerCase();
     if (seen.has(key)) return false;
     seen.add(key);
@@ -40,18 +77,17 @@ function normalizeRecipientsToArray(input) {
  */
 function normalizeRecipientsToObjects(input) {
   if (!Array.isArray(input)) return [];
-  const emails = input
-    .filter((item) => {
-      if (typeof item === 'string') {
-        return item.trim().length > 0;
-      }
-      return item && typeof item.email === 'string' && item.email.trim().length > 0;
-    })
-    .map((item) => ({
-      email: typeof item === 'string' ? item.trim() : item.email.trim(),
-    }));
 
-  // Dedupe case-insensitively
+  const emails = input.flatMap((item) => {
+    const value = typeof item === 'string' ? item : item?.email || '';
+
+    return value
+      .split(',')
+      .map((email) => email.trim())
+      .filter(Boolean)
+      .map((email) => ({ email }));
+  });
+
   const seen = new Set();
   return emails.filter((obj) => {
     const key = obj.email.toLowerCase();
@@ -94,6 +130,7 @@ function normalizeEmailField(field) {
 
 module.exports = {
   isValidEmailAddress,
+  getEmailDomainError,
   normalizeRecipientsToArray,
   normalizeRecipientsToObjects,
   ensureHtmlWithinLimit,

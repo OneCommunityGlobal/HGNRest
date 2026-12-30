@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const moment = require('moment-timezone');
 const userProfile = require('../models/userProfile');
 const HGNFormResponses = require('../models/hgnFormResponse');
 const team = require('../models/team');
@@ -6,11 +7,66 @@ const { hasPermission } = require('../utilities/permissions');
 const cache = require('../utilities/nodeCache')();
 const Logger = require('../startup/logger');
 const helper = require('../utilities/permissions');
+const placement = require('../helpers/teamPlacementHelper');
+const TimeEntry = require('../models/timeentry');
 
 const INTERNAL_SERVER_ERROR = 'Internal server error';
+const HOURS_DECIMAL_PRECISION = 10;
+const TOTAL_HOURS = 3600;
+/**
+ * Validate the optional placement fields used by the Promotion Eligibility
+ * dashboard (doc item #23), and return only the ones the caller actually sent.
+ *
+ * Absent means "leave alone", which matters because putTeam assigns fields
+ * unconditionally: reading these the same way would let any existing client
+ * that does not know about them wipe them on every save. Explicit null is the
+ * way to clear one, and that takes the team out of placement.
+ *
+ * @returns {{error: string|null, updates: object}}
+ */
+const readPlacementFields = function (body) {
+  const updates = {};
+
+  if ('hoursBand' in body) {
+    const value = body.hoursBand;
+    if (value !== null && !placement.HOURS_BANDS.includes(value)) {
+      return {
+        error: `hoursBand must be one of ${placement.HOURS_BANDS.join(', ')}, or null`,
+        updates,
+      };
+    }
+    updates.hoursBand = value;
+  }
+
+  if ('standupDay' in body) {
+    const value = body.standupDay;
+    if (value !== null && !placement.DAYS.includes(value)) {
+      return { error: `standupDay must be a full weekday name, or null`, updates };
+    }
+    updates.standupDay = value;
+  }
+
+  if ('standupTime' in body) {
+    const value = body.standupTime;
+    if (value !== null && placement.toMinutes(value) === null) {
+      return { error: 'standupTime must look like "11AM", "9:30 PM" or "14:00", or null', updates };
+    }
+    updates.standupTime = value;
+  }
+
+  if ('standupTimezone' in body) {
+    const value = body.standupTimezone;
+    if (value !== null && (typeof value !== 'string' || !value.trim())) {
+      return { error: 'standupTimezone must be a non-empty string, or null', updates };
+    }
+    updates.standupTimezone = value;
+  }
+
+  return { error: null, updates };
+};
 
 const teamcontroller = function (Team) {
-  const getAllTeams = function (req, res) {
+  const getAllTeams = function (_req, res) {
     Team.aggregate([
       {
         // Unwind members so each member becomes its own document.
@@ -66,10 +122,111 @@ const teamcontroller = function (Team) {
         res.status(200).send(results);
       })
       .catch((error) => {
-        console.error('Aggregation failed unexpectedly:', error);
+        // console.error('Aggregation failed unexpectedly:', error);
         Logger.logException(error);
         res.status(500).send(error);
       });
+  };
+
+  const getTeamsCommittedHours = async function (req, res) {
+    try {
+      if (!(await hasPermission(req.body.requestor, 'getReports'))) {
+        return res.status(403).json('You are not authorized to view volunteer hours reports.');
+      }
+      const { fromDate, toDate } = req.body || {};
+      const timezone = 'America/Los_Angeles';
+
+      const start = moment.tz(fromDate, 'YYYY-MM-DD', true, timezone);
+      const end = moment.tz(toDate, 'YYYY-MM-DD', true, timezone);
+
+      if (!start.isValid() || !end.isValid() || end.isBefore(start, 'day')) {
+        return res.status(400).json({
+          error:
+            'Valid fromDate and toDate are required. Dates must use YYYY-MM-DD, and toDate cannot precede fromDate.',
+        });
+      }
+
+      const startDate = start.format('YYYY-MM-DD');
+      const endDate = end.format('YYYY-MM-DD');
+
+      const teams = await Team.find({ isActive: true }).select('_id teamName members').lean();
+
+      const memberIds = [
+        ...new Set(
+          teams.flatMap((teamData) =>
+            (teamData.members || [])
+              .map((member) => member.userId)
+              .filter(Boolean)
+              .map(String),
+          ),
+        ),
+      ];
+
+      let hoursSummary = [];
+
+      if (memberIds.length > 0) {
+        hoursSummary = await TimeEntry.aggregate([
+          {
+            $match: {
+              personId: {
+                $in: memberIds.map((id) => new mongoose.Types.ObjectId(id)),
+              },
+              dateOfWork: {
+                $gte: startDate,
+                $lte: endDate,
+              },
+              entryType: { $in: ['default', 'person', null] },
+            },
+          },
+          {
+            $group: {
+              _id: '$personId',
+              totalSeconds: {
+                $sum: { $ifNull: ['$totalSeconds', 0] },
+              },
+            },
+          },
+        ]);
+      }
+
+      const hoursByUser = new Map(
+        hoursSummary.map((entry) => [String(entry._id), entry.totalSeconds / TOTAL_HOURS]),
+      );
+
+      const result = teams.map((teamData) => {
+        const membersHours = (teamData.members || [])
+          .filter((member) => member.userId)
+          .map((member) => {
+            const totalHours = hoursByUser.get(String(member.userId)) || 0;
+
+            return {
+              userId: member.userId,
+              totalHours:
+                Math.round(totalHours * HOURS_DECIMAL_PRECISION) / HOURS_DECIMAL_PRECISION,
+            };
+          })
+          .filter((member) => member.totalHours > 0);
+
+        const totalHours = (teamData.members || []).reduce((total, member) => {
+          if (!member.userId) return total;
+          return total + (hoursByUser.get(String(member.userId)) || 0);
+        }, 0);
+        return {
+          teamId: teamData._id,
+          teamName: teamData.teamName,
+          loggedHours: Math.round(totalHours * HOURS_DECIMAL_PRECISION) / HOURS_DECIMAL_PRECISION,
+          membersHours,
+        };
+      });
+
+      return res.status(200).json(result);
+    } catch (error) {
+      Logger.logException(error);
+      return res.status(500).json({
+        message: 'Error calculating team member hours',
+        error: error.message,
+      });
+    }
   };
 
   const getTeamById = function (req, res) {
@@ -89,6 +246,14 @@ const teamcontroller = function (Team) {
       return;
     }
 
+    // Validated before the duplicate-name lookup, so a malformed request is
+    // rejected without a database round trip.
+    const { error: placementError, updates: placementUpdates } = readPlacementFields(req.body);
+    if (placementError) {
+      res.status(400).send({ error: placementError });
+      return;
+    }
+
     if (await Team.exists({ teamName: req.body.teamName })) {
       res.status(403).send({ error: `Team Name "${req.body.teamName}" already exists` });
       return;
@@ -99,6 +264,7 @@ const teamcontroller = function (Team) {
     newTeam.isActive = req.body.isActive;
     newTeam.createdDatetime = Date.now();
     newTeam.modifiedDatetime = Date.now();
+    Object.assign(newTeam, placementUpdates);
 
     try {
       const result = await newTeam.save();
@@ -144,6 +310,12 @@ const teamcontroller = function (Team) {
 
     const { teamId } = req.params;
 
+    const { error: placementError, updates: placementUpdates } = readPlacementFields(req.body);
+    if (placementError) {
+      res.status(400).send({ error: placementError });
+      return;
+    }
+
     Team.findById(teamId, async (error, record) => {
       if (error || record === null) {
         res.status(400).send('No valid records found');
@@ -159,6 +331,9 @@ const teamcontroller = function (Team) {
       record.teamCode = newTeamCode;
       record.createdDatetime = Date.now();
       record.modifiedDatetime = Date.now();
+      // Only the placement fields the caller actually sent, so a client that
+      // knows nothing about them cannot clear them by omission.
+      Object.assign(record, placementUpdates);
 
       try {
         const savedTeam = await record.save();
@@ -520,7 +695,7 @@ const teamcontroller = function (Team) {
 
       return res.status(200).send(sortedData);
     } catch (error) {
-      console.error('Error in getTeamMembersSkillsAndContact:', error);
+      // console.error('Error in getTeamMembersSkillsAndContact:', error);
       return res.status(500).send({
         message: 'Failed to retrieve team members',
         error: error.message,
@@ -540,6 +715,7 @@ const teamcontroller = function (Team) {
     updateTeamVisibility,
     getAllTeamMembers,
     getTeamMembersSkillsAndContact,
+    getTeamsCommittedHours,
   };
 };
 

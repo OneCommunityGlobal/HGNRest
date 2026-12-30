@@ -5,7 +5,7 @@ class TimeEntryBuilder {
     this.data = [];
   }
 
-  addEntry(userId, dateOfWork, totalHours, isTangible = true, entryType = 'task') {
+  addEntry(userId, dateOfWork, totalHours, isTangible = true, entryType = 'default') {
     this.data.push({
       personId: userId,
       dateOfWork,

@@ -40,6 +40,11 @@ const bmTimeLog = new Schema(
       type: Number, // Total elapsed time in milliseconds
       default: 0,
     },
+    // True when the session ran longer than the maximum and its total was capped.
+    capped: {
+      type: Boolean,
+      default: false,
+    },
     status: {
       type: String,
       enum: ['ongoing', 'paused', 'completed'],
