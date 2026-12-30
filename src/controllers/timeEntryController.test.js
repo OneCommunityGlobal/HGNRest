@@ -711,6 +711,72 @@ describe('Unit Tests: timeEntryController', () => {
       expect(UserProfile.findById).toHaveBeenCalledWith(owner);
       expect(UserProfile.findById).not.toHaveBeenCalledWith(attacker);
     });
+
+    test('403 when non-owner spoofs personId to flip tangibility (uses editTimeEntryToggleTangible, not toggleTangibleTime)', async () => {
+      const attacker = oid();
+      const victim = oid();
+      const req = baseReq();
+      req.body.requestor.requestorId = attacker;
+      req.body.personId = attacker; // spoofed
+      req.body.isTangible = false; // flip true -> false; hours/minutes/notes unchanged
+
+      const entry = {
+        personId: victim,
+        totalSeconds: 3600,
+        isTangible: true,
+        projectId: mongoose.Types.ObjectId(req.body.projectId),
+        taskId: null,
+        dateOfWork: req.body.dateOfWork,
+        notes: 'n2',
+        save: jest.fn().mockResolvedValue({}),
+      };
+      TimeEntry.findById = jest.fn().mockResolvedValue(entry);
+      hasPermission.mockReset();
+      // attacker only holds the "own entries" permission
+      hasPermission.mockImplementation(
+        async (_requestor, permission) => permission === 'toggleTangibleTime',
+      );
+
+      const res = mockRes;
+      await controller.editTimeEntry(req, res);
+      await flush();
+
+      assertResMock(
+        403,
+        { error: 'You do not have permission to edit the time entry isTangible' },
+        undefined,
+        res,
+      );
+      expect(entry.save).not.toHaveBeenCalled();
+    });
+
+    test('owner with only toggleTangibleTime can flip tangibility on own entry', async () => {
+      const req = baseReq(); // requestorId 'u1', personId 'u1'
+      req.body.isTangible = false;
+
+      const entry = {
+        personId: 'u1',
+        totalSeconds: 3600,
+        isTangible: true,
+        projectId: mongoose.Types.ObjectId(req.body.projectId),
+        taskId: null,
+        dateOfWork: req.body.dateOfWork,
+        notes: 'n2',
+        save: jest.fn().mockResolvedValue({}),
+      };
+      TimeEntry.findById = jest.fn().mockResolvedValue(entry);
+      hasPermission.mockReset();
+      hasPermission.mockImplementation(
+        async (_requestor, permission) => permission === 'toggleTangibleTime',
+      );
+      UserProfile.findById.mockResolvedValue(null);
+
+      const res = mockRes;
+      await controller.editTimeEntry(req, res);
+      await flush();
+
+      expect(res.status).not.toHaveBeenCalledWith(403);
+    });
   });
 
   describe('deleteTimeEntry()', () => {
