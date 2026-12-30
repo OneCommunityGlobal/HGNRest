@@ -790,7 +790,6 @@ const timeEntrycontroller = function (TimeEntry) {
     }
 
     const {
-      personId,
       hours: newHours,
       minutes: newMinutes,
       notes: newNotes,
@@ -814,10 +813,11 @@ const timeEntrycontroller = function (TimeEntry) {
       return res.status(400).send({ error });
     }
 
-    const isForAuthUser = personId === req.body.requestor.requestorId;
     const isSameDayTimeEntry =
       moment().tz('America/Los_Angeles').format('YYYY-MM-DD') === newDateOfWork;
-    const isSameDayAuthUserEdit = isForAuthUser && isSameDayTimeEntry;
+    // Resolved only after the stored time entry is fetched
+    let isForAuthUser = false;
+    let isSameDayAuthUserEdit = false;
 
     const session = await mongoose.startSession();
     session.startTransaction();
@@ -846,6 +846,11 @@ const timeEntrycontroller = function (TimeEntry) {
         const error = `No valid records found for ${timeEntryId}`;
         return res.status(400).send({ error });
       }
+
+      isForAuthUser = timeEntry.personId
+        ? timeEntry.personId.toString() === req.body.requestor.requestorId
+        : false;
+      isSameDayAuthUserEdit = isForAuthUser && isSameDayTimeEntry;
 
       const {
         totalSeconds: initialTotalSeconds,
@@ -914,7 +919,7 @@ const timeEntrycontroller = function (TimeEntry) {
       timeEntry.dateOfWork = moment(newDateOfWork).format('YYYY-MM-DD');
 
       // now handle the side effects in task and userprofile if certain fields have changed
-      const userprofile = await UserProfile.findById(personId);
+      const userprofile = await UserProfile.findById(timeEntry.personId);
 
       if (userprofile) {
         if (tangibilityChanged) {
