@@ -62,6 +62,35 @@ describe('getInfringementEmailBody', () => {
     expect(result).toContain('Please complete ALL owed time this week (15 hours)');
   });
 
+  it('uses processUserForBlueSquare shortfall and incremental penalty without double-counting', () => {
+    // 6th blue square: commitment 5, logged 3, last-week shortfall 2, incremental penalty 1.
+    // Next week requirement is commitment + missedHours = 5 + 3 = 8, matching the email total.
+    const infringement = {
+      date: '2026-08-01',
+      description:
+        'System auto-assigned infringement for not meeting weekly volunteer time commitment. You logged 3.00 hours.',
+    };
+
+    const result = getInfringementEmailBody(
+      'Core',
+      'Team',
+      infringement,
+      6,
+      2,
+      1,
+      undefined,
+      baseAdministrativeContent,
+      5,
+    );
+
+    expect(result).toContain('Please complete ALL owed time this week (8 hours)');
+    expect(result).toContain(
+      '5 hours commitment + 2 hours owed for last week + 1 hours owed for this being your <b>6th</b> blue square = 8 hours required for this week.',
+    );
+    expect(result).not.toContain('9 hours required');
+    expect(result).not.toContain('(9 hours)');
+  });
+
   it('does not show negative penalty hours for 2nd blue square (Bear email scenario)', () => {
     const infringement = {
       date: '2026-08-01',

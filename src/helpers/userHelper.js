@@ -621,14 +621,22 @@ const userHelper = function () {
 
     if (timeNotMet && !hasWeeklySummary) {
       if (person.role === 'Core Team') {
-        return `System auto-assigned infringement for two reasons: not meeting weekly volunteer time commitment as well as not submitting a weekly summary. In the week starting ${startStr} and ending ${endStr}, you logged ${loggedStr} hours against a committed effort of ${person.weeklycommittedHours} hours + ${person.missedHours ?? 0} hours owed for last week + ${coreTeamExtraHour} hours owed for this being your ${ordinal} blue square. So you should have completed ${weeklycommittedHours} hours and you completed ${loggedStr} hours.`;
+        return `System auto-assigned infringement for two reasons: not meeting weekly volunteer time commitment as well as not submitting a weekly summary. In the week starting ${startStr} and ending ${endStr}, you logged ${loggedStr} hours against a committed effort of ${person.weeklycommittedHours} hours + ${person.missedHours ?? 0} hours owed for last week. So you should have completed ${weeklycommittedHours} hours and you completed ${loggedStr} hours.${
+          coreTeamExtraHour > 0
+            ? ` Because this is your ${ordinal} blue square, ${coreTeamExtraHour} hour(s) are added to the coming week's requirement.`
+            : ''
+        }`;
       }
       return `System auto-assigned infringement for two reasons: not meeting weekly volunteer time commitment as well as not submitting a weekly summary. For the hours portion, you logged ${loggedStr} hours against a committed effort of ${weeklycommittedHours} hours in the week starting ${startStr} and ending ${endStr}.`;
     }
 
     if (timeNotMet) {
       if (person.role === 'Core Team') {
-        return `System auto-assigned infringement for not meeting weekly volunteer time commitment. In the week starting ${startStr} and ending ${endStr}, you logged ${loggedStr} hours against a committed effort of ${person.weeklycommittedHours} hours + ${person.missedHours ?? 0} hours owed for last week + ${coreTeamExtraHour} hours owed for this being your ${ordinal} blue square. So you should have completed ${weeklycommittedHours} hours and you completed ${loggedStr} hours.`;
+        return `System auto-assigned infringement for not meeting weekly volunteer time commitment. In the week starting ${startStr} and ending ${endStr}, you logged ${loggedStr} hours against a committed effort of ${person.weeklycommittedHours} hours + ${person.missedHours ?? 0} hours owed for last week. So you should have completed ${weeklycommittedHours} hours and you completed ${loggedStr} hours.${
+          coreTeamExtraHour > 0
+            ? ` Because this is your ${ordinal} blue square, ${coreTeamExtraHour} hour(s) are added to the coming week's requirement.`
+            : ''
+        }`;
       }
       return `System auto-assigned infringement for not meeting weekly volunteer time commitment. You logged ${loggedStr} hours against a committed effort of ${weeklycommittedHours} hours in the week starting ${startStr} and ending ${endStr}.`;
     }
@@ -703,13 +711,14 @@ const userHelper = function () {
       }
     }
 
-    const coreTeamExtraHour = Math.max(0, oldInfringements.length + 1 - 5);
-    const weeklycommittedHours =
-      user.weeklycommittedHours +
-      (user.missedHours ?? 0) +
-      (person.role === 'Core Team' ? coreTeamExtraHour : 0);
+    // Last week's requirement is commitment + carryover already stored in missedHours.
+    // Penalty for a 6th+ blue square is applied only after that square is assigned.
+    const weeklycommittedHours = user.weeklycommittedHours + (user.missedHours ?? 0);
     const timeNotMet = timeSpent < weeklycommittedHours;
     const timeRemaining = Math.max(weeklycommittedHours - timeSpent, 0);
+    const newBlueSquareCount = oldInfringements.length + 1;
+    const coreTeamExtraHour =
+      person.role === 'Core Team' && timeRemaining > 0 && newBlueSquareCount > 5 ? 1 : 0;
 
     const updateResult = await userProfile.findByIdAndUpdate(
       personId,
@@ -862,7 +871,7 @@ const userHelper = function () {
 
       const users = await userProfile.find(
         { isActive: true },
-        '_id weeklycommittedHours weeklySummaries missedHours startDate role totalTangibleHrs totalIntangibleHrs',
+        '_id weeklycommittedHours weeklySummaries missedHours startDate role totalTangibleHrs totalIntangibleHrs infringements',
       );
 
       const blueSquareBCCs = await BlueSquareEmailAssignment.find().populate('assignedTo').exec();
@@ -3028,7 +3037,6 @@ const userHelper = function () {
         );
         if (!infringement) continue;
 
-        // Use timeEntries (already imported at top of file)
         const results = await timeEntries.find({
           personId: user._id,
           dateOfWork: { $gte: startStr, $lte: endStr },
@@ -3042,12 +3050,10 @@ const userHelper = function () {
         const activeInfringements = (user.infringements ?? []).filter(
           (inf) => moment(inf.date).diff(cutOffDate) >= 0,
         );
-        const coreTeamExtraHour = Math.max(0, activeInfringements.length - 5);
-        const weeklycommittedHours =
-          (user.weeklycommittedHours || 0) +
-          (user.missedHours || 0) +
-          (user.role === 'Core Team' ? coreTeamExtraHour : 0);
-        const timeRemaining = Math.max(weeklycommittedHours - hoursLogged, 0);
+        const lastWeekRequiredHours = (user.weeklycommittedHours || 0) + (user.missedHours || 0);
+        const timeRemaining = Math.max(lastWeekRequiredHours - hoursLogged, 0);
+        const coreTeamExtraHour =
+          user.role === 'Core Team' && timeRemaining > 0 && activeInfringements.length > 5 ? 1 : 0;
 
         const administrativeContent = {
           startDate: moment(user.startDate).format('M-D-YYYY'),

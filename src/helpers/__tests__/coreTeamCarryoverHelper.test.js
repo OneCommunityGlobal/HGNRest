@@ -60,9 +60,7 @@ const timeEntries = require('../../models/timeentry');
 const timeOffRequest = require('../../models/timeOffRequest');
 const BlueSquareEmailAssignment = require('../../models/BlueSquareEmailAssignment');
 const userHelperFactory = require('../userHelper');
-const {
-  buildCoreTeamMissedHoursAggregation,
-} = require('../coreTeamMissedHoursAggregation');
+const { buildCoreTeamMissedHoursAggregation } = require('../coreTeamMissedHoursAggregation');
 
 const {
   applyMissedHourForCoreTeam,
@@ -156,7 +154,9 @@ describe('Core Team carryover helper coverage', () => {
   describe('assignBlueSquareForTimeNotMet', () => {
     const buildCoreTeamUser = (infringementCount = 0) => {
       const infringements = Array.from({ length: infringementCount }, (_, index) => ({
-        date: moment().subtract(index + 1, 'months').format('YYYY-MM-DD'),
+        date: moment()
+          .subtract(index + 1, 'months')
+          .format('YYYY-MM-DD'),
         description: `infringement ${index + 1}`,
       }));
 
@@ -198,6 +198,54 @@ describe('Core Team carryover helper coverage', () => {
       const emailBody = emailSender.mock.calls[0][2];
       expect(emailBody).toContain('Please complete ALL owed time this week');
       expect(emailBody).not.toContain('-3 hour');
+    });
+
+    it('does not assign a 6th blue square when Core Team logged all committed hours', async () => {
+      laborthisweek.mockResolvedValue([{ timeSpent_hrs: 10 }]);
+      const coreTeamUser = {
+        ...buildCoreTeamUser(5),
+        missedHours: 0,
+      };
+      userProfile.find.mockResolvedValueOnce([coreTeamUser]).mockResolvedValueOnce([]);
+
+      await assignBlueSquareForTimeNotMet();
+
+      const pushedInfringement = userProfile.findByIdAndUpdate.mock.calls.some(
+        ([, update]) => update?.$push?.infringements,
+      );
+      expect(pushedInfringement).toBe(false);
+      expect(emailSender).not.toHaveBeenCalled();
+    });
+
+    it('emails the same 8-hour total the next Sunday check will enforce after a 6th blue square', async () => {
+      laborthisweek.mockResolvedValue([{ timeSpent_hrs: 3 }]);
+      const coreTeamUser = {
+        ...buildCoreTeamUser(5),
+        weeklycommittedHours: 5,
+        missedHours: 0,
+      };
+      userProfile.find.mockResolvedValueOnce([coreTeamUser]).mockResolvedValueOnce([]);
+      userProfile.findByIdAndUpdate.mockResolvedValue({
+        _id: userId,
+        firstName: 'Core',
+        lastName: 'Team',
+        email: 'coreteam@test.com',
+        role: 'Core Team',
+        infringements: Array.from({ length: 6 }, (_, index) => ({
+          date: moment().subtract(index, 'weeks').format('YYYY-MM-DD'),
+          description: 'auto assigned',
+        })),
+        jobTitle: ['Engineer'],
+      });
+
+      await assignBlueSquareForTimeNotMet();
+
+      expect(emailSender).toHaveBeenCalled();
+      const emailBody = emailSender.mock.calls[0][2];
+      expect(emailBody).toContain('Please complete ALL owed time this week (8 hours)');
+      expect(emailBody).toContain(
+        '5 hours commitment + 2 hours owed for last week + 1 hours owed for this being your <b>6th</b> blue square = 8 hours required for this week.',
+      );
     });
 
     it('does not queue email when Core Team user is new and only missed summary', async () => {
@@ -285,7 +333,9 @@ describe('Core Team carryover helper coverage', () => {
 
     it('updates tangible hours by category when category data exists', async () => {
       laborThisWeekByCategory.mockResolvedValue([{ _id: 'Development', timeSpent_hrs: 2 }]);
-      userProfile.findOneAndUpdate.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: userId });
+      userProfile.findOneAndUpdate
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ _id: userId });
 
       const coreTeamUser = buildCoreTeamUser(1);
       userProfile.find.mockResolvedValueOnce([coreTeamUser]).mockResolvedValueOnce([]);
@@ -410,7 +460,7 @@ describe('Core Team carryover helper coverage', () => {
       };
 
       userProfile.find.mockResolvedValue([coreTeamUser]);
-      timeEntries.find.mockResolvedValue([{ totalSeconds: 0 }]);
+      timeEntries.find.mockResolvedValue([{ totalSeconds: 3 * 3600 }]);
 
       await resendBlueSquareEmailsOnlyForLastWeek();
 
@@ -425,6 +475,7 @@ describe('Core Team carryover helper coverage', () => {
       );
       const resendBody = emailSender.mock.calls[0][2];
       expect(resendBody).not.toContain('-3 hour');
+      expect(resendBody).toContain('Please complete ALL owed time this week (8 hours)');
     });
 
     it('uses non-Core Team resend path when time remaining is zero', async () => {

@@ -130,7 +130,8 @@ if (shouldSkipTests) {
         .withWeeklySummary(WEEKLY_SUMMARY)
         .buildAndSave();
 
-      // 6 infringements => 7th incoming adds +2 penalty; required = 10 + 2 = 12
+      // Last week's requirement is commitment + missedHours. Default missedHours is 0,
+      // so logging the 10h commitment meets the requirement even with 6 blue squares.
       await new TimeEntryBuilder()
         .addEntry(user._id, lastWeekStart.clone().add(1, 'day').format('YYYY-MM-DD'), 6)
         .addEntry(user._id, lastWeekStart.clone().add(3, 'days').format('YYYY-MM-DD'), 6)
@@ -203,6 +204,82 @@ if (shouldSkipTests) {
       const updatedUser = await UserProfile.findById(user._id);
       expect(updatedUser.infringements.length).toBe(6);
       expect(updatedUser.missedHours).toBe(3);
+    });
+
+    it('does not assign a 6th blue square when 5 exist and all committed hours are logged', async () => {
+      const user = await new UserBuilder()
+        .withInfringements(5)
+        .withWeeklySummary(WEEKLY_SUMMARY)
+        .buildAndSave();
+
+      await new TimeEntryBuilder()
+        .addEntry(user._id, lastWeekStart.clone().add(1, 'day').format('YYYY-MM-DD'), 10)
+        .buildAndSave();
+
+      await userHelper.assignBlueSquareForTimeNotMet();
+      await userHelper.applyMissedHourForCoreTeam();
+
+      const updatedUser = await UserProfile.findById(user._id);
+      expect(updatedUser.infringements.length).toBe(5);
+      expect(updatedUser.missedHours).toBe(0);
+    });
+
+    it('Tatyana 6th blue square stores missedHours so next week requires 8 hours', async () => {
+      const user = await new UserBuilder()
+        .withCommittedHours(5)
+        .withInfringements(5)
+        .withWeeklySummary(WEEKLY_SUMMARY)
+        .buildAndSave();
+
+      await new TimeEntryBuilder()
+        .addEntry(user._id, lastWeekStart.clone().add(1, 'day').format('YYYY-MM-DD'), 3)
+        .buildAndSave();
+
+      await userHelper.assignBlueSquareForTimeNotMet();
+      await userHelper.applyMissedHourForCoreTeam();
+
+      const updatedUser = await UserProfile.findById(user._id);
+      expect(updatedUser.infringements.length).toBe(6);
+      expect(updatedUser.missedHours).toBe(3);
+      // Next Sunday's check uses commitment + missedHours = 5 + 3 = 8.
+      expect(updatedUser.weeklycommittedHours + updatedUser.missedHours).toBe(8);
+    });
+
+    it('does not assign a 7th blue square when the displayed 8 hours are logged the next week', async () => {
+      const user = await new UserBuilder()
+        .withCommittedHours(5)
+        .withInfringements(5)
+        .withWeeklySummary(WEEKLY_SUMMARY)
+        .buildAndSave();
+
+      await new TimeEntryBuilder()
+        .addEntry(user._id, lastWeekStart.clone().add(1, 'day').format('YYYY-MM-DD'), 3)
+        .buildAndSave();
+
+      await userHelper.assignBlueSquareForTimeNotMet();
+      await userHelper.applyMissedHourForCoreTeam();
+
+      const afterSixth = await UserProfile.findById(user._id);
+      expect(afterSixth.infringements.length).toBe(6);
+      expect(afterSixth.missedHours).toBe(3);
+
+      const nextSunday = moment.tz('2025-11-16 00:10:00', 'America/Los_Angeles');
+      global.Date.now = jest.fn(() => nextSunday.valueOf());
+      const weekTwoLastWeekStart = nextSunday.clone().startOf('week').subtract(1, 'week');
+
+      afterSixth.weeklySummaries[0].summary = WEEKLY_SUMMARY;
+      await afterSixth.save();
+
+      await new TimeEntryBuilder()
+        .addEntry(user._id, weekTwoLastWeekStart.clone().add(1, 'day').format('YYYY-MM-DD'), 8)
+        .buildAndSave();
+
+      await userHelper.assignBlueSquareForTimeNotMet();
+      await userHelper.applyMissedHourForCoreTeam();
+
+      const afterSecondWeek = await UserProfile.findById(user._id);
+      expect(afterSecondWeek.infringements.length).toBe(6);
+      expect(afterSecondWeek.missedHours).toBe(0);
     });
 
     it('Tatyana 7th blue square: prior missed=3, X=5, Z=2, next week total = 12', async () => {
