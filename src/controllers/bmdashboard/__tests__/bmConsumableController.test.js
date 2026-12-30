@@ -1,9 +1,10 @@
-const mongoose = require('mongoose');
-const bmConsumableController = require('../bmConsumableController');
-
 jest.mock('../../../models/bmdashboard/updateHistory', () => ({
   create: jest.fn().mockResolvedValue({}),
 }));
+
+const mongoose = require('mongoose');
+const UpdateHistory = require('../../../models/bmdashboard/updateHistory');
+const bmConsumableController = require('../bmConsumableController');
 
 const flushPromises = () => new Promise(setImmediate);
 
@@ -157,6 +158,112 @@ describe('Building Consumable Controller', () => {
         },
       },
     };
+
+    const submitQuantities = async (stockAvailable, used, wasted) => {
+      const [quantityUsed, qtyUsedLogUnit = 'unit'] = used;
+      const [quantityWasted, qtyWastedLogUnit = 'unit'] = wasted;
+      mockBuildingConsumable.updateOne.mockResolvedValue({});
+      await controller.bmPostConsumableUpdateRecord(
+        {
+          body: {
+            ...mockRequest.body,
+            consumable: { _id: '123', stockBought: stockAvailable, stockUsed: 0, stockWasted: 0 },
+            stockAvailable,
+            quantityUsed,
+            quantityWasted,
+            qtyUsedLogUnit,
+            qtyWastedLogUnit,
+          },
+        },
+        mockResponse,
+      );
+      await flushPromises();
+    };
+
+    it.each([
+      [0.3, [0.1], [0.2], 0.1, 0.2, 0],
+      [0.0003, [0.0003], [0], 0.0003, 0, 0],
+      [7, [100, 'percent'], [0], 7, 0, 0],
+      [0.001, [10, 'percent'], [0], 0.0001, 0, 0.0009],
+      [1.0001, [50, 'percent'], [50, 'percent'], 0.5001, 0.5, 0],
+      [0.0001, [50, 'percent'], [50, 'percent'], 0.0001, 0, 0],
+      [0.0001, [25, 'percent'], [75, 'percent'], 0, 0.0001, 0],
+      [0.0002, [0.0001], [50, 'percent'], 0.0001, 0.0001, 0],
+      [0.0002, [40, 'percent'], [40, 'percent'], 0.0001, 0.0001, 0],
+      [1, [33.33333, 'percent'], [66.66667, 'percent'], 0.3333, 0.6667, 0],
+    ])(
+      'allocates stock %s for Used %j and Wasted %j',
+      async (stock, used, wasted, stockUsed, stockWasted, balance) => {
+        await submitQuantities(stock, used, wasted);
+        expect(mockResponse.status).toHaveBeenCalledWith(200);
+        const change = mockBuildingConsumable.updateOne.mock.calls[0][1];
+        expect(change.$set).toEqual({ stockUsed, stockWasted, stockAvailable: balance });
+        expect(change.$push.updateRecord).toMatchObject({
+          quantityUsed: stockUsed,
+          quantityWasted: stockWasted,
+        });
+        const { changes } = UpdateHistory.create.mock.calls[0][0];
+        expect(changes.stockAvailable).toEqual({ old: stock, new: balance });
+        expect(changes.stockUsed?.new ?? 0).toBe(stockUsed);
+        expect(changes.stockWasted?.new ?? 0).toBe(stockWasted);
+      },
+    );
+
+    it('keeps cumulative totals and the fetched balance consistent after a decimal update', async () => {
+      const consumable = { _id: '123', stockBought: 1, stockUsed: 0.4, stockWasted: 0.3 };
+      mockBuildingConsumable.updateOne.mockResolvedValue({});
+      await controller.bmPostConsumableUpdateRecord(
+        {
+          body: {
+            ...mockRequest.body,
+            consumable,
+            stockAvailable: 0.3,
+            quantityUsed: 0.1,
+            quantityWasted: 0.2,
+          },
+        },
+        mockResponse,
+      );
+      await flushPromises();
+      const change = mockBuildingConsumable.updateOne.mock.calls[0][1];
+      expect(change.$set).toEqual({ stockUsed: 0.5, stockWasted: 0.5, stockAvailable: 0 });
+      expect(change.$push.updateRecord).toMatchObject({ quantityUsed: 0.1, quantityWasted: 0.2 });
+      expect(UpdateHistory.create.mock.calls[0][0].changes).toEqual({
+        stockUsed: { old: 0.4, new: 0.5 },
+        stockWasted: { old: 0.3, new: 0.5 },
+        stockAvailable: { old: 0.3, new: 0 },
+      });
+
+      mockBuildingConsumable.find.mockReturnValue({
+        populate: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockResolvedValue([{ ...consumable, ...change.$set }]),
+      });
+      await controller.fetchBMConsumables({}, mockResponse);
+      await flushPromises();
+      expect(mockResponse.send).toHaveBeenLastCalledWith([{ ...consumable, ...change.$set }]);
+    });
+
+    it.each([
+      [0.3, [0.1], [0.2001], /exceed/i],
+      [0.0002, [0.0001], [51, 'percent'], /exceed/i],
+      [1, [60, 'percent'], [40.0001, 'percent'], /exceed/i],
+      [1, [0.12345], [0], /Used.*4 decimal/i],
+      [1, [0], [1e-7], /Wasted.*4 decimal/i],
+      [0.001, [1, 'percent'], [0], /round to zero/i],
+      [1, [0], [0], /zero/i],
+      [1, [null], [0.1], /number/i],
+      [1, [0.1], [Infinity], /number/i],
+      [1, [NaN], [0.1], /number/i],
+    ])(
+      'rejects stock %s with Used %j and Wasted %j before writes',
+      async (stock, used, wasted, error) => {
+        await submitQuantities(stock, used, wasted);
+        expect(mockResponse.status.mock.calls[0][0]).toBeGreaterThanOrEqual(400);
+        expect(mockResponse.send).toHaveBeenCalledWith({ message: expect.stringMatching(error) });
+        expect(mockBuildingConsumable.updateOne).not.toHaveBeenCalled();
+        expect(UpdateHistory.create).not.toHaveBeenCalled();
+      },
+    );
 
     it('should update consumable records successfully', async () => {
       mockBuildingConsumable.updateOne.mockResolvedValue({});

@@ -1,13 +1,16 @@
 const mongoose = require('mongoose');
 const UpdateHistory = require('../../models/bmdashboard/updateHistory');
+const calculateConsumableUpdate = require('../../utilities/consumableQuantities');
 
 const AVAILABLE_DECIMALS = 4;
 
 // Available is always Bought - Used - Wasted (can be negative if Used exceeds Bought)
-const calculateAvailable = (stockBought, stockUsed, stockWasted) =>
-  Number.parseFloat(
+const calculateAvailable = (stockBought, stockUsed, stockWasted) => {
+  const balance = Number.parseFloat(
     ((stockBought || 0) - (stockUsed || 0) - (stockWasted || 0)).toFixed(AVAILABLE_DECIMALS),
   );
+  return balance === 0 ? 0 : balance; // Normalize negative zero after exact depletion.
+};
 
 const bmConsumableController = function (BuildingConsumable) {
   const fetchBMConsumables = async (req, res) => {
@@ -98,43 +101,17 @@ const bmConsumableController = function (BuildingConsumable) {
   };
 
   const bmPostConsumableUpdateRecord = function (req, res) {
-    const {
-      quantityUsed,
-      quantityWasted,
-      qtyUsedLogUnit,
-      qtyWastedLogUnit,
-      reasonWastage,
-      usedBy,
-      stockAvailable,
-      consumable,
-    } = req.body;
-    let unitsUsed = quantityUsed;
-    let unitsWasted = quantityWasted;
+    const { reasonWastage, usedBy, stockAvailable, consumable } = req.body;
+    const result = calculateConsumableUpdate(req.body);
+    const message = result.usedError || result.wastedError || result.error;
+    if (message) return res.status(500).send({ message });
 
-    if (quantityUsed >= 0 && qtyUsedLogUnit === 'percent') {
-      unitsUsed = (stockAvailable / 100) * quantityUsed;
-    }
-    if (quantityWasted >= 0 && qtyWastedLogUnit === 'percent') {
-      unitsWasted = (stockAvailable / 100) * quantityWasted;
-    }
-    if (
-      unitsUsed > stockAvailable ||
-      unitsWasted > stockAvailable ||
-      unitsUsed + unitsWasted > stockAvailable
-    ) {
-      return res.status(500).send({
-        message:
-          'Please check the used and wasted stock values. Either individual values or their sum exceeds the total stock available.',
-      });
-    }
-    if (unitsUsed < 0 || unitsWasted < 0) {
-      return res.status(500).send({
-        message: 'Please check the used and wasted stock values. Negative numbers are invalid.',
-      });
-    }
+    const { unitsUsed, unitsWasted } = result;
 
-    const newStockUsed = parseFloat((consumable.stockUsed + unitsUsed).toFixed(4));
-    const newStockWasted = parseFloat((consumable.stockWasted + unitsWasted).toFixed(4));
+    const newStockUsed = parseFloat((consumable.stockUsed + unitsUsed).toFixed(AVAILABLE_DECIMALS));
+    const newStockWasted = parseFloat(
+      (consumable.stockWasted + unitsWasted).toFixed(AVAILABLE_DECIMALS),
+    );
     const newAvailable = calculateAvailable(consumable.stockBought, newStockUsed, newStockWasted);
 
     BuildingConsumable.updateOne(
