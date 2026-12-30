@@ -1,5 +1,7 @@
 const mongoose = require('mongoose');
 const InjuryOverTime = require('../../models/bmdashboard/buildingInjuryOverTime');
+const formInjuryPipeline = require('../../utilities/formInjuryPipeline');
+const buildingProject = require('../../models/bmdashboard/buildingProject');
 
 const parseCommaSeparatedValues = (value, mapper = (item) => item) =>
   value
@@ -47,6 +49,7 @@ exports.getInjuryOverTime = async (req, res) => {
 
     const injuries = await InjuryOverTime.aggregate([
       { $match: query },
+      formInjuryPipeline(query),
       {
         $group: {
           _id: {
@@ -86,7 +89,21 @@ exports.getInjuryOverTime = async (req, res) => {
       },
     ]);
 
-    res.status(200).json(injuries);
+    const projectIdsWithInjuries = [...new Set(injuries.map((row) => String(row.projectId)))];
+
+    const projects = await buildingProject
+      .find({ _id: { $in: projectIdsWithInjuries } })
+      .select('name')
+      .lean();
+
+    const projectNames = new Map(projects.map((project) => [String(project._id), project.name]));
+
+    res.status(200).json(
+      injuries.map((row) => ({
+        ...row,
+        projectName: projectNames.get(String(row.projectId)) || null,
+      })),
+    );
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Internal server error' });

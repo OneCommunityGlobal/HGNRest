@@ -1,3 +1,6 @@
+jest.mock('../../../models/bmdashboard/injujrySeverity', () => ({
+  distinct: jest.fn().mockResolvedValue([]),
+}));
 jest.mock('../../../models/bmdashboard/buildingInjury', () => ({
   aggregate: jest.fn(),
   distinct: jest.fn(),
@@ -5,6 +8,7 @@ jest.mock('../../../models/bmdashboard/buildingInjury', () => ({
 }));
 
 const mongoose = require('mongoose');
+const FormInjury = require('../../../models/bmdashboard/injujrySeverity');
 const InjuryCategory = require('../../../models/bmdashboard/buildingInjury');
 const {
   getInjuryTrendData,
@@ -145,7 +149,7 @@ describe('injuryCategoryController', () => {
       const matchStage = InjuryCategory.aggregate.mock.calls[0][0][0].$match;
       expect(matchStage.date.$gte).toEqual(new Date('2025-01-01T00:00:00.000Z'));
       // ISO end dates keep $lte from buildMatch until getInjuryTrendData rewrites bounds;
-      // rewrite uses $lt from match when present — for ISO-only end, $lte is set then
+      // rewrite uses $lt from match when present â€” for ISO-only end, $lte is set then
       // replaced by default endExclusive when $lt is absent.
       expect(matchStage.date.$lt).toBeInstanceOf(Date);
       expect(res.status).toHaveBeenCalledWith(200);
@@ -423,6 +427,27 @@ describe('injuryCategoryController', () => {
     });
   });
 
+  it('includes form-submitted injury types without duplicates', async () => {
+    InjuryCategory.distinct.mockResolvedValue(['Fall', 'Cut']);
+    FormInjury.distinct.mockResolvedValueOnce(['Cut', 'Burn']);
+    const res = makeRes();
+
+    await getUniqueInjuryTypes({}, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(['Burn', 'Cut', 'Fall']);
+  });
+
+  it('includes normalized form-submitted severities', async () => {
+    InjuryCategory.distinct.mockResolvedValue(['Medium']);
+    FormInjury.distinct.mockResolvedValueOnce(['Minor', 'Major', 'Critical']);
+    const res = makeRes();
+
+    await getUniqueSeverities({}, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(['Low', 'Medium', 'Serious']);
+  });
   describe('supporting endpoints', () => {
     it('getUniqueSeverities returns sorted non-empty values', async () => {
       InjuryCategory.distinct.mockResolvedValue(['Medium', null, 'Serious', '']);

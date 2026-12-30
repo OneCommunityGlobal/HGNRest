@@ -1,3 +1,10 @@
+jest.mock('../../../models/bmdashboard/buildingProject', () => ({
+  find: jest.fn().mockReturnValue({
+    select: jest.fn().mockReturnValue({
+      lean: jest.fn().mockResolvedValue([{ _id: 'p1', name: 'Building 1' }]),
+    }),
+  }),
+}));
 jest.mock('../../../models/bmdashboard/buildingInjuryOverTime', () => ({
   aggregate: jest.fn(),
 }));
@@ -14,6 +21,17 @@ const createRes = () => {
 };
 
 const getMatch = () => InjuryOverTime.aggregate.mock.calls[0][0][0].$match;
+
+it('preserves injuries when the project name cannot be resolved', async () => {
+  const data = [{ projectId: 'unknown-project', severity: 'Minor', count: 1 }];
+  InjuryOverTime.aggregate.mockResolvedValue(data);
+  const res = createRes();
+
+  await getInjuryOverTime({ query: {} }, res);
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(res.json).toHaveBeenCalledWith([{ ...data[0], projectName: null }]);
+});
 
 describe('injuryOverTimeController - getInjuryOverTime', () => {
   let consoleErrorSpy;
@@ -36,10 +54,22 @@ describe('injuryOverTimeController - getInjuryOverTime', () => {
 
     expect(getMatch()).toEqual({});
     const pipeline = InjuryOverTime.aggregate.mock.calls[0][0];
-    expect(pipeline).toHaveLength(4);
-    expect(pipeline[1].$group.count).toEqual({ $sum: '$count' });
+    expect(pipeline).toHaveLength(5);
+    expect(pipeline[1].$unionWith).toEqual({
+      coll: 'injurySeverity',
+      pipeline: [
+        {
+          $match: {
+            description: { $type: 'string', $ne: '' },
+            workerCategory: { $type: 'string', $ne: '' },
+          },
+        },
+        { $match: {} },
+      ],
+    });
+    expect(pipeline[2].$group.count).toEqual({ $sum: '$count' });
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith(data);
+    expect(res.json).toHaveBeenCalledWith([{ ...data[0], projectName: 'Building 1' }]);
   });
 
   it('filters by valid projectIds, trimming spaces and ignoring empty values', async () => {
@@ -110,6 +140,35 @@ describe('injuryOverTimeController - getInjuryOverTime', () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
+  it('applies the same filters to form-submitted injuries', async () => {
+    InjuryOverTime.aggregate.mockResolvedValue([]);
+
+    const res = createRes();
+
+    await getInjuryOverTime(
+      {
+        query: {
+          projectIds: new mongoose.Types.ObjectId().toString(),
+          startDate: '2026-12-01',
+          endDate: '2026-12-31',
+          types: 'Cut',
+          departments: 'Carpentry',
+          severities: 'Minor',
+        },
+      },
+      res,
+    );
+
+    const pipeline = InjuryOverTime.aggregate.mock.calls[0][0];
+    expect(pipeline[1].$unionWith.pipeline[0].$match).toEqual({
+      description: { $type: 'string', $ne: '' },
+      workerCategory: { $type: 'string', $ne: '' },
+    });
+
+    expect(pipeline[1].$unionWith.pipeline[1].$match).toEqual(pipeline[0].$match);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
   it('returns 500 when the aggregation fails', async () => {
     const error = new Error('Database down');
     InjuryOverTime.aggregate.mockRejectedValue(error);
