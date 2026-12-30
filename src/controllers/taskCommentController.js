@@ -24,7 +24,8 @@ const hasRole = (requestor, allowedRoles) =>
 const findTaskByTaskId = async (taskId) => {
   let task;
   try {
-    task = await StudentTask.findOne({ taskId });
+    // String(): request values are always used as plain text in queries
+    task = await StudentTask.findOne({ taskId: String(taskId) });
   } catch (err) {
     // An id that isn't a valid ObjectId (e.g. a sample task "1") can't match any task;
     // Mongoose throws a CastError for it, which should be a 404, not a server error
@@ -74,7 +75,7 @@ exports.postStudentComments = async (req, res) => {
       return res.status(403).json({ message: 'Only students can access this data' });
     }
 
-    if (!commentText || commentText.trim() === '') {
+    if (typeof commentText !== 'string' || commentText.trim() === '') {
       return res.status(400).json({ message: 'commentText cannot be empty' });
     }
 
@@ -84,8 +85,8 @@ exports.postStudentComments = async (req, res) => {
     }
 
     const comment = await TaskComment.create({
-      taskId,
-      userId: requestor.requestorId,
+      taskId: String(taskId),
+      userId: String(requestor.requestorId),
       commentText,
     });
 
@@ -126,9 +127,9 @@ const getStudentComments = (allowedRoles, scopeToOwnUser) => async (req, res) =>
     }
 
     const filter = {
-      taskId,
+      taskId: String(taskId),
       isDeleted: false,
-      ...(scopeToOwnUser && { userId: requestor.requestorId }),
+      ...(scopeToOwnUser && { userId: String(requestor.requestorId) }),
     };
 
     const comments = await getComments(filter);
@@ -159,7 +160,16 @@ exports.deleteStudentComment = async (req, res) => {
       return res.status(403).json({ message: 'Only students can access this data' });
     }
 
-    const comment = await TaskComment.findOne({ _id: commentId, taskId });
+    let comment;
+    try {
+      comment = await TaskComment.findOne({ _id: String(commentId), taskId: String(taskId) });
+    } catch (err) {
+      // A comment id that isn't a valid ObjectId makes Mongoose throw a CastError
+      if (err.name === 'CastError') {
+        return res.status(400).json({ message: 'Invalid comment id' });
+      }
+      throw err;
+    }
     if (!comment) {
       return res.status(404).json({ message: 'Comment does not exist' });
     }

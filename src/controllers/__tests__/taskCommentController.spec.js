@@ -333,4 +333,31 @@ describe('deleteStudentComment', () => {
 
     expect(res.status).not.toHaveBeenCalledWith(403);
   });
+
+  test('returns 400 when commentText is not text', async () => {
+    StudentTask.findOne.mockResolvedValue({ taskId: 'task-1' });
+    const req = {
+      params: { taskId: 'task-1' },
+      body: { commentText: 42, requestor: studentRequestor },
+    };
+    const res = mockRes();
+
+    await controller.postStudentComments(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  test('returns 400 when the comment id is not a valid ObjectId', async () => {
+    const castError = Object.assign(new Error('Cast to ObjectId failed'), { name: 'CastError' });
+    TaskComment.findOne.mockRejectedValue(castError);
+    const req = {
+      params: { taskId: 'task-1', commentId: 'not-an-id' },
+      body: { requestor: studentRequestor },
+    };
+    const res = mockRes();
+
+    await controller.deleteStudentComment(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
 });
