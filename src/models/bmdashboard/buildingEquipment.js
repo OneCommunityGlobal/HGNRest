@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const equipmentUpdateRecordFields = require('./equipmentUpdateRecordFields');
 
 const { Schema } = mongoose;
 
@@ -29,9 +30,7 @@ const buildingEquipment = new Schema({
     {
       // track tool condition updates
       _id: false,
-      date: { type: Date, default: Date.now },
-      createdBy: { type: mongoose.SchemaTypes.ObjectId, ref: 'userProfile' },
-      condition: { type: String, enum: ['Good', 'Needs Repair', 'Out of Order'] },
+      ...equipmentUpdateRecordFields(),
       imageUrl: { type: String },
     },
   ],

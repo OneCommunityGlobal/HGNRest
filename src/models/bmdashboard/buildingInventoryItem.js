@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const equipmentUpdateRecordFields = require('./equipmentUpdateRecordFields');
 
 //-----------------------
 // BASE INVENTORY SCHEMAS
@@ -112,9 +113,8 @@ const largeItemBaseSchema = mongoose.Schema({
   updateRecord: [
     {
       // track tool condition updates
-      date: { type: Date, default: Date.now },
-      createdBy: { type: mongoose.SchemaTypes.ObjectId, ref: 'userProfile' },
-      condition: { type: String, enum: ['Good', 'Needs Repair', 'Out of Order'] },
+      ...equipmentUpdateRecordFields(),
+      imageUrl: String,
     },
   ],
   logRecord: [
