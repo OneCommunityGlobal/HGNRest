@@ -32,11 +32,17 @@ jest.mock('../startup/logger', () => ({
 jest.mock('../services/bmdashboard/costAggregationService', () => ({
   runCostAggregation: jest.fn(),
 }));
+jest.mock('../services/bmdashboard/materialPurchaseCostService', () => ({
+  getMaterialPurchaseCostByProject: jest.fn().mockResolvedValue([]),
+}));
 
 const Cost = require('../models/costs');
 const BuildingProject = require('../models/bmdashboard/buildingProject');
 const logger = require('../startup/logger');
 const { runCostAggregation } = require('../services/bmdashboard/costAggregationService');
+const {
+  getMaterialPurchaseCostByProject,
+} = require('../services/bmdashboard/materialPurchaseCostService');
 const costsController = require('./costsController');
 
 const cache = mockCache;
@@ -190,6 +196,10 @@ describe('costsController', () => {
         { category: 'Total Cost of Labor', amount: 500 },
         { category: 'Total Cost of Materials', amount: 300 },
       ]);
+      // Materials now comes from approved purchases instead of cost entries
+      getMaterialPurchaseCostByProject.mockResolvedValueOnce([
+        { project: VALID_OID, totalCost: 300 },
+      ]);
       const { res } = await callController(controller.getCostBreakdown, { query: {} });
       expect(res.status).toHaveBeenCalledWith(200);
       const response = res.json.mock.calls[0][0];
@@ -312,9 +322,9 @@ describe('costsController', () => {
     test('A.extra — a project stored as text and as an id is listed once', async () => {
       setupBreakdownNoCache(
         [
-          { _id: { category: 'Total Cost of Materials', projectId: VALID_OID }, amount: 50 },
+          { _id: { category: 'Total Cost of Equipment', projectId: VALID_OID }, amount: 50 },
           {
-            _id: { category: 'Total Cost of Materials', projectId: { toString: () => VALID_OID } },
+            _id: { category: 'Total Cost of Equipment', projectId: { toString: () => VALID_OID } },
             amount: 25,
           },
         ],
@@ -324,11 +334,40 @@ describe('costsController', () => {
         query: { categoryDetail: 'true' },
       });
 
+      const equipment = res.json.mock.calls[0][0].breakdown.find(
+        (b) => b.category === 'Total Cost of Equipment',
+      );
+      expect(equipment.projectBreakdown).toEqual([
+        { projectId: VALID_OID, projectName: 'Building 3', amount: 75, percentage: 100 },
+      ]);
+    });
+
+    test('A.extra — Materials detail lists each project from approved purchases', async () => {
+      setupBreakdownNoCache([]);
+      getMaterialPurchaseCostByProject.mockResolvedValueOnce([
+        { project: VALID_OID, totalCost: 300 },
+        { project: VALID_OID_2, totalCost: 100 },
+      ]);
+      BuildingProject.find.mockReturnValueOnce({
+        select: () => ({
+          lean: () =>
+            Promise.resolve([
+              { _id: VALID_OID, name: 'Project Alpha' },
+              { _id: VALID_OID_2, name: 'Project Beta' },
+            ]),
+        }),
+      });
+      const { res } = await callController(controller.getCostBreakdown, {
+        query: { categoryDetail: 'true' },
+      });
+      expect(res.status).toHaveBeenCalledWith(200);
       const materials = res.json.mock.calls[0][0].breakdown.find(
         (b) => b.category === 'Total Cost of Materials',
       );
+      expect(materials.amount).toBe(400);
       expect(materials.projectBreakdown).toEqual([
-        { projectId: VALID_OID, projectName: 'Building 3', amount: 75, percentage: 100 },
+        { projectId: VALID_OID, projectName: 'Project Alpha', amount: 300, percentage: 75 },
+        { projectId: VALID_OID_2, projectName: 'Project Beta', amount: 100, percentage: 25 },
       ]);
     });
 

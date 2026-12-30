@@ -4,16 +4,30 @@ const Project = require('../models/project');
 const cache = require('../utilities/nodeCache')();
 const logger = require('../startup/logger');
 
+// Query params arrive as text: use the fallback when the value is not a number.
+const toInteger = (value, fallback) => {
+  const number = Number.parseInt(value, 10);
+  return Number.isNaN(number) ? fallback : number;
+};
+
+const clearTagCaches = (projectId) => {
+  cache.clearByPrefix(`frequent_tags:${projectId}:`);
+  cache.clearByPrefix('frequent_tags:all:');
+  cache.clearByPrefix(`tags_project:${projectId}:`);
+  // These keys start with the search text, so they can't be cleared for one project only.
+  cache.clearByPrefix('tag_suggestions:');
+};
+
 const tagController = function () {
   /**
    * Get most frequently used tags with optional filtering
    */
   const getFrequentTags = async function (req, res) {
     try {
-      const { projectId, startDate, endDate, limit = 20 } = req.query;
+      const { projectId, startDate, endDate, limit } = req.query;
 
       // Validate the limit parameter
-      const limitNumber = Math.max(1, Math.min(100, parseInt(limit, 10)));
+      const limitNumber = Math.max(1, Math.min(100, toInteger(limit, 20)));
 
       // Create cache key based on query parameters
       const cacheKey = `frequent_tags:${projectId || 'all'}:${startDate || ''}:${endDate || ''}:${limitNumber}`;
@@ -58,7 +72,7 @@ const tagController = function () {
             frequency: 1,
           },
         },
-        { $sort: { frequency: -1, tagName: 1 } },
+        { $sort: { frequency: -1, tag: 1 } },
         { $limit: limitNumber },
       ]);
 
@@ -85,11 +99,11 @@ const tagController = function () {
   const getTagsByProject = async function (req, res) {
     try {
       const { projectId } = req.params;
-      const { page = 1, limit = 20 } = req.query;
+      const { page, limit } = req.query;
 
       // Validate pagination parameters
-      const pageNumber = Math.max(1, parseInt(page, 10));
-      const limitNumber = Math.max(1, Math.min(100, parseInt(limit, 10)));
+      const pageNumber = Math.max(1, toInteger(page, 1));
+      const limitNumber = Math.max(1, Math.min(100, toInteger(limit, 20)));
 
       // Create cache key
       const cacheKey = `tags_project:${projectId}:${pageNumber}:${limitNumber}`;
@@ -173,11 +187,7 @@ const tagController = function () {
         { new: true, upsert: true },
       );
 
-      // Invalidate related cache entries
-      cache.removeCache(`frequent_tags:${projectId}*`);
-      cache.removeCache(`frequent_tags:all*`);
-      cache.removeCache(`tags_project:${projectId}*`);
-      cache.removeCache(`tag_suggestions:*${projectId}*`);
+      clearTagCaches(projectId);
 
       res.status(200).json(result);
     } catch (error) {
@@ -288,11 +298,7 @@ const tagController = function () {
       // Delete the tag
       await tag.remove();
 
-      // Invalidate caches
-      cache.removeCache(`frequent_tags:${tag.projectId}*`);
-      cache.removeCache(`frequent_tags:all*`);
-      cache.removeCache(`tags_project:${tag.projectId}*`);
-      cache.removeCache(`tag_suggestions:*${tag.projectId}*`);
+      clearTagCaches(tag.projectId);
 
       res.status(200).json({ message: 'Tag deleted successfully' });
     } catch (error) {

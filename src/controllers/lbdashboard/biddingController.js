@@ -1,30 +1,13 @@
 const mongoose = require('mongoose');
+const buildPagedVillageQuery = require('./pagedVillageQuery');
 // const { fetchImagesFromAzureBlobStorage, saveImagestoAzureBlobStorage } = require('../../utilities/AzureBlobImages');
 // const userProfile = require('../../models/userProfile');
 
 const biddingController = (Bidding) => {
   const getBidListings = async (req, res) => {
     try {
-      const page = req.headers.page || 1;
-      const size = req.headers.size || 10;
-      const { village } = req.headers;
-
-      const pageNum = parseInt(page, 10);
-      const sizeNum = parseInt(size, 10);
-
-      if (Number.isNaN(pageNum)) return res.status(400).json({ error: 'Invalid page number' });
-      if (Number.isNaN(sizeNum) || sizeNum < 1 || sizeNum > 100) {
-        return res.status(400).json({ error: 'Invalid page size (1-100)' });
-      }
-
-      const skip = (pageNum - 1) * sizeNum;
-      const query = {};
-      if (village) {
-        if (!mongoose.Types.ObjectId.isValid(village)) {
-          return res.status(400).json({ error: 'Invalid village id' });
-        }
-        query.village = mongoose.Types.ObjectId(village);
-      }
+      const { pageNum, sizeNum, skip, query, error: queryError } = await buildPagedVillageQuery(req);
+      if (queryError) return res.status(400).json({ error: queryError });
 
       const total = await Bidding.countDocuments(query);
       const totalPages = Math.ceil(total / sizeNum);

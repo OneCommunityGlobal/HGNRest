@@ -23,22 +23,22 @@ const listOverviewController = function () {
         return res.status(400).json({ message: "Couldn't find listing for the given listingId" });
       }
       // fetch village level amenities
-      const villageName = listing.village;
-      const villageAmenities = await village
-        .findOne({ name: villageName })
-        .select('-_id -__v -name');
-      if (!villageAmenities) {
-        return res
-          .status(400)
-          .json({ message: "Couldn't find village amenities for the given listingId" });
-      }
+      // village is a reference to the village's _id, but some older listings store its name.
+      // A listing without a matching village still loads, with no village amenities.
+      const villageQuery =
+        listing.village instanceof mongoose.Types.ObjectId
+          ? { _id: listing.village }
+          : { name: listing.village };
+      const listingVillage = listing.village
+        ? await village.findOne(villageQuery).select('amenities')
+        : null;
       // prepare response
       const response = {
         listingId: listing._id,
         title: listing.title,
         images: listing.images,
         unitAmenities: listing.amenities,
-        villageAmenities: villageAmenities.amenities,
+        villageAmenities: listingVillage?.amenities || [],
         price: listing.price,
       };
       return res.status(200).json(response);

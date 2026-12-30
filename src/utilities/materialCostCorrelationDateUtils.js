@@ -80,17 +80,17 @@ function parseDateInput(dateInput) {
     throwDateParseError('Empty date string provided.', dateInput);
   }
 
-  // Try native Date.parse() first (handles ISO strings well)
-  const isoDate = tryParseIsoFormat(trimmedInput);
-  if (isoDate) return isoDate;
-
-  // Try MM-DD-YYYY format (with dashes)
+  // Try MM-DD-YYYY / MM/DD/YYYY before Date.parse(): V8 accepts these natively but
+  // parses them as local midnight, which shifts the UTC day in non-UTC timezones.
   const dashDate = tryParseDelimitedDate(trimmedInput, /^(\d{1,2})-(\d{1,2})-(\d{4})$/);
   if (dashDate) return dashDate;
 
-  // Try MM/DD/YYYY format (with slashes)
   const slashDate = tryParseDelimitedDate(trimmedInput, /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (slashDate) return slashDate;
+
+  // Native Date.parse() for ISO strings (YYYY-MM-DD is treated as UTC)
+  const isoDate = tryParseIsoFormat(trimmedInput);
+  if (isoDate) return isoDate;
 
   // All parsing attempts failed
   return throwDateParseError(

@@ -1,6 +1,7 @@
 /* eslint-disable no-restricted-syntax */
 /* eslint-disable radix */
 const mongoose = require('mongoose');
+const moment = require('moment-timezone');
 const WBS = require('../models/wbs');
 const Project = require('../models/project');
 const UserProfile = require('../models/userProfile');
@@ -797,6 +798,36 @@ const taskController = function (Task) {
     });
   };
 
+  // Only increases count: lowering the estimate is not extra time granted on the task.
+  const estimatedHoursIncreased = (oldTask, body) => {
+    if (!oldTask || body.estimatedHours === undefined || body.estimatedHours === null) {
+      return false;
+    }
+    const next = Number(body.estimatedHours);
+    return Number.isFinite(next) && next > Number(oldTask.estimatedHours || 0);
+  };
+
+  // Jae 12/07: extra hours mean more work is coming, so a check mark (done) goes back to green.
+  // The new progress is the green box's baseline for the next 50/75/90/100% threshold.
+  const reopenDoneFollowUps = async (taskId, updatedTask) => {
+    try {
+      const task = updatedTask?.toObject?.() ?? updatedTask ?? {};
+      const progress = Number(((task.hoursLogged / task.estimatedHours) * 100).toFixed(2)) || 0;
+      await followUp.updateMany(
+        { taskId, markedComplete: true },
+        {
+          $set: {
+            markedComplete: false,
+            acknowledgedPercentage: null,
+            followUpPercentageDeadline: progress,
+          },
+        },
+      );
+    } catch (err) {
+      logger.logException(err);
+    }
+  };
+
   const updateTask = async (req, res) => {
     if (
       !(await hasPermission(req.body.requestor, 'updateTask')) &&
@@ -900,11 +931,16 @@ const taskController = function (Task) {
         delete req.body.createdBy;
       }
 
-      Task.findOneAndUpdate(
-        { _id: taskId },
-        { ...req.body, modifiedDatetime: Date.now() },
-        { new: true, runValidators: true },
-      )
+      // deadlineCount is the "times estimated hours changed" number on Dashboard > Tasks
+      // (seeNumberOfTimesTimeAdded). The server owns it; clients cannot set it directly.
+      delete req.body.deadlineCount;
+      const taskUpdate = { ...req.body, modifiedDatetime: Date.now() };
+      if (estimatedHoursIncreased(oldTask, req.body)) {
+        // Not $inc: some stored tasks have deadlineCount: null, and $inc on null fails.
+        taskUpdate.deadlineCount = (Number(oldTask.deadlineCount) || 0) + 1;
+      }
+
+      Task.findOneAndUpdate({ _id: taskId }, taskUpdate, { new: true, runValidators: true })
         .then(async (updatedTask) => {
           // Ensure WBS and Project modifiedDatetime are updated and awaited so tests observe the calls
           try {
@@ -928,6 +964,10 @@ const taskController = function (Task) {
             }
           } catch (err) {
             logger.logException(err);
+          }
+
+          if (estimatedHoursIncreased(oldTask, req.body)) {
+            await reopenDoneFollowUps(taskId, updatedTask);
           }
 
           console.log('DEBUG: logging check', {
@@ -1585,6 +1625,35 @@ const taskController = function (Task) {
     }
   };
 
+  // Deadline Administration > "Extensions Granted This Week". An extension is one increase of a
+  // task's estimated hours, read from the change log. The week is Sunday to Saturday, Pacific Time.
+  const getExtensionsThisWeek = async (req, res) => {
+    try {
+      const { requestor } = req.body;
+      const canView =
+        ['Administrator', 'Owner', 'Core Team'].includes(requestor?.role) ||
+        (await hasPermission(requestor, 'viewAndInteractWithTaskDeadlinesBoxes'));
+      if (!canView) {
+        return res.status(403).send({ error: 'You are not authorized to view task extensions.' });
+      }
+
+      const now = moment().tz('America/Los_Angeles');
+      const weekStart = now.clone().startOf('week').toDate();
+      const weekEnd = now.clone().endOf('week').toDate();
+      const count = await TaskChangeLog.countDocuments({
+        changeType: 'hours_change',
+        field: 'estimatedHours',
+        timestamp: { $gte: weekStart, $lte: weekEnd },
+        $expr: { $gt: ['$newValue', '$oldValue'] },
+      });
+
+      return res.status(200).send({ count, weekStart, weekEnd });
+    } catch (error) {
+      logger.logException(error);
+      return res.status(500).send({ error: 'Could not count task extensions.' });
+    }
+  };
+
   return {
     postTask,
     getTasks,
@@ -1609,6 +1678,7 @@ const taskController = function (Task) {
     getUserTaskChangeLogs,
     getResolvedTasks,
     replicateTasks,
+    getExtensionsThisWeek,
   };
 };
 
