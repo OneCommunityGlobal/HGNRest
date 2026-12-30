@@ -30,12 +30,16 @@ jest.mock('../../models/laborCost', () => ({
 jest.mock('../../models/projectStatus', () => ({
   aggregate: jest.fn(),
 }));
+jest.mock('../../models/bmdashboard/buildingIssue', () => ({
+  countDocuments: jest.fn(),
+}));
 
 const BuildingMaterial = require('../../models/bmdashboard/buildingMaterial');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const BuildingTimeLog = require('../../models/bmdashboard/buildingTimeLogger');
 const LaborCost = require('../../models/laborCost');
 const ProjectStatus = require('../../models/projectStatus');
+const BuildingIssue = require('../../models/bmdashboard/buildingIssue');
 const {
   COMPARISON_TYPES,
   calculatePercentageChange,
@@ -62,6 +66,7 @@ function mockAggregates({
   availableRows = [{ materialAvailable: 50 }],
   laborRows = [{ totalLaborCost: 75 }],
   laborHourRows = [{ totalElapsedTime: 10 * HOUR_MS }],
+  openIssues = 3,
 } = {}) {
   ProjectStatus.aggregate.mockResolvedValueOnce(statusRows);
   BuildingMaterial.aggregate
@@ -70,6 +75,7 @@ function mockAggregates({
     .mockResolvedValueOnce(availableRows);
   LaborCost.aggregate.mockResolvedValueOnce(laborRows);
   BuildingTimeLog.aggregate.mockResolvedValueOnce(laborHourRows);
+  BuildingIssue.countDocuments.mockResolvedValueOnce(openIssues);
 }
 
 const ZERO_ROWS = {
@@ -78,6 +84,7 @@ const ZERO_ROWS = {
   purchaseRows: [{ totalMaterialCost: 0 }],
   laborRows: [{ totalLaborCost: 0 }],
   laborHourRows: [{ totalElapsedTime: 0 }],
+  openIssues: 0,
 };
 
 const EMPTY_PERIOD_ROWS = {
@@ -143,6 +150,15 @@ describe('weeklyProjectSummaryService', () => {
     expect(result.current.metrics.totalMaterialCost.value).toBe(100);
     expect(result.current.metrics.totalMaterialUsed.value).toBe(20);
     expect(result.current.metrics.materialWasted.value).toBe(5);
+    expect(result.current.metrics.openIssues).toMatchObject({
+      value: 3,
+      comparisonType: COMPARISON_TYPES.PERIOD_COMPARABLE,
+    });
+    const openIssuesQuery = BuildingIssue.countDocuments.mock.calls[0][0];
+    expect(openIssuesQuery).toEqual({
+      issueDate: { $lte: expect.any(Date) },
+      $or: [{ status: 'open' }, { closedDate: { $gt: expect.any(Date) } }],
+    });
     expect(result.current.metrics.totalLaborCost.value).toBe(75);
     expect(result.current.metrics.totalLaborHoursInvested).toMatchObject({
       value: 10,
@@ -154,6 +170,22 @@ describe('weeklyProjectSummaryService', () => {
     expect(JSON.stringify(result)).not.toContain('18.4');
   });
 
+  test('counts open issues only for the selected project', async () => {
+    mockProject();
+    mockAggregates({ openIssues: 2 });
+
+    const result = await getWeeklyProjectSummaryProjectStatus({
+      projectId: VALID_PROJECT_ID,
+      startDate: CURRENT_START,
+      endDate: CURRENT_END,
+    });
+
+    expect(result.current.metrics.openIssues.value).toBe(2);
+    expect(BuildingIssue.countDocuments).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: VALID_PROJECT_ID }),
+    );
+  });
+
   test('returns current and comparison metrics with percentage changes only for period-comparable metrics', async () => {
     mockAggregates();
     mockAggregates({
@@ -163,6 +195,7 @@ describe('weeklyProjectSummaryService', () => {
       availableRows: [{ materialAvailable: 45 }],
       laborRows: [{ totalLaborCost: 25 }],
       laborHourRows: [{ totalElapsedTime: 5 * HOUR_MS }],
+      openIssues: 2,
     });
 
     const result = await getWeeklyProjectSummaryProjectStatus({
@@ -185,6 +218,8 @@ describe('weeklyProjectSummaryService', () => {
     expect(result.current.metrics.totalMaterialCost.percentageChange).toBe(1);
     expect(result.current.metrics.materialWasted.percentageChange).toBe(-0.5);
     expect(result.current.metrics.totalLaborCost.percentageChange).toBe(2);
+    expect(result.current.metrics.openIssues.percentageChange).toBe(0.5);
+    expect(result.comparison.metrics.openIssues.value).toBe(2);
     CURRENT_ONLY_METRICS.forEach((metricName) => {
       expect(result.current.metrics[metricName].percentageChange).toBeNull();
     });
@@ -214,6 +249,10 @@ describe('weeklyProjectSummaryService', () => {
     expect(result.current.metrics.totalLaborHoursInvested.unit).toBe('hrs');
     expect(result.current.metrics.totalMaterialCost.unit).toBe('USD');
     expect(result.current.metrics.totalLaborCost.unit).toBe('USD');
+    expect(result.current.metrics.openIssues).toMatchObject({
+      value: 0,
+      comparisonType: COMPARISON_TYPES.PERIOD_COMPARABLE,
+    });
   });
 
   test('returns values instead of N/A for past periods that do not include today', async () => {
@@ -237,6 +276,10 @@ describe('weeklyProjectSummaryService', () => {
       value: 50,
       comparisonType: COMPARISON_TYPES.CURRENT_ONLY,
       unavailableReason: expect.stringContaining('current stock'),
+    });
+    expect(result.current.metrics.openIssues).toMatchObject({
+      value: 3,
+      comparisonType: COMPARISON_TYPES.PERIOD_COMPARABLE,
     });
     Object.values(result.current.metrics).forEach((metric) => {
       expect(metric.value).not.toBeNull();

@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
+const { MAX_SESSION_MS, capSessionTotal } = require('../../utilities/bmTimeLogLimits');
 // const Task = require('../../models/task');
 
 const bmTimeLoggerController = function (bmTimeLog) {
@@ -96,7 +97,10 @@ const bmTimeLoggerController = function (bmTimeLog) {
       const currentDuration =
         Date.now() - (currentTimeLog.currentIntervalStarted?.getTime() || Date.now());
 
-      const newTotalElapsedTime = (currentTimeLog.totalElapsedTime || 0) + currentDuration;
+      // Cap the session at the maximum length so a forgotten timer doesn't add weeks.
+      const { totalElapsedTime: newTotalElapsedTime, capped } = capSessionTotal(
+        (currentTimeLog.totalElapsedTime || 0) + currentDuration,
+      );
 
       // Create the new interval
       const newInterval = {
@@ -111,6 +115,7 @@ const bmTimeLoggerController = function (bmTimeLog) {
           $push: { intervals: newInterval },
           $set: {
             totalElapsedTime: newTotalElapsedTime,
+            capped,
             status: 'paused',
             currentIntervalStarted: null,
           },
@@ -138,6 +143,7 @@ const bmTimeLoggerController = function (bmTimeLog) {
     try {
       const { projectId, memberId } = req.params;
       const { timeLogId } = req.body;
+      const now = new Date();
 
       const updatedTimeLog = await bmTimeLog.findOneAndUpdate(
         {
@@ -147,37 +153,32 @@ const bmTimeLoggerController = function (bmTimeLog) {
           $or: [{ status: 'ongoing' }, { status: 'paused' }],
         },
         [
+          // 1. Length of the interval still running (0 if the log is paused).
           {
             $set: {
-              status: 'completed',
-              currentIntervalStarted: null,
-              totalElapsedTime: {
-                $add: [
-                  '$totalElapsedTime',
-                  {
-                    $cond: {
-                      if: { $and: [{ $eq: ['$status', 'ongoing'] }, '$currentIntervalStarted'] },
-                      then: { $subtract: [new Date(), '$currentIntervalStarted'] },
-                      else: 0,
-                    },
-                  },
-                ],
+              runningMs: {
+                $cond: {
+                  if: { $and: [{ $eq: ['$status', 'ongoing'] }, '$currentIntervalStarted'] },
+                  then: { $subtract: [now, '$currentIntervalStarted'] },
+                  else: 0,
+                },
               },
             },
           },
+          // 2. Save that interval before the status changes (previously it was lost), and the raw total.
           {
             $set: {
               intervals: {
                 $cond: {
-                  if: { $and: [{ $eq: ['$status', 'ongoing'] }, '$currentIntervalStarted'] },
+                  if: { $gt: ['$runningMs', 0] },
                   then: {
                     $concatArrays: [
-                      '$intervals',
+                      { $ifNull: ['$intervals', []] },
                       [
                         {
                           startTime: '$currentIntervalStarted',
-                          endTime: new Date(),
-                          duration: { $subtract: [new Date(), '$currentIntervalStarted'] },
+                          endTime: now,
+                          duration: '$runningMs',
                         },
                       ],
                     ],
@@ -185,8 +186,21 @@ const bmTimeLoggerController = function (bmTimeLog) {
                   else: '$intervals',
                 },
               },
+              uncappedTotal: { $add: [{ $ifNull: ['$totalElapsedTime', 0] }, '$runningMs'] },
             },
           },
+          // 3. Cap the session at the maximum length and complete it.
+          {
+            $set: {
+              totalElapsedTime: { $min: ['$uncappedTotal', MAX_SESSION_MS] },
+              capped: {
+                $or: [{ $ifNull: ['$capped', false] }, { $gt: ['$uncappedTotal', MAX_SESSION_MS] }],
+              },
+              status: 'completed',
+              currentIntervalStarted: null,
+            },
+          },
+          { $unset: ['runningMs', 'uncappedTotal'] },
         ],
         {
           new: true, // Return updated document

@@ -5,9 +5,9 @@ const paymentsController = function (Payments) {
     try {
       const paypalOrderId = ordDetails.id;
 
-      const authorizationsId = ordDetails?.purchase_units[0]?.payments?.authorizations[0]?.id;
+      const paypalAuthorizationsId = ordDetails?.purchase_units[0]?.payments?.authorizations[0]?.id;
       const amount = ordDetails?.purchase_units[0]?.payments?.authorizations[0]?.amount.value;
-      const expirationTime =
+      const paypalExpirationTime =
         ordDetails?.purchase_units[0]?.payments?.authorizations[0]?.expiration_time;
       const { expiry, brand } = ordDetails.payment_source.card;
       const lastDigits = ordDetails.payment_source.card.last_digits;
@@ -18,7 +18,8 @@ const paymentsController = function (Payments) {
       const status = 'Payment Authorizations Completed';
       const newPayments = new Payments({
         paypalOrderId,
-        authorizationsId,
+        paypalAuthorizationsId,
+        paypalExpirationTime,
         payment_source: {
           card: {
             lastDigits,
@@ -29,7 +30,6 @@ const paymentsController = function (Payments) {
         purchase_units: {
           payments: {
             amount,
-            expirationTime,
           },
         },
         userId,
@@ -210,6 +210,11 @@ const paymentsController = function (Payments) {
 
   const postPaymentStatusWithoutCard = async (inStatus, inType, inReq) => {
     try {
+      // Mongoose reads an undefined id as "field not set", which matches someone else's payment.
+      if (!inReq) {
+        return { status: 400, error: 'Invalid Payment details' };
+      }
+
       const matchPayments =
         inType === 'O'
           ? await Payments.findOne({ paypalOrderId: inReq })

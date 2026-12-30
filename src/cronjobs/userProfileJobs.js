@@ -89,22 +89,19 @@ const userProfileJobs = () => {
     // '* * * * *', // Comment out for testing. Run Every minute.
     '1 0 * * *', // Every day, 1 minute past midnight
     async () => {
-      // Each step is isolated. These two are unrelated, and previously a throw
-      // in the first one silently took the second one with it: this called
-      // reactivateUser while the helper exported reActivateUser, so the call
-      // was undefined and threw every night. Nobody was reactivated, and
-      // finalizeUserEndDates never ran either. Nothing surfaced because the
-      // rejection was unhandled.
+      // Calling the helper by the wrong name threw every night, so nobody was reactivated
+      // and finalizeUserEndDates never ran. Each step is isolated so one failure cannot stop
+      // the other.
       try {
         await userhelper.reactivateUser();
       } catch (error) {
-        console.error('Error during reactivateUser:', error);
+        logger.logException(error, 'Daily cron: reactivateUser');
       }
 
       try {
         await userhelper.finalizeUserEndDates();
       } catch (error) {
-        console.error('Error during finalizeUserEndDates:', error);
+        logger.logException(error, 'Daily cron: finalizeUserEndDates');
       }
     },
     null,

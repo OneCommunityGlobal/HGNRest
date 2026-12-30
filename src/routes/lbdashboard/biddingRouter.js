@@ -1,12 +1,16 @@
 const express = require('express');
 const multer = require('multer');
+const { requireListingAndBiddingAdvancedAccess } = require('../../middleware/requirePermission');
 const BiddingHome = require('../../models/lbdashboard/biddings');
+
+const MAX_IMAGE_SIZE_BYTES = 5242880; // 5 MB
+const MAX_IMAGES = 10;
 
 const storage = multer.memoryStorage();
 const upload = multer({
   storage,
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    fileSize: MAX_IMAGE_SIZE_BYTES,
   },
 });
 
@@ -16,9 +20,23 @@ const routes = function () {
 
   biddingRouter.get('/biddings', controller.getBidListings);
   biddingRouter.get('/bidding/id', controller.getBidListingById);
-  biddingRouter.post('/bidding', upload.array('images', 10), controller.createBidListing);
-  biddingRouter.put('/bidding', upload.array('images', 10), controller.updateBidListing);
-  biddingRouter.delete('/bidding', controller.deleteBidListing);
+  biddingRouter.post(
+    '/bidding',
+    requireListingAndBiddingAdvancedAccess,
+    upload.array('images', MAX_IMAGES),
+    controller.createBidListing,
+  );
+  biddingRouter.put(
+    '/bidding',
+    requireListingAndBiddingAdvancedAccess,
+    upload.array('images', MAX_IMAGES),
+    controller.updateBidListing,
+  );
+  biddingRouter.delete(
+    '/bidding',
+    requireListingAndBiddingAdvancedAccess,
+    controller.deleteBidListing,
+  );
 
   return biddingRouter;
 };

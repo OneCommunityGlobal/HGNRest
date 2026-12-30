@@ -4,6 +4,7 @@ const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const BuildingTimeLog = require('../../models/bmdashboard/buildingTimeLogger');
 const BuildingTool = require('../../models/bmdashboard/buildingTool');
 const Issue = require('../../models/bmdashboard/Issues');
+const BuildingIssue = require('../../models/bmdashboard/buildingIssue');
 const ProjectRiskProfile = require('../../models/bmdashboard/projectRiskProfile');
 const LaborCost = require('../../models/laborCost');
 const ProjectStatus = require('../../models/projectStatus');
@@ -229,6 +230,18 @@ async function getLaborCost(project, startDate, endDate) {
   return rows.length === 0 ? null : roundToTwoDecimals(rows[0].totalLaborCost ?? 0);
 }
 
+// Same issues as Issues Breakdown and Issue Tracking (buildingIssues). An issue counts as open at the
+// end of the period if it was raised by then and is still open or was closed after the period ended.
+async function getOpenIssuesCount(project, startDate, endDate) {
+  const { end } = toDateRange(startDate, endDate);
+  const match = {
+    issueDate: { $lte: end },
+    $or: [{ status: 'open' }, { closedDate: { $gt: end } }],
+  };
+  if (project) match.projectId = project._id;
+  return BuildingIssue.countDocuments(match);
+}
+
 // Same source and filter as the Distribution of Labor Hours chart: completed BM time logs by createdAt.
 async function getLaborHours(project, startDate, endDate) {
   const { start, end } = toDateRange(startDate, endDate);
@@ -346,12 +359,14 @@ function currentOnlyOrUnavailableMetric(value, reason, unit) {
 }
 
 async function calculatePeriodMetrics({ project, startDate, endDate }) {
-  const [projectStatus, materialStats, totalLaborCost, totalLaborHours] = await Promise.all([
-    getProjectStatusAsOf(project, endDate),
-    getMaterialStats(project, startDate, endDate),
-    getLaborCost(project, startDate, endDate),
-    getLaborHours(project, startDate, endDate),
-  ]);
+  const [projectStatus, materialStats, totalLaborCost, totalLaborHours, openIssues] =
+    await Promise.all([
+      getProjectStatusAsOf(project, endDate),
+      getMaterialStats(project, startDate, endDate),
+      getLaborCost(project, startDate, endDate),
+      getLaborHours(project, startDate, endDate),
+      getOpenIssuesCount(project, startDate, endDate),
+    ]);
 
   return {
     totalProjects: comparableOrUnavailableMetric(projectStatus.totalProjects),
@@ -374,6 +389,7 @@ async function calculatePeriodMetrics({ project, startDate, endDate }) {
       MATERIAL_AVAILABLE_CURRENT_ONLY_REASON,
     ),
     materialWasted: comparableOrUnavailableMetric(materialStats.materialWasted),
+    openIssues: comparableOrUnavailableMetric(openIssues),
   };
 }
 
