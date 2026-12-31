@@ -13,7 +13,12 @@ function handle(handler) {
 }
 
 // Mount beneath the authenticated /userProfile/:subjectId/notes route.
-module.exports = function profileNotesRouter({ users, canEditNotes, notes = ProfileNote }) {
+module.exports = function profileNotesRouter({
+  users,
+  canEditNotes,
+  canDeleteNotes = async () => false,
+  notes = ProfileNote,
+}) {
   const router = express.Router({ mergeParams: true });
   const controller = createController(notes);
 
@@ -31,17 +36,21 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
       const actor = await users.findById(actorId).select('role isActive permissions email').lean();
       if (!actor?.isActive) return res.sendStatus(403);
       let canEdit;
+      let canDelete;
       try {
         const target = isSubject
           ? actor
           : await users.findById(subject).select('email role').lean();
-        canEdit = Boolean(target) && (await canEditNotes(actor, target, isSubject));
+        if (!target) return res.sendStatus(403);
+        [canEdit, canDelete] = await Promise.all([
+          canEditNotes(actor, target, isSubject),
+          canDeleteNotes(actor, target, isSubject),
+        ]);
       } catch {
         // A failed profile, grant, or reportee lookup cannot authorize Notes access.
         return res.sendStatus(403);
       }
-      if (!isSubject && !canEdit) return res.sendStatus(403);
-      const canDelete = actor.role === 'Owner';
+      if (!isSubject && !canEdit && !canDelete) return res.sendStatus(403);
       res.locals.profileNotes = { actorId, subjectId: subject, isSubject, canEdit, canDelete };
       return next();
     }),
@@ -49,7 +58,7 @@ module.exports = function profileNotesRouter({ users, canEditNotes, notes = Prof
 
   router.get('/summary', handle(controller.getSummary));
   router.get('/', handle(controller.listNotes));
-  router.get('/audit', handle(controller.getDeletionAudit));
+  router.get('/audit', handle(controller.getHistory));
   router.post('/', handle(controller.createNote));
   router.patch('/:noteId', handle(controller.editNote));
   router.delete('/:noteId', handle(controller.deleteNote));

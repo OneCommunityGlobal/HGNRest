@@ -8,7 +8,7 @@ const HTTP_NO_CONTENT = 204;
 const HTTP_CONFLICT = 409;
 const PAGE_SIZE = 25;
 const MAX_ACKNOWLEDGEMENTS = 25;
-const DELETION_FIELDS =
+const HISTORY_FIELDS =
   'body classification createdBy createdAt editedBy updatedAt deletedBy deletedAt';
 const NOTE_FIELDS = 'body classification createdBy editedBy createdAt updatedAt revision';
 const isId = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/i.test(value);
@@ -49,11 +49,13 @@ async function editNote(notes, req, res) {
     return res.sendStatus(400);
   }
   const target = { _id: noteId, subjectId, deletedAt: null, createdBy: actorId };
+  const editedAt = new Date();
   const note = await noteDetails(
     notes.findOneAndUpdate(
       { ...target, revision: req.body.revision },
       {
-        $set: { ...content, editedBy: actorId, confirmedAt: new Date() },
+        $set: { ...content, editedBy: actorId, confirmedAt: editedAt },
+        $push: { edits: { actor: actorId, at: editedAt } },
         $inc: { revision: 1 },
       },
       { new: true, runValidators: true },
@@ -103,42 +105,44 @@ async function acknowledgeNotes(notes, req, res) {
   return res.sendStatus(HTTP_NO_CONTENT);
 }
 
-async function getDeletionAudit(notes, req, res) {
-  const { canDelete, subjectId } = res.locals.profileNotes;
-  if (!canDelete) return res.sendStatus(403);
+async function getHistory(notes, req, res) {
+  const { canEdit, subjectId } = res.locals.profileNotes;
+  if (!canEdit) return res.sendStatus(403);
   const { before } = req.query;
   if (before !== undefined && !isId(before)) return res.sendStatus(400);
-  const filter = { subjectId, deletedAt: { $ne: null } };
+  const filter = { subjectId };
   if (before) filter._id = { $lt: before };
   const records = await notes
     .find(filter)
-    .select(DELETION_FIELDS)
+    .select(HISTORY_FIELDS)
+    .select('+edits')
     .populate('createdBy editedBy deletedBy', 'firstName lastName')
     .sort({ _id: -1 })
     .limit(PAGE_SIZE + 1)
     .lean();
+  const page = records.slice(0, PAGE_SIZE);
+  await notes.populate(page, { path: 'edits.actor', select: 'firstName lastName' });
   return res.json({
-    notes: records.slice(0, PAGE_SIZE),
+    notes: page,
     nextCursor: records.length > PAGE_SIZE ? records[PAGE_SIZE - 1]._id : null,
   });
 }
 
 async function getSummary(notes, _req, res) {
   const { subjectId, actorId, canEdit, canDelete } = res.locals.profileNotes;
-  const [exists, unread, deleted] = await Promise.all([
+  const [exists, unread] = await Promise.all([
     notes.exists({ subjectId, deletedAt: null }),
     notes.distinct('classification', {
       deletedAt: null,
       subjectId,
       $expr: { $lt: [{ $ifNull: [`$readRevisions.${actorId}`, 0] }, '$revision'] },
     }),
-    canDelete && notes.exists({ subjectId, deletedAt: { $ne: null } }),
   ]);
   return res.json({
     hasNotes: Boolean(exists),
     unreadClassification: highestUnreadClassification(unread),
     canEdit,
-    ...(canDelete ? { canDelete, hasDeletedNotes: Boolean(deleted) } : {}),
+    ...(canDelete ? { canDelete } : {}),
   });
 }
 
@@ -177,7 +181,7 @@ module.exports = function profileNotesController(notes) {
     editNote: editNote.bind(null, notes),
     deleteNote: deleteNote.bind(null, notes),
     acknowledgeNotes: acknowledgeNotes.bind(null, notes),
-    getDeletionAudit: getDeletionAudit.bind(null, notes),
+    getHistory: getHistory.bind(null, notes),
     getSummary: getSummary.bind(null, notes),
     listNotes: listNotes.bind(null, notes),
   };

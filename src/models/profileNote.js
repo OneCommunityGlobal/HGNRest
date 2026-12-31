@@ -8,6 +8,18 @@ const profileNoteSchema = new Schema(
   {
     subjectId: { type: Schema.Types.ObjectId, ref: 'userProfile', required: true, immutable: true },
     createdBy: { type: Schema.Types.ObjectId, ref: 'userProfile', required: true, immutable: true },
+    edits: {
+      type: [
+        new Schema(
+          {
+            actor: { type: Schema.Types.ObjectId, ref: 'userProfile', required: true },
+            at: { type: Date, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      select: false,
+    },
     editedBy: { type: Schema.Types.ObjectId, ref: 'userProfile' },
     body: { type: String, trim: true, required: true, maxlength: MAX_BODY_LENGTH },
     classification: { type: String, enum: CLASSIFICATIONS, required: true },

@@ -1,11 +1,11 @@
 const Role = require('../models/role');
 const RolePreset = require('../models/rolePreset');
 const User = require('../models/userProfile');
-const { NOTES_PERMISSION } = require('./profileNotesPermission');
 const {
   PHASE3_ROLES,
   COMMUNITY_PORTAL_PERMISSIONS: CP,
 } = require('../constants/communityPortalRoles');
+const { NOTES_PERMISSION, DELETE_NOTES_PERMISSION } = require('./profileNotesPermission');
 
 // Community Portal permissions every Administrator and Owner keeps for all events.
 const communityPortalAdminPermissions = [
@@ -234,6 +234,7 @@ const permissionsRoles = [
     roleName: 'Owner',
     permissions: [
       NOTES_PERMISSION,
+      DELETE_NOTES_PERMISSION,
       'accessPRTeamDashboard',
       'postRole',
       'deleteRole',
@@ -393,6 +394,31 @@ const assertUniqueRoleNames = (roles) => {
   });
 };
 
+async function initializeNotesDefaults() {
+  // Add the notes grant once so ordinary restarts preserve administrator revocations.
+  await Role.updateMany(
+    {
+      roleName: {
+        $in: permissionsRoles
+          .filter(({ permissions }) => permissions.includes(NOTES_PERMISSION))
+          .map(({ roleName }) => roleName),
+      },
+      profileNotesDefaultsInitialized: { $ne: true },
+    },
+    {
+      $addToSet: { permissions: NOTES_PERMISSION },
+      $set: { profileNotesDefaultsInitialized: true },
+    },
+  );
+  await Role.updateMany(
+    { roleName: 'Owner', profileNotesDeletionDefaultInitialized: { $ne: true } },
+    {
+      $addToSet: { permissions: DELETE_NOTES_PERMISSION },
+      $set: { profileNotesDeletionDefaultInitialized: true },
+    },
+  );
+}
+
 const createInitialPermissions = async () => {
   assertUniqueRoleNames(permissionsRoles);
 
@@ -421,7 +447,9 @@ const createInitialPermissions = async () => {
   for (let i = 0; i < permissionsRoles.length; i += 1) {
     const { roleName, permissions } = permissionsRoles[i];
     const hasNotesDefault = permissions.includes(NOTES_PERMISSION);
-    const repeatableDefaults = permissions.filter((permission) => permission !== NOTES_PERMISSION);
+    const repeatableDefaults = permissions.filter(
+      (permission) => ![NOTES_PERMISSION, DELETE_NOTES_PERMISSION].includes(permission),
+    );
 
     if (!onlyUpdateOwner || roleName === 'Owner') {
       // Match case-insensitively so an existing 'visitor' role is reused, not duplicated.
@@ -435,6 +463,8 @@ const createInitialPermissions = async () => {
         role.roleName = roleName;
         role.permissions = permissions;
         if (hasNotesDefault) role.profileNotesDefaultsInitialized = true;
+        if (permissions.includes(DELETE_NOTES_PERMISSION))
+          role.profileNotesDeletionDefaultInitialized = true;
         promises.push(role.save());
 
         // If role exists in db and does not have every permission, add the missing permissions
@@ -498,21 +528,7 @@ const createInitialPermissions = async () => {
   }
   await Promise.all(promises);
 
-  // Add the notes grant once so ordinary restarts preserve administrator revocations.
-  await Role.updateMany(
-    {
-      roleName: {
-        $in: permissionsRoles
-          .filter(({ permissions }) => permissions.includes(NOTES_PERMISSION))
-          .map(({ roleName }) => roleName),
-      },
-      profileNotesDefaultsInitialized: { $ne: true },
-    },
-    {
-      $addToSet: { permissions: NOTES_PERMISSION },
-      $set: { profileNotesDefaultsInitialized: true },
-    },
-  );
+  await initializeNotesDefaults();
 };
 module.exports = createInitialPermissions;
 module.exports.permissionsRoles = permissionsRoles;

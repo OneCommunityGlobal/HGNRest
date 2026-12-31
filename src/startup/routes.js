@@ -430,7 +430,10 @@ const announcementRouter = require('../routes/announcementRouter')();
 
 const permissionRouter = require('../routes/permissionRouter');
 const profileNotesRouter = require('../routes/profileNotesRouter');
-const { createProfileNotesPermissionCheck } = require('../utilities/profileNotesPermission');
+const {
+  createProfileNotesPermissionCheck,
+  createProfileNotesDeletionCheck,
+} = require('../utilities/profileNotesPermission');
 
 // Analytics
 const analyticsPopularPRsRouter = require('../routes/analyticsPopularPRsRouter')();
@@ -517,7 +520,11 @@ module.exports = function (app) {
   app.use('/api', projectRouter);
   app.use(
     '/api/userProfile/:subjectId/notes',
-    profileNotesRouter({ users: userProfile, canEditNotes: createProfileNotesPermissionCheck(role) }),
+    profileNotesRouter({
+      users: userProfile,
+      canEditNotes: createProfileNotesPermissionCheck(role),
+      canDeleteNotes: createProfileNotesDeletionCheck(role),
+    }),
   );
   app.use('/api', userProfileRouter);
   app.use('/api', dashboardRouter);

@@ -1,5 +1,7 @@
 const {
   NOTES_PERMISSION,
+  DELETE_NOTES_PERMISSION,
+  createProfileNotesDeletionCheck,
   createProfileNotesPermissionCheck,
 } = require('../../utilities/profileNotesPermission');
 const { PROTECTED_EMAIL_ACCOUNT, ALLOWED_EMAIL_ACCOUNT } = require('../../utilities/constants');
@@ -66,4 +68,24 @@ test('an individual grant takes precedence over removal of the role default', as
     },
   };
   await expect(setup()(manager, subject)).resolves.toBe(true);
+});
+
+test('deletion grants respect role revocation, individual overrides, and reportee scope', async () => {
+  const canDelete = createProfileNotesDeletionCheck(
+    { findOne: () => ({ select: () => ({ lean: async () => ({ permissions: [] }) }) }) },
+    async () => ({ myteam: [{ _id: subject._id }] }),
+  );
+  const mentor = {
+    role: 'Mentor',
+    email: 'mentor@example.test',
+    permissions: { frontPermissions: [DELETE_NOTES_PERMISSION, 'getReporteesLimitRoles'] },
+  };
+  await expect(canDelete(mentor, subject)).resolves.toBe(true);
+  await expect(canDelete(mentor, { ...subject, _id: 'unrelated' })).resolves.toBe(false);
+  await expect(canDelete({ ...mentor, permissions: {} }, subject)).resolves.toBe(false);
+  const owner = { role: 'Owner', email: 'owner@example.test' };
+  await expect(canDelete(owner, subject)).resolves.toBe(false);
+  await expect(canDelete({ ...owner, permissions: mentor.permissions }, subject)).resolves.toBe(
+    true,
+  );
 });

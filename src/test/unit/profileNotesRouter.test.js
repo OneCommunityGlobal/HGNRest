@@ -5,13 +5,20 @@ const actorId = new Types.ObjectId().toHexString();
 const subjectId = new Types.ObjectId();
 const noteId = new Types.ObjectId().toHexString();
 
-function setup({ canEdit = true, active = true, role = 'Manager', notes = {} } = {}) {
+function setup({
+  canEdit = true,
+  active = true,
+  role = 'Manager',
+  canDelete = false,
+  notes = {},
+} = {}) {
   const users = {
     findById: () => ({ select: () => ({ lean: async () => ({ isActive: active, role }) }) }),
   };
   const router = createRouter({
     users,
     canEditNotes: async (_actor, _target, isSubject) => canEdit && !isSubject,
+    canDeleteNotes: async () => canDelete,
     notes,
   });
   return async (method, path, { viewer = actorId, body, query } = {}) => {
@@ -58,7 +65,7 @@ test('subjects cannot delete their own notes', async () => {
 
 test('deletes across the correct subject and expected revision only', async () => {
   const findOneAndUpdate = jest.fn().mockResolvedValue({ _id: noteId });
-  const request = setup({ role: 'Owner', notes: { findOneAndUpdate } });
+  const request = setup({ canDelete: true, notes: { findOneAndUpdate } });
   const response = await request('delete', '/:noteId', { body: { revision: 2 } });
   expect(response.sendStatus).toHaveBeenCalledWith(204);
   expect(findOneAndUpdate).toHaveBeenCalledWith(
@@ -70,7 +77,7 @@ test('deletes across the correct subject and expected revision only', async () =
 
 test('returns a conflict for a stale delete on a live note', async () => {
   const request = setup({
-    role: 'Owner',
+    canDelete: true,
     notes: { findOneAndUpdate: async () => null, exists: async () => true },
   });
   expect(
@@ -100,10 +107,6 @@ test('records the displayed revision against the authenticated viewer only', asy
   ]);
 });
 
-test('rejects direct audit requests by a non-Owner', async () => {
-  expect((await setup()('get', '/audit')).sendStatus).toHaveBeenCalledWith(403);
-});
-
 function queryResult(record) {
   const query = {
     select: jest.fn().mockReturnThis(),
@@ -114,6 +117,23 @@ function queryResult(record) {
   };
   return query;
 }
+
+test('denies history to a delete-only viewer and permits an editor without delete access', async () => {
+  const find = jest.fn().mockReturnValue(queryResult([]));
+  const populate = jest.fn();
+  const deleteOnly = setup({ canEdit: false, canDelete: true, notes: { find } });
+  expect((await deleteOnly('get', '/audit')).sendStatus).toHaveBeenCalledWith(403);
+  expect(find).not.toHaveBeenCalled();
+  const editor = setup({ notes: { find, populate } });
+  expect((await editor('get', '/audit', { query: {} })).json).toHaveBeenCalledWith({
+    notes: [],
+    nextCursor: null,
+  });
+  expect(find).toHaveBeenCalledWith({ subjectId });
+  expect(
+    (await editor('delete', '/:noteId', { body: { revision: 2 } })).sendStatus,
+  ).toHaveBeenCalledWith(403);
+});
 
 test('returns the most severe unread classification across live notes', async () => {
   const distinct = jest.fn().mockResolvedValue(['positive', 'negative', 'neutral']);
@@ -178,6 +198,7 @@ test('edits only the submitted revision and records the editor', async () => {
         confirmedAt: expect.any(Date),
       },
       $inc: { revision: 1 },
+      $push: { edits: { actor: actorId, at: expect.any(Date) } },
     },
     { new: true, runValidators: true },
   );

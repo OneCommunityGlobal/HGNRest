@@ -2,7 +2,10 @@ const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const Role = require('../../models/role');
 const createInitialPermissions = require('../../utilities/createInitialPermissions');
-const { NOTES_PERMISSION } = require('../../utilities/profileNotesPermission');
+const {
+  NOTES_PERMISSION,
+  DELETE_NOTES_PERMISSION,
+} = require('../../utilities/profileNotesPermission');
 
 let mongo;
 
@@ -36,10 +39,16 @@ test('restarting against the same database does not restore a revoked Notes role
     { $pull: { permissions: { $in: [NOTES_PERMISSION, otherDefault] } } },
   );
   expect((await readManager()).permissions).not.toContain(NOTES_PERMISSION);
+  expect(await Role.countDocuments({ permissions: DELETE_NOTES_PERMISSION })).toBe(1);
+  await Role.updateOne(
+    { roleName: 'Owner', permissions: DELETE_NOTES_PERMISSION },
+    { $pull: { permissions: DELETE_NOTES_PERMISSION } },
+  );
   await mongoose.disconnect();
   await connect();
   await createInitialPermissions();
 
+  expect(await Role.countDocuments({ permissions: DELETE_NOTES_PERMISSION })).toBe(0);
   const restartedManager = await readManager();
   expect(restartedManager.permissions).not.toContain(NOTES_PERMISSION);
   expect(restartedManager.permissions).toContain(otherDefault);
