@@ -104,17 +104,48 @@ describe('injuryOverTimeController - getInjuryOverTime', () => {
 
     expect(getMatch().date).toEqual({
       $gte: new Date('2025-01-01'),
-      $lte: new Date('2025-06-30'),
+      $lt: new Date('2025-07-01'),
     });
   });
 
-  it('does not add a date range when only startDate is given', async () => {
+  it('supports a startDate without an endDate', async () => {
     InjuryOverTime.aggregate.mockResolvedValue([]);
     const res = createRes();
 
     await getInjuryOverTime({ query: { startDate: '2025-01-01' } }, res);
 
-    expect(getMatch().date).toBeUndefined();
+    expect(getMatch().date).toEqual({
+      $gte: new Date('2025-01-01'),
+    });
+  });
+
+  it('includes the entire endDate without a startDate', async () => {
+    InjuryOverTime.aggregate.mockResolvedValue([]);
+    const res = createRes();
+
+    await getInjuryOverTime({ query: { endDate: '2025-06-30' } }, res);
+
+    expect(getMatch().date).toEqual({
+      $lt: new Date('2025-07-01'),
+    });
+  });
+
+  it('rejects an invalid startDate', async () => {
+    const res = createRes();
+
+    await getInjuryOverTime({ query: { startDate: 'invalid-date' } }, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(InjuryOverTime.aggregate).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid endDate', async () => {
+    const res = createRes();
+
+    await getInjuryOverTime({ query: { endDate: 'invalid-date' } }, res);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(InjuryOverTime.aggregate).not.toHaveBeenCalled();
   });
 
   it('filters by types, departments and severities', async () => {

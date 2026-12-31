@@ -28,11 +28,33 @@ exports.getInjuryOverTime = async (req, res) => {
       };
     }
 
-    if (startDate && endDate) {
-      query.date = {
-        $gte: new Date(startDate),
-        $lte: new Date(endDate),
-      };
+    if (startDate || endDate) {
+      query.date = {};
+
+      if (startDate) {
+        const start = new Date(startDate);
+
+        if (Number.isNaN(start.getTime())) {
+          return res.status(400).json({ error: 'Invalid startDate' });
+        }
+
+        query.date.$gte = start;
+      }
+
+      if (endDate) {
+        const end = new Date(endDate);
+
+        if (Number.isNaN(end.getTime())) {
+          return res.status(400).json({ error: 'Invalid endDate' });
+        }
+
+        if (/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+          end.setUTCDate(end.getUTCDate() + 1);
+          query.date.$lt = end;
+        } else {
+          query.date.$lte = end;
+        }
+      }
     }
 
     if (types) {
