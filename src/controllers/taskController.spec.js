@@ -1603,24 +1603,36 @@ describe('Unit Tests for taskController.js', () => {
   });
 
   describe('getTasksByUserId function()', () => {
-    test('Returns 200 and tasks when aggregation is successful', async () => {
-      const { getTasksByUserId } = makeSut();
+    test.each([
+      [undefined, { completedTask: { $ne: true } }],
+      ['false', { completedTask: { $ne: true } }],
+      ['true', {}],
+    ])(
+      'Filters the requested user’s assignments with includeResolved=%s',
+      async (includeResolved, filter) => {
+        const { getTasksByUserId } = makeSut();
+        const userId = '507f1f77bcf86cd799439011';
+        const req = { ...mockReq, params: { userId }, query: { includeResolved } };
 
-      mockReq.params.userId = '507f1f77bcf86cd799439011';
+        const mockTasks = [
+          { _id: 'task1', taskName: 'Task 1', relatedWorkLinks: ['https://example.com/work'] },
+        ];
 
-      const mockTasks = [
-        { _id: 'task1', taskName: 'Task 1', wbsName: 'WBS 1', projectName: 'Project 1' },
-        { _id: 'task2', taskName: 'Task 2', wbsName: 'WBS 2', projectName: 'Project 2' },
-      ];
+        const agg = makeAggregateChain({ result: mockTasks });
+        const taskAggregate = jest.spyOn(Task, 'aggregate').mockReturnValue(agg);
 
-      const agg = makeAggregateChain({ result: mockTasks });
-      const taskAggregate = jest.spyOn(Task, 'aggregate').mockReturnValue(agg);
+        const response = await getTasksByUserId(req, mockRes);
 
-      const response = await getTasksByUserId(mockReq, mockRes);
-
-      assertResMock(200, mockTasks, response, mockRes);
-      expect(taskAggregate).toHaveBeenCalled();
-    });
+        assertResMock(200, mockTasks, response, mockRes);
+        expect(taskAggregate).toHaveBeenCalled();
+        expect(agg.match).toHaveBeenCalledWith({
+          resources: { $elemMatch: { userID: expect.anything(), ...filter } },
+          isActive: { $ne: false },
+        });
+        expect(agg.match.mock.calls[0][0].resources.$elemMatch.userID.toString()).toBe(userId);
+        expect(agg.project).toHaveBeenCalledWith({ wbs: 0, project: 0 });
+      },
+    );
 
     test('Returns 400 when error occurs', async () => {
       const { getTasksByUserId } = makeSut();
