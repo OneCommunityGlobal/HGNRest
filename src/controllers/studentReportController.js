@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Progress = require('../models/progress');
 const UserProfile = require('../models/userProfile');
 const EducationTask = require('../models/educationTask');
+const buildComparison = require('../services/educationPortal/studentReportComparison');
 require('../models/lessonPlan');
 
 // Statuses that always appear in the report, even with a count of 0.
@@ -138,7 +139,7 @@ const studentReportController = function () {
 
   // --- Core Data Builder (The Single Source of Truth) ---
 
-  async function buildStudentReportData(studentId, startDate, endDate) {
+  async function buildStudentReportData(studentId, startDate, endDate, requestor) {
     const dateFilter = {};
     if (startDate && endDate) {
       dateFilter.createdAt = { $gte: new Date(startDate), $lte: new Date(endDate) };
@@ -160,8 +161,19 @@ const studentReportController = function () {
     const taskStats = calculateTaskStatistics(tasks);
     const progressStats = calculateProgressStats(progress);
     const doneCount = tasks.filter(isDone).length;
+    const lessons = getLessonCompletionSummary(tasks);
+    const comparison = await buildComparison({
+      studentId,
+      requestor,
+      tasks,
+      lessons,
+      dateFilter,
+      getLessons: getLessonCompletionSummary,
+      normalizeStatus,
+    });
 
     const report = {
+      ...comparison,
       studentInfo: {
         id: student._id,
         firstName: student.firstName,
@@ -177,7 +189,7 @@ const studentReportController = function () {
       },
       taskPerformance: taskStats,
       progressMetrics: progressStats,
-      lessonCompletionSummary: getLessonCompletionSummary(tasks),
+      lessonCompletionSummary: lessons,
       overallPerformanceSummary: {
         totalTasksAssigned: tasks.length,
         totalTasksCompleted: doneCount,
@@ -202,7 +214,7 @@ const studentReportController = function () {
         return res.status(400).json({ error: 'Invalid Student ID' });
       }
 
-      const data = await buildStudentReportData(studentId, startDate, endDate);
+      const data = await buildStudentReportData(studentId, startDate, endDate, req.body?.requestor);
       if (!data) return res.status(404).json({ error: 'Student not found' });
 
       res.status(200).json(data.report);
@@ -216,7 +228,7 @@ const studentReportController = function () {
       const { studentId } = req.params;
       const { startDate, endDate, format = 'json' } = req.query;
 
-      const data = await buildStudentReportData(studentId, startDate, endDate);
+      const data = await buildStudentReportData(studentId, startDate, endDate, req.body?.requestor);
       if (!data) return res.status(404).json({ error: 'Student not found' });
 
       const exportData = {
