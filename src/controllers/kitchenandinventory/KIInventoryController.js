@@ -1,10 +1,13 @@
 const KIInventoryItem = require('../../models/kitchenandinventory/KIInventoryItems');
+const { getStockStatus, summarizeIngredients } = require('../../services/kiInventorySummary');
 
 const KIInventoryController = () => {
   const addItem = async (req, res) => {
     const {
       name,
       storedQuantity,
+      presentQuantity = storedQuantity,
+      foodCategory,
       unit,
       type,
       monthlyUsage,
@@ -20,7 +23,8 @@ const KIInventoryController = () => {
     const newItem = new KIInventoryItem({
       name,
       storedQuantity,
-      presentQuantity: storedQuantity,
+      presentQuantity,
+      foodCategory: foodCategory === '' || foodCategory === null ? undefined : foodCategory,
       unit,
       type,
       monthlyUsage,
@@ -34,6 +38,11 @@ const KIInventoryController = () => {
       nextHarvestQuantity,
     });
     try {
+      if (newItem.presentQuantity > newItem.storedQuantity || newItem.presentQuantity < 0) {
+        return res.status(400).json({
+          message: 'Current stock must be between zero and stored quantity.',
+        });
+      }
       const savedItem = await newItem.save();
       res.status(201).json({
         message: 'Inventory item added successfully',
@@ -172,6 +181,7 @@ const KIInventoryController = () => {
         'unit',
         'location',
         'category',
+        'foodCategory',
         'onsite',
         'presentQuantity',
         'storedQuantity',
@@ -188,6 +198,13 @@ const KIInventoryController = () => {
           item[field] = req.body[field] === '' ? undefined : req.body[field];
         }
       });
+
+      if (
+        req.body.foodCategory === null ||
+        (item.category !== 'INGREDIENT' && req.body.foodCategory === undefined)
+      ) {
+        item.foodCategory = undefined;
+      }
 
       if (item.storedQuantity < item.presentQuantity) {
         return res.status(400).json({
@@ -224,6 +241,18 @@ const KIInventoryController = () => {
       return res.status(400).json({ message: err.message });
     }
   };
+  const getFoodSummary = async (req, res) => {
+    try {
+      const items = await KIInventoryItem.find(
+        { category: 'INGREDIENT' },
+        { _id: 0, foodCategory: 1, presentQuantity: 1, storedQuantity: 1, reorderAt: 1, unit: 1 },
+      ).lean();
+      return res.status(200).json({ data: summarizeIngredients(items) });
+    } catch (err) {
+      return res.status(500).json({ message: 'Unable to load food inventory summary.' });
+    }
+  };
+
   const getInventoryStats = async (req, res) => {
     try {
       // Only fetch the fields needed for stats — avoids sending full item payloads
@@ -232,10 +261,9 @@ const KIInventoryController = () => {
         { presentQuantity: 1, reorderAt: 1, category: 1, expiryDate: 1 },
       ).lean();
       const totalItems = items.length;
-      const criticalStock = items.filter((i) => i.presentQuantity <= i.reorderAt * 0.5).length;
-      const lowStock = items.filter(
-        (i) => i.presentQuantity <= i.reorderAt && i.presentQuantity > i.reorderAt * 0.5,
-      ).length;
+      const statuses = items.map(getStockStatus);
+      const criticalStock = statuses.filter((status) => status === 'critical').length;
+      const lowStock = statuses.filter((status) => status === 'warning').length;
 
       const oneYearFromNow = new Date();
       oneYearFromNow.setFullYear(oneYearFromNow.getFullYear() + 1);
@@ -268,6 +296,7 @@ const KIInventoryController = () => {
     updateItem,
     deleteItem,
     getInventoryStats,
+    getFoodSummary,
   };
 };
 module.exports = KIInventoryController;

@@ -8,4 +8,11 @@ const requireKitchenInventoryRole = (req, res, next) => {
   return next();
 };
 
+// Inventory dashboards include managers. Orders and suppliers have narrower access.
+requireKitchenInventoryRole.forInventory = (req, res, next) => {
+  if (req.user?.role === 'Manager') return next();
+  if (!req.user?.role) return res.status(401).json({ message: 'Authentication required.' });
+  return requireKitchenInventoryRole(req, res, next);
+};
+
 module.exports = requireKitchenInventoryRole;
