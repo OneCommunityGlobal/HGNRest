@@ -456,26 +456,12 @@ const addEditHistory = async (
   }
 };
 
-/**
- * Update timeEntry with wbsId and taskId if projectId in the old timeentry is actually a taskId
- * @param {*} id The id of the time entry
- * @param {*} timeEntry The time entry object
- * @returns {Void}
- */
-const updateTaskIdInTimeEntry = async (id, timeEntry) => {
-  // if id is a taskId, then timeentry should have the parent wbsId and projectId for that task;
-  // if id is not a taskId, then it is a projectId, timeentry should have both wbsId and taskId to be null;
-  let taskId = null;
-  let wbsId = null;
-  let projectId = id;
-  const task = await Task.findById(id);
-  if (task) {
-    taskId = id;
-    ({ wbsId } = task);
-    const wbs = await WBS.findById(wbsId);
-    ({ projectId } = wbs);
-  }
-  Object.assign(timeEntry, { taskId, wbsId, projectId });
+const findByIds = async (model, ids, fields) => {
+  const validIds = [...new Set(ids.map(String).filter((id) => /^[a-f\d]{24}$/i.test(id)))];
+  if (!validIds.length) return new Map();
+
+  const records = await model.find({ _id: { $in: validIds } }, fields).lean();
+  return new Map(records.map((record) => [String(record._id), record]));
 };
 
 /**
@@ -1022,15 +1008,9 @@ const timeEntrycontroller = function (TimeEntry) {
           );
           // if the time entry is related to a task, update the task hoursLogged
           if (taskId) {
-            await updateTaskLoggedHours(
-              taskId,
-              totalSeconds,
-              null,
-              null,
-              userprofile,
-              session,
-              { exact: Boolean(timeEntry.splitBatchId) },
-            );
+            await updateTaskLoggedHours(taskId, totalSeconds, null, null, userprofile, session, {
+              exact: Boolean(timeEntry.splitBatchId),
+            });
           }
         } else {
           updateUserprofileTangibleIntangibleHrs(
@@ -1094,33 +1074,50 @@ const timeEntrycontroller = function (TimeEntry) {
         // include the time entries for the archived projects
       }).sort('-lastModifiedDateTime');
 
-      const results = await Promise.all(
-        timeEntries.map(async (timeEntry) => {
-          timeEntry = { ...timeEntry.toObject() };
-
-          const { projectId, taskId } = timeEntry;
-
-          if (!taskId) await updateTaskIdInTimeEntry(projectId, timeEntry); // if no taskId, then it might be old time entry data that didn't separate projectId with taskId
-
-          if (timeEntry.taskId) {
-            const task = await Task.findById(timeEntry.taskId);
-            if (task) timeEntry.taskName = task.taskName;
-          }
-
-          if (timeEntry.projectId) {
-            const project = await Project.findById(timeEntry.projectId);
-            if (project) timeEntry.projectName = project.projectName;
-          }
-
-          const hours = Math.floor(timeEntry.totalSeconds / 3600);
-          const minutes = Math.floor((timeEntry.totalSeconds % 3600) / 60);
-
-          Object.assign(timeEntry, { hours, minutes, totalSeconds: undefined });
-          return timeEntry;
-        }),
+      const includeTaskLinks = req.query?.includeTaskLinks === 'true';
+      const entries = timeEntries.map((entry) => entry.toObject());
+      const tasks = await findByIds(
+        Task,
+        entries.map((entry) => entry.taskId || entry.projectId),
+        includeTaskLinks ? 'taskName wbsId deleted relatedWorkLinks' : 'taskName wbsId',
       );
 
-      res.status(200).send(results);
+      // Older entries stored the task ID in projectId. Resolve those WBSs in one query.
+      const legacyEntries = entries.filter((entry) => !entry.taskId);
+      const wbsById = await findByIds(
+        WBS,
+        legacyEntries.map((entry) => tasks.get(String(entry.projectId))?.wbsId),
+        'projectId',
+      );
+      legacyEntries.forEach((entry) => {
+        const task = tasks.get(String(entry.projectId));
+        entry.taskId = task ? entry.projectId : null;
+        entry.wbsId = task?.wbsId ?? null;
+        if (task) entry.projectId = wbsById.get(String(entry.wbsId))?.projectId ?? null;
+      });
+
+      const projects = await findByIds(
+        Project,
+        entries.map((entry) => entry.projectId),
+        'projectName',
+      );
+      entries.forEach((entry) => {
+        const task = tasks.get(String(entry.taskId));
+        const project = projects.get(String(entry.projectId));
+        if (task) entry.taskName = task.taskName;
+        if (project) entry.projectName = project.projectName;
+        if (includeTaskLinks && entry.taskId) {
+          entry.relatedWorkLinks =
+            !task?.deleted && Array.isArray(task?.relatedWorkLinks)
+              ? task.relatedWorkLinks.filter((link) => typeof link === 'string' && link.trim())
+              : [];
+        }
+        entry.hours = Math.floor(entry.totalSeconds / 3600);
+        entry.minutes = Math.floor((entry.totalSeconds % 3600) / 60);
+        delete entry.totalSeconds;
+      });
+
+      res.status(200).send(entries);
     } catch (error) {
       res.status(400).send({ error });
     }

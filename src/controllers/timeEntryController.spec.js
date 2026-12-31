@@ -7,7 +7,6 @@ jest.mock('../models/project');
 
 const helper = require('../utilities/permissions');
 const Project = require('../models/project');
-const Task = require('../models/task');
 
 jest.mock('../utilities/nodeCache', () =>
   jest.fn(() => ({
@@ -18,13 +17,14 @@ jest.mock('../utilities/nodeCache', () =>
 );
 
 jest.mock('../models/userProfile');
-jest.mock('../models/project');
-jest.mock('../models/task');
-jest.mock('../models/wbs');
+jest.mock('../models/task', () => ({ find: jest.fn(), findById: jest.fn() }));
+jest.mock('../models/wbs', () => ({ find: jest.fn() }));
 jest.mock('../utilities/emailSender');
 jest.mock('../utilities/permissions');
 jest.mock('../utilities/nodeCache');
 const UserProfile = require('../models/userProfile');
+const Task = require('../models/task');
+const WBS = require('../models/wbs');
 
 const TimeEntry = jest.fn().mockImplementation(() => ({
   save: jest.fn(),
@@ -159,6 +159,35 @@ describe('TimeEntryController', () => {
   });
 
   describe('getTimeEntriesForSpecifiedPeriod', () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const params = { fromdate: '2025-01-01T12:00:00Z', todate: '2025-01-31T12:00:00Z', userId };
+    const projectId = new mongoose.Types.ObjectId();
+    const taskId = new mongoose.Types.ObjectId();
+    const links = ['https://example.com/one', 'https://example.com/two'];
+
+    const request = async (entries, query) => {
+      const res = { status: jest.fn().mockReturnThis(), send: jest.fn() };
+      TimeEntry.find.mockReturnValueOnce({
+        sort: jest.fn().mockResolvedValue(
+          entries.map((entry) => ({
+            toObject: () => ({ totalSeconds: 3900, ...entry }),
+          })),
+        ),
+      });
+      await controller.getTimeEntriesForSpecifiedPeriod({ params, query }, res);
+      expect(res.status).toHaveBeenCalledWith(200);
+      return res.send.mock.calls[0][0];
+    };
+
+    beforeEach(() => {
+      Task.find.mockReturnValue({
+        lean: async () => [{ _id: taskId, taskName: 'Test Task', relatedWorkLinks: links }],
+      });
+      jest.spyOn(Project, 'find').mockReturnValue({
+        lean: async () => [{ _id: projectId, projectName: 'Test Project' }],
+      });
+    });
+
     it('should return 400 if request is invalid', async () => {
       const req = { params: { fromdate: 'invalid', todate: '2025-01-31', userId: 'user1' } };
       const res = { status: jest.fn().mockReturnThis(), send: jest.fn() };
@@ -171,32 +200,93 @@ describe('TimeEntryController', () => {
       );
     });
 
-    it('should return time entries for a specified period', async () => {
-      const req = { params: { fromdate: '2025-01-01', todate: '2025-01-31', userId: 'user1' } };
-      const res = { status: jest.fn().mockReturnThis(), send: jest.fn() };
-      jest.spyOn(TimeEntry, 'find').mockReturnValue({
-        populate: jest.fn().mockReturnThis(),
-        sort: jest.fn().mockReturnThis(),
-        exec: jest.fn().mockResolvedValue([
+    it.each([undefined, 'false'])(
+      'preserves the original response for includeTaskLinks=%s',
+      async (flag) => {
+        const result = await request(
+          [{ projectId, taskId }],
+          flag ? { includeTaskLinks: flag } : undefined,
+        );
+        expect(TimeEntry.find).toHaveBeenCalledWith({
+          entryType: { $in: ['default', 'person', null] },
+          personId: userId,
+          dateOfWork: { $gte: '2025-01-01', $lte: '2025-01-31' },
+        });
+        expect(Task.find).toHaveBeenCalledWith(
+          { _id: { $in: [String(taskId)] } },
+          'taskName wbsId',
+        );
+        expect(result).toEqual([
           {
-            toObject: () => ({
-              _id: 'entry1',
-              projectId: 'proj1',
-              taskId: 'task1',
-              totalSeconds: 7200,
-              dateOfWork: '2025-01-01',
-            }),
+            projectId,
+            taskId,
+            taskName: 'Test Task',
+            projectName: 'Test Project',
+            hours: 1,
+            minutes: 5,
           },
-        ]),
-        then(resolve, reject) {
-          return this.exec().then(resolve, reject);
-        },
+        ]);
+      },
+    );
+
+    it('loads links once for repeated tasks and handles missing, deleted and malformed data', async () => {
+      const tasks = [
+        { _id: taskId, relatedWorkLinks: links },
+        { _id: new mongoose.Types.ObjectId(), relatedWorkLinks: [null, links[0], 42, ' '] },
+        { _id: new mongoose.Types.ObjectId(), relatedWorkLinks: [] },
+        { _id: new mongoose.Types.ObjectId(), relatedWorkLinks: 'invalid' },
+        { _id: new mongoose.Types.ObjectId(), deleted: true, relatedWorkLinks: links },
+      ];
+      Task.find.mockReturnValueOnce({ lean: async () => tasks });
+      const entries = [
+        ...tasks.map((task) => ({ taskId: task._id, projectId })),
+        { taskId: String(taskId), projectId },
+        { taskId: new mongoose.Types.ObjectId(), projectId },
+        { taskId: 'bad-id', projectId },
+        { projectId },
+        {},
+      ];
+      const result = await request(entries, { includeTaskLinks: 'true' });
+      expect(result.map((entry) => entry.relatedWorkLinks)).toEqual([
+        links,
+        [links[0]],
+        [],
+        [],
+        [],
+        links,
+        [],
+        [],
+        undefined,
+        undefined,
+      ]);
+      expect(Task.find).toHaveBeenCalledTimes(1);
+      const ids = Task.find.mock.calls[0][0]._id.$in;
+      expect(ids).toHaveLength(7);
+      expect(ids).not.toContain('bad-id');
+      expect(Project.find).toHaveBeenCalledTimes(1);
+      expect(WBS.find).not.toHaveBeenCalled();
+      expect(Task.findById).not.toHaveBeenCalled();
+    });
+
+    it('resolves legacy task IDs without additional per-entry lookups', async () => {
+      const wbsId = new mongoose.Types.ObjectId();
+      Task.find.mockReturnValueOnce({
+        lean: async () => [{ _id: taskId, wbsId, relatedWorkLinks: links }],
       });
-      jest.spyOn(Task, 'findById').mockResolvedValue({ taskName: 'Test Task' });
-      jest.spyOn(Project, 'findById').mockResolvedValue({ projectName: 'Test Project' });
-      await controller.getTimeEntriesForSpecifiedPeriod(req, res);
-      expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.send).toHaveBeenCalledWith(expect.any(Array));
+      WBS.find.mockReturnValueOnce({ lean: async () => [{ _id: wbsId, projectId }] });
+      const result = await request([{ projectId: taskId }, { projectId: taskId }], {
+        includeTaskLinks: 'true',
+      });
+      expect(result[0]).toMatchObject({ taskId, wbsId, projectId, relatedWorkLinks: links });
+      expect(result[1]).toEqual(result[0]);
+      expect(WBS.find).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips all related lookups for an empty period', async () => {
+      expect(await request([], { includeTaskLinks: 'true' })).toEqual([]);
+      expect(Task.find).not.toHaveBeenCalled();
+      expect(Project.find).not.toHaveBeenCalled();
+      expect(WBS.find).not.toHaveBeenCalled();
     });
   });
 

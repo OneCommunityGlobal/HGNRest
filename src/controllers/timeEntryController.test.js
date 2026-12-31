@@ -14,13 +14,16 @@ jest.mock('../models/userProfile', () => ({
   findByIdAndUpdate: jest.fn(),
 }));
 jest.mock('../models/project', () => ({
+  find: jest.fn(),
   findById: jest.fn(),
 }));
 jest.mock('../models/task', () => ({
+  find: jest.fn(),
   findById: jest.fn(),
   findOneAndUpdate: jest.fn(),
 }));
 jest.mock('../models/wbs', () => ({
+  find: jest.fn(),
   findById: jest.fn(),
 }));
 jest.mock('../utilities/emailSender', () => jest.fn());
@@ -608,16 +611,14 @@ describe('Unit Tests: timeEntryController', () => {
     test('200 with enrichment and hours/minutes mapping', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const req = { params: { fromdate: '2025-01-01', todate: '2025-01-31', userId } };
-      const te = {
-        toObject: () => ({
-          totalSeconds: 3900,
-          taskId: new mongoose.Types.ObjectId(),
-          projectId: new mongoose.Types.ObjectId(),
-        }),
-      };
+      const taskId = new mongoose.Types.ObjectId();
+      const projectId = new mongoose.Types.ObjectId();
+      const te = { toObject: () => ({ totalSeconds: 3900, taskId, projectId }) };
       TimeEntry.find.mockReturnValue({ sort: jest.fn().mockResolvedValue([te]) });
-      Task.findById.mockResolvedValue({ taskName: 'Task A' });
-      Project.findById.mockResolvedValue({ projectName: 'Proj A' });
+      Task.find.mockReturnValue({ lean: async () => [{ _id: taskId, taskName: 'Task A' }] });
+      Project.find.mockReturnValue({
+        lean: async () => [{ _id: projectId, projectName: 'Proj A' }],
+      });
 
       const res = mockRes;
       await controller.getTimeEntriesForSpecifiedPeriod(req, res);
