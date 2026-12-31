@@ -21,6 +21,8 @@ const permissionsRoles = [
     roleName: 'Administrator',
     permissions: [
       NOTES_PERMISSION,
+      // Education Portal: review and approve students' lesson plan drafts
+      'reviewLessonPlanDrafts',
       // Reports
       'getWeeklySummaries',
       'getVolunteerWeeklySummary',
@@ -235,6 +237,8 @@ const permissionsRoles = [
     permissions: [
       NOTES_PERMISSION,
       DELETE_NOTES_PERMISSION,
+      // Education Portal: review and approve students' lesson plan drafts
+      'reviewLessonPlanDrafts',
       'accessPRTeamDashboard',
       'postRole',
       'deleteRole',
