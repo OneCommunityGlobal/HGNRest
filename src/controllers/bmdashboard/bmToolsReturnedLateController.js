@@ -1,3 +1,4 @@
+// Version 1.0.0
 const mongoose = require('mongoose');
 
 const bmToolsReturnedLateController = function () {
@@ -5,7 +6,6 @@ const bmToolsReturnedLateController = function () {
   const Project = require('../../models/project');
   const BuildingProject = require('../../models/bmdashboard/buildingProject');
 
-  const UNKNOWN_PROJECT = 'Unknown Project';
 
   const getSingleQueryValue = (value) => {
     if (value === undefined || value === null || value === '') return null;
@@ -52,14 +52,20 @@ const bmToolsReturnedLateController = function () {
     return nameById;
   };
 
-  const getProjectNameMap = async (projectIds) => {
+  const getProjectNameMap = async () => {
+    // Use the complete, stable ID order so filters never rename orphaned projects.
+    const projectIds = (await ToolReturn.distinct('projectId'))
+      .map((projectId) => projectId.toString())
+      .sort();
+    // BM Dashboard project names first, then main HGN project names for older records
     const projectNameById = await findProjectNames(projectIds);
-    projectIds.forEach((currentProjectId) => {
-      const key = currentProjectId.toString();
-      if (!projectNameById[key]) {
-        projectNameById[key] = UNKNOWN_PROJECT;
+
+    projectIds.forEach((currentProjectId, index) => {
+      if (!projectNameById[currentProjectId]) {
+        projectNameById[currentProjectId] = `Project ${index + 1}`;
       }
     });
+
     return projectNameById;
   };
 
@@ -166,10 +172,7 @@ const bmToolsReturnedLateController = function () {
         });
       }
 
-      const projectIds = [
-        ...new Set(toolData.map((record) => record.projectId?.toString()).filter(Boolean)),
-      ];
-      const projectNameById = await getProjectNameMap(projectIds);
+      const projectNameById = await getProjectNameMap();
       const results = buildToolStats(toolData, projectNameById);
       res.status(200).json({
         success: true,
@@ -187,20 +190,12 @@ const bmToolsReturnedLateController = function () {
 
   const getAvailableProjects = async (req, res) => {
     try {
-      const projectIds = await ToolReturn.distinct('projectId');
-      const projectNameById = await getProjectNameMap(projectIds);
-      const allProjects = projectIds
-        .map((projectId) => ({
-          _id: projectId,
-          projectName: projectNameById[projectId.toString()],
-        }))
-        .sort((a, b) => a.projectName.localeCompare(b.projectName));
+      const projectNameById = await getProjectNameMap();
       res.status(200).json({
         success: true,
-        data: allProjects.map((project) => ({
-          projectId: project._id.toString(),
-          projectName: project.projectName,
-        })),
+        data: Object.entries(projectNameById)
+          .map(([projectId, projectName]) => ({ projectId, projectName }))
+          .sort((a, b) => a.projectName.localeCompare(b.projectName)),
       });
     } catch (err) {
       res.status(500).json({ success: false, error: `Server error ${err.message}` });
