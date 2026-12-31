@@ -198,5 +198,42 @@ describe('Tool availability charts read the Tools List records', () => {
         ['Yet to Receive', 1],
       ]);
     });
+
+    it('returns 400 for an invalid toolId', async () => {
+      const res = makeResponse();
+      await getToolAvailability({ query: { toolId: 'invalid-id' } }, res);
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Invalid toolId format' });
+    });
+
+    it('returns 400 for an invalid projectId', async () => {
+      const res = makeResponse();
+      await getToolAvailability({ query: { projectId: 'invalid-id' } }, res);
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Invalid projectId format' });
+    });
+
+    it('counts only the tools of the requested tool type', async () => {
+      const res = makeResponse();
+      await getToolAvailability({ query: { toolId: String(type.hammer) } }, res);
+      const [body] = res.json.mock.calls[0];
+      expect(res.status).toHaveBeenCalledWith(200);
+      // All three hammers, across both projects
+      expect(body.total).toBe(3);
+      expect(body.tools.map((t) => t.name)).toEqual(['Hammer', 'Hammer', 'Hammer']);
+    });
+
+    it('returns 500 when the query fails', async () => {
+      const findSpy = jest.spyOn(BuildingTool, 'find').mockImplementationOnce(() => {
+        throw new Error('Database down');
+      });
+      const res = makeResponse();
+
+      await getToolAvailability({ query: {} }, res);
+
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({ error: 'Internal server error' });
+      findSpy.mockRestore();
+    });
   });
 });

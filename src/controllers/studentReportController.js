@@ -4,16 +4,39 @@ const UserProfile = require('../models/userProfile');
 const EducationTask = require('../models/educationTask');
 require('../models/lessonPlan');
 
+// Statuses that always appear in the report, even with a count of 0.
+const KNOWN_TASK_STATUSES = [
+  'assigned',
+  'in_progress',
+  'submitted',
+  'changes_requested',
+  'completed',
+  'graded',
+];
+const DONE_STATUSES = new Set(['completed', 'graded']);
+
+// "Assigned", " in progress " and "changes-requested" are counted as
+// "assigned", "in_progress" and "changes_requested". A missing status is "unknown".
+function normalizeStatus(status) {
+  if (typeof status !== 'string' || !status.trim()) return 'unknown';
+  return status
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+}
+
+const isDone = (task) => DONE_STATUSES.has(normalizeStatus(task.status));
+
 const studentReportController = function () {
   // --- Helper Functions (Logic remains the same, just keeping them organized) ---
 
   function calculateTaskStatistics(tasks) {
-    const byStatus = {
-      assigned: tasks.filter((t) => t.status === 'assigned').length,
-      in_progress: tasks.filter((t) => t.status === 'in_progress').length,
-      completed: tasks.filter((t) => t.status === 'completed').length,
-      graded: tasks.filter((t) => t.status === 'graded').length,
-    };
+    // Count every status, so the breakdown always adds up to the number of tasks.
+    const byStatus = Object.fromEntries(KNOWN_TASK_STATUSES.map((status) => [status, 0]));
+    tasks.forEach((task) => {
+      const status = normalizeStatus(task.status);
+      byStatus[status] = (byStatus[status] || 0) + 1;
+    });
 
     const byType = {
       read: tasks.filter((t) => t.type === 'read').length,
@@ -83,7 +106,7 @@ const studentReportController = function () {
         };
       }
       lessonMap[lessonId].totalTasks += 1;
-      if (['completed', 'graded'].includes(task.status)) {
+      if (isDone(task)) {
         lessonMap[lessonId].completedTasks += 1;
       }
     });
@@ -101,7 +124,7 @@ const studentReportController = function () {
         type: 'task',
         date: t.completedAt || t.assignedAt,
         title: t.type,
-        status: t.status,
+        status: normalizeStatus(t.status),
       })),
       ...progress.map((p) => ({
         type: 'progress',
@@ -136,6 +159,7 @@ const studentReportController = function () {
 
     const taskStats = calculateTaskStatistics(tasks);
     const progressStats = calculateProgressStats(progress);
+    const doneCount = tasks.filter(isDone).length;
 
     const report = {
       studentInfo: {
@@ -156,16 +180,9 @@ const studentReportController = function () {
       lessonCompletionSummary: getLessonCompletionSummary(tasks),
       overallPerformanceSummary: {
         totalTasksAssigned: tasks.length,
-        totalTasksCompleted: tasks.filter((t) => ['completed', 'graded'].includes(t.status)).length,
+        totalTasksCompleted: doneCount,
         averageGrade: calculateAverageGrade(tasks),
-        completionPercentage:
-          tasks.length > 0
-            ? Math.round(
-                (tasks.filter((t) => ['completed', 'graded'].includes(t.status)).length /
-                  tasks.length) *
-                  100,
-              )
-            : 0,
+        completionPercentage: tasks.length > 0 ? Math.round((doneCount / tasks.length) * 100) : 0,
         averageAssessmentScore: progressStats.averageScore,
       },
       timeline: buildProgressTimeline(tasks, progress),
@@ -207,7 +224,7 @@ const studentReportController = function () {
         tasks: data.tasks.map((t) => ({
           id: t._id,
           type: t.type,
-          status: t.status,
+          status: normalizeStatus(t.status),
           grade: t.grade,
         })),
         progress: data.progress.map((p) => ({ id: p._id, atom: p.atomId?.name, status: p.status })),

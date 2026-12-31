@@ -78,7 +78,7 @@ describe('bmMaterialsController', () => {
         },
         {
           path: 'itemType',
-          select: '_id name unit',
+          select: '_id name unit unitPrice',
         },
         {
           path: 'updateRecord',

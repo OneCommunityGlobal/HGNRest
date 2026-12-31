@@ -1,4 +1,4 @@
-import mongoose from 'mongoose';
+const mongoose = require('mongoose');
 
 const AtomTaskTemplateSchema = new mongoose.Schema(
   {
@@ -38,4 +38,4 @@ const AtomTaskTemplateSchema = new mongoose.Schema(
   },
 );
 
-export default mongoose.model('AtomTaskTemplate', AtomTaskTemplateSchema);
+module.exports = mongoose.model('AtomTaskTemplate', AtomTaskTemplateSchema);

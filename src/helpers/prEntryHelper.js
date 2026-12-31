@@ -34,6 +34,14 @@ const PR_RATINGS = [
 
 const RATING_VALUES = PR_RATINGS.map((rating) => rating.value);
 
+/**
+ * Ratings that count as a completed, qualifying PR review toward a reviewer's
+ * current-week requirement, historical weekly counts, and promotion eligibility.
+ *
+ * Excludes "Did not review", "No Image" (strikethrough), and null (unrated).
+ */
+const QUALIFYING_REVIEW_RATINGS = ['Needs more details', 'Good', 'Exceptional'];
+
 /** Where an entry came from. Kept so a parsed entry can be told from a typed one. */
 const PR_ENTRY_SOURCES = ['manual', 'weeklySummary'];
 
@@ -199,6 +207,7 @@ function groupEntriesByWeek(entries) {
 module.exports = {
   PR_RATINGS,
   RATING_VALUES,
+  QUALIFYING_REVIEW_RATINGS,
   PR_ENTRY_SOURCES,
   normalisePrNumber,
   extractPrNumbersFromSummary,
