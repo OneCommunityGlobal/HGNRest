@@ -2,9 +2,27 @@ const mongoose = require('mongoose');
 
 const { Schema } = mongoose;
 
+const LESSON_TITLE_MAX_LENGTH = 40;
+const LESSON_CONTENT_MAX_LENGTH = 500;
+
 const buildingNewLesson = new Schema({
-  title: { type: String, required: true, maxLength: 20 },
-  content: { type: String, required: true, maxLength: 500 },
+  title: {
+    type: String,
+    required: [true, 'Lesson title is required'],
+    trim: true,
+    maxLength: [
+      LESSON_TITLE_MAX_LENGTH,
+      `Lesson title must be ${LESSON_TITLE_MAX_LENGTH} characters or fewer`,
+    ],
+  },
+  content: {
+    type: String,
+    required: true,
+    maxLength: [
+      LESSON_CONTENT_MAX_LENGTH,
+      `Lesson content must be ${LESSON_CONTENT_MAX_LENGTH} characters or fewer`,
+    ],
+  },
   date: { type: Date, required: true, default: Date.now },
   author: { type: mongoose.SchemaTypes.ObjectId, ref: 'userProfile', required: true },
   tags: [{ type: String, required: true, maxLength: 10 }],
