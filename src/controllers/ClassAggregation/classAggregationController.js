@@ -32,19 +32,21 @@ async function getMetrics(studentId) {
 }
 
 // ---------------------- Score Logic ----------------------
-async function computeStudentScore(studentId) {
-  const profile = await getProfile(studentId);
-  const metrics = await getMetrics(studentId);
-
-  if (!profile || !metrics) return null;
-
-  const ps = profile.progressSummary;
+function calculateStudentScore(profile, metrics) {
+  const ps = profile?.progressSummary;
+  if (!ps || !metrics || !(ps.totalAtoms > 0)) return null;
 
   const C = (ps.totalCompleted / ps.totalAtoms) * 100;
   const A = metrics.averageScore;
   const E = metrics.engagementRate;
 
-  return Wc * C + Wa * A + We * E;
+  const score = Wc * C + Wa * A + We * E;
+  return Number.isFinite(score) ? score : null;
+}
+
+async function computeStudentScore(studentId) {
+  const [profile, metrics] = await Promise.all([getProfile(studentId), getMetrics(studentId)]);
+  return calculateStudentScore(profile, metrics);
 }
 
 function performanceCategory(score) {
@@ -64,6 +66,7 @@ async function computeGroupPerformance(groupId) {
 }
 
 module.exports = {
+  calculateStudentScore,
   computeStudentScore,
   performanceCategory,
   computeGroupPerformance,
