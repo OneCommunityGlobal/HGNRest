@@ -1,8 +1,15 @@
 jest.mock('../../../models/bmdashboard/buildingProject', () => ({
   findById: jest.fn(),
+  find: jest.fn(),
 }));
 
 jest.mock('../../../models/bmdashboard/buildingTool', () => ({
+  find: jest.fn(),
+}));
+
+jest.mock('../../../models/costs', () => ({
+  COST_CATEGORIES: jest.requireActual('../../../models/costs').COST_CATEGORIES,
+  DEFAULT_HOURLY_RATE: 25,
   find: jest.fn(),
 }));
 
@@ -18,16 +25,26 @@ jest.mock('../../../utilities/projectBudgetHelper', () => ({
 jest.mock('../../../models/bmdashboard/projectBudget', () => ({}));
 
 const BuildingProject = require('../../../models/bmdashboard/buildingProject');
+const Cost = require('../../../models/costs');
 const BuildingTool = require('../../../models/bmdashboard/buildingTool');
 const {
   getMaterialPurchaseCostByProject,
 } = require('../../../services/bmdashboard/materialPurchaseCostService');
 const { getProjectBudget } = require('../../../utilities/projectBudgetHelper');
+const costsController = require('../../costsController');
 const { getExpensesByProject } = require('../bmActualVsPlannedCostController');
 
 const PROJECT_ID = '507f1f77bcf86cd799439011';
 
 const lean = (value) => ({ lean: () => Promise.resolve(value) });
+
+const mockProject = (project) => {
+  BuildingProject.findById.mockReturnValue(lean(project));
+  BuildingProject.find.mockReturnValue(lean([{ _id: PROJECT_ID, ...project }]));
+};
+
+const mockToolPurchases = (...purchaseRecord) =>
+  BuildingTool.find.mockReturnValue(lean([{ project: PROJECT_ID, purchaseRecord }]));
 
 const makeRes = () => {
   const res = {};
@@ -51,13 +68,10 @@ const plannedByCategory = (payload) =>
 describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    BuildingProject.findById.mockReturnValue(
-      lean({ name: 'Building 3', members: [{ hours: 100 }, { hours: 300 }] }),
-    );
+    mockProject({ name: 'Building 3', members: [{ hours: 100 }, { hours: 300 }] });
+    Cost.find.mockReturnValue(lean([]));
     getMaterialPurchaseCostByProject.mockResolvedValue([{ project: PROJECT_ID, totalCost: 1500 }]);
-    BuildingTool.find.mockReturnValue(
-      lean([{ purchaseRecord: [{ status: 'Approved', quantity: 2, unitPrice: 250 }] }]),
-    );
+    mockToolPurchases({ status: 'Approved', quantity: 2, unitPrice: 250 });
     getProjectBudget.mockResolvedValue(null);
   });
 
@@ -65,10 +79,52 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
     const payload = (await callEndpoint()).json.mock.calls[0][0];
 
     expect(getMaterialPurchaseCostByProject).toHaveBeenCalledWith({ projectIds: [PROJECT_ID] });
-    expect(BuildingTool.find).toHaveBeenCalledWith({ project: PROJECT_ID }, 'purchaseRecord');
     // Labor: 400 hours x $25. Materials: approved purchases. Equipment: 2 x $250.
     expect(actualByCategory(payload)).toEqual({ Labor: 10000, Equipment: 500, Materials: 1500 });
     expect(payload.totalActualCost).toBe(12000);
+  });
+
+  it('shows the same labor, equipment, materials and total as Cost Breakdown by Category', async () => {
+    // Building 3 on dev: admin-entered costs on top of member hours and purchases
+    Cost.find.mockReturnValue(
+      lean([
+        {
+          projectId: PROJECT_ID,
+          category: 'Total Cost of Labor',
+          amount: 43201,
+          costDate: '2025-08-08T21:44:10.255Z',
+          source: 'manual',
+        },
+        {
+          projectId: PROJECT_ID,
+          category: 'Total Cost of Equipment',
+          amount: 42674,
+          costDate: '2025-08-10T21:44:10.255Z',
+          source: 'manual',
+        },
+      ]),
+    );
+    BuildingProject.findById.mockReturnValue({
+      ...lean({ name: 'Building 3' }),
+      select: () => lean({ name: 'Building 3' }),
+    });
+
+    const expenses = (await callEndpoint()).json.mock.calls[0][0];
+    const res = makeRes();
+    await costsController().getCostBreakdown({ query: { projectId: PROJECT_ID } }, res);
+    const costBreakdown = res.json.mock.calls[0][0];
+
+    expect(actualByCategory(expenses)).toEqual({
+      Labor: 53201,
+      Equipment: 43174,
+      Materials: 1500,
+    });
+    expect(
+      Object.fromEntries(
+        costBreakdown.breakdown.map((b) => [b.category.replace('Total Cost of ', ''), b.amount]),
+      ),
+    ).toEqual(actualByCategory(expenses));
+    expect(costBreakdown.totalCost).toBe(expenses.totalActualCost);
   });
 
   it('returns identical numbers on repeated calls (no random values)', async () => {
@@ -88,15 +144,9 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
   });
 
   it('does not count pending or rejected tool purchases', async () => {
-    BuildingTool.find.mockReturnValue(
-      lean([
-        {
-          purchaseRecord: [
-            { status: 'Pending', quantity: 1, unitPrice: 100 },
-            { status: 'Rejected', quantity: 1, unitPrice: 100 },
-          ],
-        },
-      ]),
+    mockToolPurchases(
+      { status: 'Pending', quantity: 1, unitPrice: 100 },
+      { status: 'Rejected', quantity: 1, unitPrice: 100 },
     );
 
     const payload = (await callEndpoint()).json.mock.calls[0][0];
@@ -105,9 +155,7 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
   });
 
   it('ignores members with missing or non-numeric hours', async () => {
-    BuildingProject.findById.mockReturnValue(
-      lean({ name: 'Building 3', members: [{ hours: 100 }, {}, { hours: 'n/a' }] }),
-    );
+    mockProject({ name: 'Building 3', members: [{ hours: 100 }, {}, { hours: 'n/a' }] });
 
     const payload = (await callEndpoint()).json.mock.calls[0][0];
 
@@ -118,7 +166,7 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
   it('rounds currency to cents', async () => {
     getMaterialPurchaseCostByProject.mockResolvedValue([{ totalCost: 0.1 + 0.2 }]);
     BuildingTool.find.mockReturnValue(lean([]));
-    BuildingProject.findById.mockReturnValue(lean({ name: 'Building 3', members: [] }));
+    mockProject({ name: 'Building 3', members: [] });
 
     const payload = (await callEndpoint()).json.mock.calls[0][0];
 

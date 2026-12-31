@@ -37,24 +37,6 @@ function approvedPurchaseAmount(record) {
 }
 
 /**
- * Total cost of approved purchase records across inventory documents.
- *
- * @param {Array} inventoryDocs - Array of buildingMaterial or buildingTool documents
- * @returns {number}
- */
-function sumApprovedPurchases(inventoryDocs) {
-  return (inventoryDocs || []).reduce(
-    (total, doc) =>
-      total +
-      (Array.isArray(doc.purchaseRecord) ? doc.purchaseRecord : []).reduce(
-        (sum, record) => sum + approvedPurchaseAmount(record),
-        0,
-      ),
-    0,
-  );
-}
-
-/**
  * Extracts approved purchase records grouped by date from inventory documents.
  * Used for both materials and tools/equipment.
  *
@@ -79,6 +61,80 @@ function aggregateApprovedPurchasesByDate(inventoryDocs) {
   });
 
   return costsByDate;
+}
+
+/**
+ * Day a project's labor cost is recorded on. Member hours have no dates of their own.
+ */
+function laborDateKey(project) {
+  const laborDate = project.dateCreated || project.createdAt || new Date();
+  return new Date(laborDate).toISOString().split('T')[0];
+}
+
+/**
+ * Labor and equipment costs, one row per project, category and date. Used by both Cost
+ * Breakdown by Category and Actual vs Planned Costs, so the two charts always agree.
+ *
+ * Costs are computed from current member hours and approved tool purchases, not from the
+ * stored 'aggregation' entries, which are only as recent as the last refresh. Entries added
+ * by an admin count on top, and one with the same project, category and date as a computed
+ * cost (a correction) replaces it.
+ *
+ * Materials are not included: see getMaterialPurchaseCostByProject.
+ *
+ * @returns {Promise<Array<{projectId: string, projectName: string, category: string, amount: number}>>}
+ */
+async function getLaborAndEquipmentCosts({ projectId, startDate, endDate } = {}) {
+  const [LABOR, , EQUIPMENT] = COST_CATEGORIES;
+  const [projects, tools, entries] = await Promise.all([
+    BuildingProject.find(projectId ? { _id: projectId } : {}).lean(),
+    BuildingTool.find(projectId ? { project: projectId } : {}, 'project purchaseRecord').lean(),
+    Cost.find({
+      source: { $ne: 'aggregation' },
+      category: { $in: [LABOR, EQUIPMENT] },
+      ...(projectId && { projectId }),
+    }).lean(),
+  ]);
+
+  const toolsByProject = new Map();
+  tools.forEach((tool) => {
+    const key = String(tool.project);
+    toolsByProject.set(key, [...(toolsByProject.get(key) || []), tool]);
+  });
+
+  const rowKey = (row) =>
+    `${row.projectId}|${row.category}|${row.costDate && new Date(row.costDate).getTime()}`;
+  const overridden = new Set(entries.map(rowKey));
+
+  const computed = projects.flatMap((project) => {
+    const toRow = (category, dateKey, amount) => ({
+      projectId: project._id,
+      projectName: project.name,
+      category,
+      costDate: new Date(dateKey),
+      amount,
+    });
+    const equipmentByDate = aggregateApprovedPurchasesByDate(
+      toolsByProject.get(String(project._id)) || [],
+    );
+    return [
+      toRow(LABOR, laborDateKey(project), calculateProjectLaborCost(project)),
+      ...[...equipmentByDate].map(([dateKey, amount]) => toRow(EQUIPMENT, dateKey, amount)),
+    ].filter((row) => row.amount > 0 && !overridden.has(rowKey(row)));
+  });
+
+  return [...computed, ...entries]
+    .filter(
+      ({ costDate }) =>
+        (!startDate || new Date(costDate) >= new Date(startDate)) &&
+        (!endDate || new Date(costDate) <= new Date(endDate)),
+    )
+    .map((row) => ({
+      projectId: String(row.projectId),
+      projectName: row.projectName || 'Unknown',
+      category: row.category,
+      amount: Number(row.amount) || 0,
+    }));
 }
 
 /**
@@ -159,9 +215,7 @@ async function runCostAggregation(projectIds) {
         // --- Labor ---
         const laborCost = calculateProjectLaborCost(project);
         if (laborCost > 0) {
-          const laborDate = project.dateCreated || project.createdAt || new Date();
-          const laborDateKey = new Date(laborDate).toISOString().split('T')[0];
-          const laborCostsByDate = new Map([[laborDateKey, laborCost]]);
+          const laborCostsByDate = new Map([[laborDateKey(project), laborCost]]);
           projectOps.push(
             ...buildUpsertOps(
               { projectId, projectName, projectType },
@@ -257,6 +311,5 @@ function triggerProjectAggregation(projectId) {
 module.exports = {
   runCostAggregation,
   triggerProjectAggregation,
-  calculateProjectLaborCost,
-  sumApprovedPurchases,
+  getLaborAndEquipmentCosts,
 };

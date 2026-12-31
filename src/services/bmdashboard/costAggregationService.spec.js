@@ -39,6 +39,7 @@ function makeProject(overrides = {}) {
 describe('costAggregationService', () => {
   let runCostAggregation;
   let triggerProjectAggregation;
+  let getLaborAndEquipmentCosts;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -49,6 +50,7 @@ describe('costAggregationService', () => {
       const service = require('./costAggregationService');
       runCostAggregation = service.runCostAggregation;
       triggerProjectAggregation = service.triggerProjectAggregation;
+      getLaborAndEquipmentCosts = service.getLaborAndEquipmentCosts;
     });
   });
 
@@ -480,6 +482,88 @@ describe('costAggregationService', () => {
       await Promise.resolve();
 
       expect(logger.logException).toHaveBeenCalled();
+    });
+  });
+
+  // ========================
+  // getLaborAndEquipmentCosts
+  // ========================
+  describe('getLaborAndEquipmentCosts', () => {
+    const LABOR = 'Total Cost of Labor';
+    const EQUIPMENT = 'Total Cost of Equipment';
+    const lean = (value) => ({ lean: () => Promise.resolve(value) });
+    const setup = (entries = []) => {
+      BuildingProject.find = jest.fn().mockReturnValue(
+        lean([
+          {
+            _id: VALID_OID_STR,
+            name: 'P1',
+            dateCreated: '2025-01-01T09:30:00Z',
+            members: [{ hours: 10 }],
+          },
+        ]),
+      );
+      BuildingTool.find = jest.fn().mockReturnValue(
+        lean([
+          {
+            project: VALID_OID_STR,
+            purchaseRecord: [
+              { status: 'Approved', quantity: 2, unitPrice: 50, date: '2025-03-01T10:00:00Z' },
+              { status: 'Pending', quantity: 9, unitPrice: 99, date: '2025-03-01T10:00:00Z' },
+            ],
+          },
+        ]),
+      );
+      Cost.find = jest.fn().mockReturnValue(lean(entries));
+    };
+    const entry = (category, amount, costDate) => ({
+      projectId: VALID_OID_STR,
+      projectName: 'P1',
+      category,
+      amount,
+      costDate,
+    });
+    const amounts = (rows) => rows.map((row) => [row.category, row.amount]);
+
+    test('computes from current hours and purchases, not stored aggregation entries', async () => {
+      setup();
+      const rows = await getLaborAndEquipmentCosts({ projectId: VALID_OID_STR });
+      expect(amounts(rows)).toEqual([
+        [LABOR, 250],
+        [EQUIPMENT, 100],
+      ]);
+      expect(Cost.find.mock.calls[0][0]).toMatchObject({
+        projectId: VALID_OID_STR,
+        source: { $ne: 'aggregation' },
+      });
+    });
+
+    test('adds admin entries on top of computed costs', async () => {
+      setup([entry(LABOR, 1000, new Date('2025-02-01T21:44:10Z'))]);
+      const rows = await getLaborAndEquipmentCosts();
+      expect(amounts(rows)).toEqual([
+        [LABOR, 250],
+        [EQUIPMENT, 100],
+        [LABOR, 1000],
+      ]);
+    });
+
+    test('a corrected aggregation entry replaces the computed cost for that date', async () => {
+      setup([entry(LABOR, 400, new Date('2025-01-01'))]);
+      const rows = await getLaborAndEquipmentCosts();
+      expect(amounts(rows)).toEqual([
+        [EQUIPMENT, 100],
+        [LABOR, 400],
+      ]);
+    });
+
+    test('filters by date range', async () => {
+      setup([entry(LABOR, 1000, new Date('2025-02-01'))]);
+      const rows = await getLaborAndEquipmentCosts({
+        startDate: '2025-01-15',
+        endDate: '2025-02-15',
+      });
+      expect(amounts(rows)).toEqual([[LABOR, 1000]]);
     });
   });
 });

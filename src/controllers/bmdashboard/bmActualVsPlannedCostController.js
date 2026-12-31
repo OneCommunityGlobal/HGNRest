@@ -1,16 +1,13 @@
 const mongoose = require('mongoose');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
-const BuildingTool = require('../../models/bmdashboard/buildingTool');
 const { getProjectBudget, budgetTotal } = require('../../utilities/projectBudgetHelper');
 const {
   getMaterialPurchaseCostByProject,
 } = require('../../services/bmdashboard/materialPurchaseCostService');
-const {
-  calculateProjectLaborCost,
-  sumApprovedPurchases,
-} = require('../../services/bmdashboard/costAggregationService');
+const { getLaborAndEquipmentCosts } = require('../../services/bmdashboard/costAggregationService');
 
 const roundCurrency = (value) => Math.round(value * 100) / 100;
+const sumBy = (rows, field) => rows.reduce((sum, row) => sum + (row[field] || 0), 0);
 
 const getExpensesByProject = async (req, res) => {
   const { projectId } = req.params;
@@ -26,19 +23,23 @@ const getExpensesByProject = async (req, res) => {
       return res.status(404).json({ error: 'Project not found' });
     }
 
-    // Actual costs use the same rules as the other Financials cards (Cost Breakdown by
-    // Category, Total Material Cost Per Project), so the numbers agree across the page:
-    // labor = member hours x $25/hr, materials and equipment = approved purchases x unit price.
-    const [materialRows, tools] = await Promise.all([
+    // Same cost functions as Cost Breakdown by Category and Total Material Cost Per Project,
+    // so the numbers agree across the page.
+    const [materialRows, costRows] = await Promise.all([
       getMaterialPurchaseCostByProject({ projectIds: [projectId] }),
-      BuildingTool.find({ project: projectId }, 'purchaseRecord').lean(),
+      getLaborAndEquipmentCosts({ projectId }),
     ]);
+    const costOf = (category) =>
+      roundCurrency(
+        sumBy(
+          costRows.filter((row) => row.category === category),
+          'amount',
+        ),
+      );
 
-    const laborCost = roundCurrency(calculateProjectLaborCost(project));
-    const totalMaterialsCost = roundCurrency(
-      materialRows.reduce((sum, row) => sum + (row.totalCost || 0), 0),
-    );
-    const totalEquipmentCost = roundCurrency(sumApprovedPurchases(tools));
+    const laborCost = costOf('Total Cost of Labor');
+    const totalMaterialsCost = roundCurrency(sumBy(materialRows, 'totalCost'));
+    const totalEquipmentCost = costOf('Total Cost of Equipment');
     const totalActualCost = roundCurrency(laborCost + totalMaterialsCost + totalEquipmentCost);
 
     // Planned costs come from the budget set on the Project Dashboard; 0 when none is set
