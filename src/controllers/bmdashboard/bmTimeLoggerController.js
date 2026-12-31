@@ -144,13 +144,12 @@ const bmTimeLoggerController = function (bmTimeLog) {
       const { projectId, memberId } = req.params;
       const { timeLogId } = req.body;
       const now = new Date();
-
       const updatedTimeLog = await bmTimeLog.findOneAndUpdate(
         {
           _id: timeLogId,
           project: projectId,
           member: memberId,
-          $or: [{ status: 'ongoing' }, { status: 'paused' }],
+          status: { $in: ['ongoing', 'paused'] },
         },
         [
           // 1. Length of the interval still running (0 if the log is paused).
@@ -158,13 +157,18 @@ const bmTimeLoggerController = function (bmTimeLog) {
             $set: {
               runningMs: {
                 $cond: {
-                  if: { $and: [{ $eq: ['$status', 'ongoing'] }, '$currentIntervalStarted'] },
+                  if: {
+                    $and: [
+                      { $eq: ['$status', 'ongoing'] },
+                      { $ne: ['$currentIntervalStarted', null] },
+                    ],
+                  },
                   then: { $subtract: [now, '$currentIntervalStarted'] },
                   else: 0,
                 },
               },
+              },
             },
-          },
           // 2. Save that interval before the status changes (previously it was lost), and the raw total.
           {
             $set: {
@@ -183,10 +187,12 @@ const bmTimeLoggerController = function (bmTimeLog) {
                       ],
                     ],
                   },
-                  else: '$intervals',
+                  else: { $ifNull: ['$intervals', []] },
                 },
               },
-              uncappedTotal: { $add: [{ $ifNull: ['$totalElapsedTime', 0] }, '$runningMs'] },
+              uncappedTotal: {
+                $add: [{ $ifNull: ['$totalElapsedTime', 0] }, '$runningMs'],
+              },
             },
           },
           // 3. Cap the session at the maximum length and complete it.
@@ -203,7 +209,7 @@ const bmTimeLoggerController = function (bmTimeLog) {
           { $unset: ['runningMs', 'uncappedTotal'] },
         ],
         {
-          new: true, // Return updated document
+          new: true,
           runValidators: true,
         },
       );

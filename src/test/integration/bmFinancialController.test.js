@@ -44,13 +44,13 @@ beforeEach(async () => {
     name: 'Fixture residence',
     projectType: 'residential',
     dateCreated: new Date('2026-01-01T00:00:00Z'),
-    members: [{ hours: 2 }, { hours: 1.5 }, {}],
+    members: [{ hours: 2, hourlyRate: 25 }, { hours: 1.5, hourlyRate: 25 }, {}],
   });
   commercial = await Project.create({
     name: 'Fixture workplace',
     projectType: 'commercial',
     dateCreated: new Date('2026-01-31T23:59:59.999Z'),
-    members: [{ hours: 4 }],
+    members: [{ hours: 4, hourlyRate: 25 }],
   });
   await Material.create([
     {
