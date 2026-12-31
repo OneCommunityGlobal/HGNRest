@@ -6,6 +6,8 @@ dotenv.config();
 const ProfileInitialSetupToken = require('../models/profileInitialSetupToken');
 const { hasPermission } = require('../utilities/permissions');
 
+const GEOCODE_REQUEST_TIMEOUT_MS = 10000;
+
 const performTimeZoneRequest = async (req, res, apiKey) => {
   const { location } = req.params;
 
@@ -17,7 +19,7 @@ const performTimeZoneRequest = async (req, res, apiKey) => {
   try {
     const geocodeAPIEndpoint = 'https://api.opencagedata.com/geocode/v1/json';
     const url = `${geocodeAPIEndpoint}?key=${apiKey}&q=${location}&pretty=1&limit=1`;
-    const response = await fetch(url);
+    const response = await fetch(url, { timeout: GEOCODE_REQUEST_TIMEOUT_MS });
     const data = await response.json();
 
     if (data.status.code !== 200) {
