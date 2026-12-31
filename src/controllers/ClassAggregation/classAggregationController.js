@@ -9,11 +9,13 @@ const We = 0.1;
 // ---------------------- Helpers ----------------------
 async function getStudentsInGroup(groupId) {
   const { db } = mongoose.connection;
+  const id = new mongoose.Types.ObjectId(groupId);
+  // Groups page saves group_id/student_id; older seed data used groupId/studentId.
   const members = await db
     .collection('studentgroupmembers')
-    .find({ groupId: new mongoose.Types.ObjectId(groupId) })
+    .find({ $or: [{ group_id: id }, { groupId: id }] })
     .toArray();
-  return members.map((m) => m.studentId);
+  return members.map((m) => m.student_id ?? m.studentId).filter(Boolean);
 }
 
 async function getProfile(studentId) {
@@ -59,12 +61,39 @@ async function computeGroupPerformance(groupId) {
   const scores = await Promise.all(studentIds.map((id) => computeStudentScore(id)));
   const validScores = scores.filter((s) => s !== null);
 
-  if (validScores.length === 0) return 0;
+  // No student in the class has progress data yet: report no score instead of 0.
+  if (validScores.length === 0) return null;
   return validScores.reduce((a, b) => a + b, 0) / validScores.length;
 }
 
+// ---------------------- Classes for the reports dropdown ----------------------
+// Owners and Administrators see every class; educators see the classes they created.
+const ADMIN_ROLES = new Set(['Owner', 'Administrator']);
+
+async function listClassesForRequestor(requestor, db = mongoose.connection.db) {
+  const isAdmin = ADMIN_ROLES.has(requestor?.role);
+  const filter = isAdmin ? {} : { educator_id: new mongoose.Types.ObjectId(requestor.requestorId) };
+  const groups = await db.collection('studentgroups').find(filter).sort({ name: 1 }).toArray();
+  const groupIds = groups.map((g) => g._id);
+  const counts = await db
+    .collection('studentgroupmembers')
+    .aggregate([
+      { $match: { $or: [{ group_id: { $in: groupIds } }, { groupId: { $in: groupIds } }] } },
+      { $group: { _id: { $ifNull: ['$group_id', '$groupId'] }, n: { $sum: 1 } } },
+    ])
+    .toArray();
+  const countById = new Map(counts.map((row) => [String(row._id), row.n]));
+  return groups.map((g) => ({
+    classId: String(g._id),
+    className: g.name,
+    totalStudents: countById.get(String(g._id)) || 0,
+  }));
+}
+
 module.exports = {
+  getStudentsInGroup,
   computeStudentScore,
   performanceCategory,
   computeGroupPerformance,
+  listClassesForRequestor,
 };
