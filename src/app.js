@@ -21,6 +21,9 @@ const youtubeAutoPosterRouter = require('./routes/youtubeAutoPosterRouter');
 
 app.use('/api/youtube', youtubeAutoPosterRouter);
 
+// Login check: mount every router below this line (the YouTube router above checks logins itself)
+require('./startup/middleware')(app);
+
 app.use('/api/test', testRoutes);
 
 const helpFeedbackRouter = require('./routes/helpFeedbackRouter');
@@ -28,8 +31,6 @@ const helpRequestRouter = require('./routes/helpRequestRouter');
 
 app.use('/api/feedback', helpFeedbackRouter);
 app.use('/api/helprequest', helpRequestRouter);
-
-require('./startup/middleware')(app);
 
 const weeklyReportsRouter = require('./routes/weeklyReportsRouter');
 

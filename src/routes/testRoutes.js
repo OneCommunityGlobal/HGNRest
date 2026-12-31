@@ -1,8 +1,9 @@
 const express = require('express');
+const ownersOnly = require('../middleware/ownersOnly');
 
 const router = express.Router();
 
-router.post('/set-team-code', async (req, res) => {
+router.post('/set-team-code', ownersOnly, async (req, res) => {
   try {
     const userProfile = require('../models/userProfile');
     const { userId, teamCode } = req.body;

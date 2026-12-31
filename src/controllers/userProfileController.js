@@ -23,6 +23,7 @@ const followUp = require('../models/followUp');
 const HGNFormResponses = require('../models/hgnFormResponse');
 const userService = require('../services/userService');
 const { hasPermission, canRequestorUpdateUser } = require('../utilities/permissions');
+const { buildTokenPayload, tokenSignOptions } = require('../utilities/tokenPayload');
 const helper = require('../utilities/permissions');
 const escapeRegex = require('../utilities/escapeRegex');
 const emailSender = require('../utilities/emailSender');
@@ -2690,26 +2691,39 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       res.status(400).send(error);
     }
   };
+  // A fresh sign-in token, only for the signed-in person's own active account
   const refreshToken = async (req, res) => {
-    const { JWT_SECRET } = config;
-    const user = await UserProfile.findById(req.params.userId);
-
-    if (!user) {
-      res.status(403).send({ message: 'User does not exist' });
+    const { userId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      res.status(400).send({ message: 'Invalid user id.' });
+      return;
+    }
+    if (String(userId) !== String(req.body?.requestor?.requestorId)) {
+      res.status(403).send({ message: 'You can only refresh your own token.' });
       return;
     }
 
-    const jwtPayload = {
-      userid: user._id,
-      role: user.role,
-      permissions: user.permissions,
-      access: {
-        canAccessBMPortal: false,
-      },
-      expiryTimestamp: moment().add(config.TOKEN.Lifetime, config.TOKEN.Units).toISOString(),
-    };
-    const currentRefreshToken = jwt.sign(jwtPayload, JWT_SECRET);
-    res.status(200).send({ refreshToken: currentRefreshToken });
+    try {
+      const user = await UserProfile.findById(userId);
+      if (!user) {
+        res.status(403).send({ message: 'User does not exist' });
+        return;
+      }
+      if (user.isActive === false) {
+        res.status(403).send({ message: 'This account is no longer active.' });
+        return;
+      }
+
+      const currentRefreshToken = jwt.sign(
+        buildTokenPayload(user),
+        config.JWT_SECRET,
+        tokenSignOptions(),
+      );
+      res.status(200).send({ refreshToken: currentRefreshToken });
+    } catch (error) {
+      logger.logException(error);
+      res.status(500).send({ message: 'Could not refresh the token.' });
+    }
   };
 
   const getUserBySingleName = (req, res) => {

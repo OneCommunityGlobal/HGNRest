@@ -2,6 +2,13 @@ const moment = require('moment');
 const jwt = require('jsonwebtoken');
 const config = require('../config');
 
+// A token is usable only with a user id, a role and an expiryTimestamp that has not passed
+const isPayloadCurrent = (payload) => {
+  const hasValidTimestamp = payload?.expiryTimestamp && moment(payload.expiryTimestamp).isValid();
+  const isExpired = !hasValidTimestamp || moment().isAfter(payload.expiryTimestamp);
+  return Boolean(payload?.userid && payload?.role && !isExpired);
+};
+
 const jwtVerificationLogic = (authHeader, res) => {
   if (!authHeader) {
     return res.status(401).json({ error: 'Unauthorized request: No header' });
@@ -18,11 +25,7 @@ const jwtVerificationLogic = (authHeader, res) => {
   } catch (error) {
     return res.status(401).json({ error: 'Invalid token' });
   }
-  // Checking if expiryTimestamp exists and is valid
-  const hasValidTimestamp = payload.expiryTimestamp && moment(payload.expiryTimestamp).isValid();
-  const isExpired = !hasValidTimestamp || moment().isAfter(payload.expiryTimestamp);
-
-  if (!payload.userid || !payload.role || isExpired) {
+  if (!isPayloadCurrent(payload)) {
     return res.status(401).send('Unauthorized request: Token expired or invalid payload');
   }
 
@@ -30,3 +33,4 @@ const jwtVerificationLogic = (authHeader, res) => {
 };
 
 module.exports = jwtVerificationLogic;
+module.exports.isPayloadCurrent = isPayloadCurrent;

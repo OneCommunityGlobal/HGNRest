@@ -5,8 +5,13 @@ jest.mock('../helpers/helpRequestEligibility', () => ({
 }));
 
 const HelpRequest = require('../models/helpRequest');
+const HelpFeedback = require('../models/helpFeedback');
 const { getHelpRequestEligibility } = require('../helpers/helpRequestEligibility');
-const { createHelpRequest, checkHelpRequestEligibility } = require('./helpRequestController');
+const {
+  createHelpRequest,
+  checkHelpRequestEligibility,
+  checkIfModalShouldShow,
+} = require('./helpRequestController');
 
 const makeRes = () => {
   const res = {};
@@ -152,6 +157,80 @@ describe('helpRequestController', () => {
 
       expect(getHelpRequestEligibility).toHaveBeenCalledWith('authenticatedUser1');
       expect(getHelpRequestEligibility).not.toHaveBeenCalledWith('otherUserId');
+    });
+  });
+
+  describe('checkIfModalShouldShow', () => {
+    // The :userId in the URL names someone else; req.user is the signed-in user
+    const req = { user: { requestorId: 'authenticatedUser1' }, params: { userId: 'otherUserId' } };
+    const sorted = (doc) => ({ sort: jest.fn().mockResolvedValue(doc) });
+
+    beforeEach(() => {
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+    });
+    afterEach(() => {
+      console.log.mockRestore();
+    });
+
+    it('looks up the signed-in user, not the id in the URL', async () => {
+      HelpFeedback.findOne.mockResolvedValue(null);
+      HelpRequest.findOne.mockReturnValue(sorted(null));
+      const res = makeRes();
+
+      await checkIfModalShouldShow(req, res);
+
+      expect(HelpFeedback.findOne).toHaveBeenCalledWith({
+        userId: 'authenticatedUser1',
+        closedPermanently: true,
+      });
+      expect(HelpRequest.findOne).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'authenticatedUser1', feedbackSubmitted: false }),
+      );
+      expect(res.json).toHaveBeenCalledWith({ shouldShow: false });
+    });
+
+    it('never falls back to the id in the URL', async () => {
+      HelpFeedback.findOne.mockResolvedValue(null);
+      HelpRequest.findOne.mockReturnValue(sorted(null));
+
+      await checkIfModalShouldShow({ params: { userId: 'otherUserId' } }, makeRes());
+
+      expect(HelpFeedback.findOne).not.toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'otherUserId' }),
+      );
+      expect(HelpRequest.findOne).not.toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'otherUserId' }),
+      );
+    });
+
+    it('stays hidden after the user closed it permanently', async () => {
+      HelpFeedback.findOne.mockResolvedValue({ _id: 'f1' });
+      const res = makeRes();
+
+      await checkIfModalShouldShow(req, res);
+
+      expect(res.json).toHaveBeenCalledWith({ shouldShow: false });
+      expect(HelpRequest.findOne).not.toHaveBeenCalled();
+    });
+
+    it('shows for a week-old request of the signed-in user without feedback', async () => {
+      const requestedAt = new Date('2026-01-01T00:00:00Z');
+      HelpFeedback.findOne.mockResolvedValue(null);
+      HelpRequest.findOne.mockReturnValue(sorted({ _id: 'hr1', requestedAt }));
+      const res = makeRes();
+
+      await checkIfModalShouldShow(req, res);
+
+      expect(HelpRequest.findOne).toHaveBeenCalledWith({
+        userId: 'authenticatedUser1',
+        requestedAt: { $lte: expect.any(Date) },
+        feedbackSubmitted: false,
+      });
+      expect(res.json).toHaveBeenCalledWith({
+        shouldShow: true,
+        helpRequestId: 'hr1',
+        requestedAt,
+      });
     });
   });
 });
