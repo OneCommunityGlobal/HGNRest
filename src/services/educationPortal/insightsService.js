@@ -330,6 +330,7 @@ module.exports = {
   buildTaskInsightsPipeline,
   LIFE_STRATEGY_COUNTS_PIPELINE,
   SCORE_EXPR,
+  DONE_STATUSES,
   WINDOW_DAYS,
   DEFAULT_LETTER_PERCENT,
 };

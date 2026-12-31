@@ -22,6 +22,11 @@ router.put('/groups/:groupId', ctrl.updateGroup);
 router.delete('/groups/:groupId', ctrl.deleteGroup);
 
 router.get('/groups/:groupId/members', ctrl.getGroupMembers);
+router.get(
+  '/groups/:groupId/performance',
+  authorizeRoles('Educator', 'Manager', 'Administrator', 'Owner'),
+  ctrl.getGroupPerformance,
+);
 router.post('/groups/:groupId/members', ctrl.addMembers);
 router.delete('/groups/:groupId/members', ctrl.removeMembers);
 
