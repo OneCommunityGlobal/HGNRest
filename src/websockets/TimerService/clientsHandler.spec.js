@@ -1,3 +1,5 @@
+const moment = require('moment');
+
 jest.mock('../../startup/logger', () => ({
   logInfo: jest.fn(),
   logException: jest.fn(),
@@ -224,6 +226,136 @@ describe('initializing server logging keys for existing timers', () => {
     Timer.findOneAndUpdate.mockResolvedValueOnce(null);
     Timer.findById.mockResolvedValueOnce(makeClient({ loggingSessionId: 'concurrent-winner' }));
     expect((await getClient(new Map(), USER_ID)).loggingSessionId).toBe('concurrent-winner');
+  });
+});
+
+describe('clientsHandler ADD_TO_GOAL / REMOVE_FROM_GOAL resume when chiming (bug: "added time, it reset")', () => {
+  // Reproduces the real "Time Complete!" modal-close sequence: the frontend (Timer.jsx)
+  // sends START_CHIME false *before* the add-time request reaches the server, so by the
+  // time ADD_GOAL/REMOVE_GOAL runs, client.chiming is already false. A fix that only
+  // checked client.chiming would never fire here - this is exactly what the reviewer
+  // caught: the earlier tests passed only because they injected chiming:true directly
+  // and never exercised this ordering.
+  const simulateModalCloseThenAddGoal = async (clients, addGoalMsg) => {
+    await handleMessage({ action: action.START_CHIME, value: false }, clients, USER_ID);
+    await handleMessage(addGoalMsg, clients, USER_ID);
+  };
+
+  it('adding goal after the modal-close START_CHIME(false) already cleared chiming still resumes the timer', async () => {
+    const TWO_MIN_MS = 2 * 60 * 1000;
+    const FIFTEEN_MIN_MS = 15 * 60 * 1000;
+    const clients = makeClients({
+      started: true,
+      paused: true,
+      chiming: true,
+      startAt: moment.invalid(), // matches real pauseTimer() behavior at zero
+      time: 0,
+      goal: TWO_MIN_MS,
+      initialGoal: TWO_MIN_MS,
+    });
+
+    await simulateModalCloseThenAddGoal(clients, {
+      action: action.ADD_GOAL,
+      value: FIFTEEN_MIN_MS,
+    });
+
+    const client = clients.get(USER_ID);
+    expect(client.chiming).toBe(false);
+    expect(client.paused).toBe(false);
+    expect(Number(client.goal)).toBe(TWO_MIN_MS + FIFTEEN_MIN_MS);
+    expect(Number(client.time)).toBe(FIFTEEN_MIN_MS); // was 0, so time == the added duration
+    expect(moment(client.startAt).isValid()).toBe(true);
+  });
+
+  it('adding goal past the 5h cap after the modal-close START_CHIME(false) still resumes the timer', async () => {
+    const clients = makeClients({
+      started: true,
+      paused: true,
+      chiming: true,
+      startAt: moment.invalid(),
+      time: 0,
+      goal: FIVE_HOURS_MS - 60000, // 1 minute short of the cap
+      initialGoal: FIVE_HOURS_MS - 60000,
+    });
+
+    await simulateModalCloseThenAddGoal(clients, {
+      action: action.ADD_GOAL,
+      value: 30 * 60 * 1000, // way past the cap
+    });
+
+    const client = clients.get(USER_ID);
+    expect(client.chiming).toBe(false);
+    expect(client.paused).toBe(false);
+    expect(Number(client.goal)).toBe(FIVE_HOURS_MS);
+    expect(Number(client.time)).toBe(60000); // only the 1 minute of headroom was actually added
+    expect(moment(client.startAt).isValid()).toBe(true);
+  });
+
+  it('adding goal while already at the 5h cap does NOT resume - there is no headroom left to add', async () => {
+    // Reported live (bug: modal reappears, "have to add time at least twice to resume"):
+    // once goal is already pinned at the cap, addGoal's cap branch computes
+    // client.goal - oldGoal === 0, so time stays at 0. Un-pausing anyway would just
+    // hit zero and re-chime a moment later - this is the fix the reviewer suggested.
+    const clients = makeClients({
+      started: true,
+      paused: true,
+      chiming: true,
+      startAt: moment.invalid(),
+      time: 0,
+      goal: FIVE_HOURS_MS,
+      initialGoal: FIVE_HOURS_MS,
+    });
+
+    await simulateModalCloseThenAddGoal(clients, {
+      action: action.ADD_GOAL,
+      value: 15 * 60 * 1000,
+    });
+
+    const client = clients.get(USER_ID);
+    expect(client.paused).toBe(true); // no headroom was added, so stay paused
+    expect(Number(client.goal)).toBe(FIVE_HOURS_MS); // unchanged - already at the cap
+    expect(Number(client.time)).toBe(0);
+    expect(moment(client.startAt).isValid()).toBe(false);
+  });
+
+  it('adding goal while deliberately paused mid-session (not chiming) does NOT auto-resume', async () => {
+    const THIRTY_MIN_MS = 30 * 60 * 1000;
+    const clients = makeClients({
+      started: true,
+      paused: true,
+      chiming: false,
+      startAt: moment.invalid(),
+      time: THIRTY_MIN_MS,
+      goal: THIRTY_MIN_MS,
+      initialGoal: THIRTY_MIN_MS,
+    });
+
+    await handleMessage({ action: action.ADD_GOAL, value: 15 * 60 * 1000 }, clients, USER_ID);
+
+    const client = clients.get(USER_ID);
+    expect(client.paused).toBe(true); // still paused - the user chose that, don't surprise them
+    expect(moment(client.startAt).isValid()).toBe(false);
+    expect(Number(client.goal)).toBe(THIRTY_MIN_MS + 15 * 60 * 1000);
+  });
+
+  it('adding goal while actively running (not paused) keeps running, unaffected by the chiming fix', async () => {
+    const THIRTY_MIN_MS = 30 * 60 * 1000;
+    const clients = makeClients({
+      started: true,
+      paused: false,
+      chiming: false,
+      time: THIRTY_MIN_MS,
+      goal: THIRTY_MIN_MS,
+      initialGoal: THIRTY_MIN_MS,
+    });
+    const startAtBefore = clients.get(USER_ID).startAt;
+
+    await handleMessage({ action: action.ADD_GOAL, value: 15 * 60 * 1000 }, clients, USER_ID);
+
+    const client = clients.get(USER_ID);
+    expect(client.paused).toBe(false);
+    expect(client.startAt).toBe(startAtBefore); // untouched - still running from the original start
+    expect(Number(client.goal)).toBe(THIRTY_MIN_MS + 15 * 60 * 1000);
   });
 });
 
