@@ -1168,15 +1168,14 @@ const taskController = function (Task) {
   const getTasksByUserId = async (req, res) => {
     const { userId } = req.params;
     try {
-      // 1) Run your existing aggregation (no creator $lookup here)
+      const assignment = { userID: mongoose.Types.ObjectId(userId) };
+      if (req.query?.includeResolved !== 'true') {
+        assignment.completedTask = { $ne: true };
+      }
+
       const tasks = await Task.aggregate()
         .match({
-          resources: {
-            $elemMatch: {
-              userID: mongoose.Types.ObjectId(userId),
-              completedTask: { $ne: true },
-            },
-          },
+          resources: { $elemMatch: assignment },
           isActive: { $ne: false },
         })
         .lookup({
@@ -1211,7 +1210,7 @@ const taskController = function (Task) {
         .project({ wbs: 0, project: 0 })
         .allowDiskUse(true);
 
-      // 2) Enrich with creatorName safely (no dependency on collection string)
+      // Enrich with creatorName safely (no dependency on collection string)
       const creatorIds = [
         ...new Set(
           tasks
