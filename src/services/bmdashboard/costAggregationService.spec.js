@@ -532,10 +532,23 @@ describe('costAggregationService', () => {
         [LABOR, 250],
         [EQUIPMENT, 100],
       ]);
-      expect(Cost.find.mock.calls[0][0]).toMatchObject({
-        projectId: VALID_OID_STR,
-        source: { $ne: 'aggregation' },
+      expect(Cost.find.mock.calls[0][0].source).toEqual({ $ne: 'aggregation' });
+    });
+
+    test('queries with an ObjectId and rejects a query object as the project ID', async () => {
+      setup();
+      await getLaborAndEquipmentCosts({ projectId: VALID_OID_STR });
+      [
+        BuildingProject.find.mock.calls[0][0]._id,
+        BuildingTool.find.mock.calls[0][0].project,
+        Cost.find.mock.calls[0][0].projectId,
+      ].forEach((id) => {
+        expect(typeof id).toBe('object');
+        expect(String(id)).toBe(VALID_OID_STR);
       });
+
+      await expect(getLaborAndEquipmentCosts({ projectId: { $ne: null } })).rejects.toThrow();
+      expect(Cost.find).toHaveBeenCalledTimes(1);
     });
 
     test('adds admin entries on top of computed costs', async () => {

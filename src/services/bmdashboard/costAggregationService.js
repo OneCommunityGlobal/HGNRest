@@ -86,13 +86,18 @@ function laborDateKey(project) {
  */
 async function getLaborAndEquipmentCosts({ projectId, startDate, endDate } = {}) {
   const [LABOR, , EQUIPMENT] = COST_CATEGORIES;
+  // Never put the raw request value in a query
+  const projectObjectId = projectId ? new mongoose.Types.ObjectId(projectId) : null;
   const [projects, tools, entries] = await Promise.all([
-    BuildingProject.find(projectId ? { _id: projectId } : {}).lean(),
-    BuildingTool.find(projectId ? { project: projectId } : {}, 'project purchaseRecord').lean(),
+    BuildingProject.find(projectObjectId ? { _id: projectObjectId } : {}).lean(),
+    BuildingTool.find(
+      projectObjectId ? { project: projectObjectId } : {},
+      'project purchaseRecord',
+    ).lean(),
     Cost.find({
       source: { $ne: 'aggregation' },
       category: { $in: [LABOR, EQUIPMENT] },
-      ...(projectId && { projectId }),
+      ...(projectObjectId && { projectId: projectObjectId }),
     }).lean(),
   ]);
 
