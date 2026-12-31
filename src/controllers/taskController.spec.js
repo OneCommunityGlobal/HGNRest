@@ -83,6 +83,7 @@ const makeSut = () => {
     getResolvedTasks,
     getTaskChangeLogs,
     getUserTaskChangeLogs,
+    getTasksHistory,
   } = taskController(Task);
 
   return {
@@ -106,6 +107,7 @@ const makeSut = () => {
     getResolvedTasks,
     getTaskChangeLogs,
     getUserTaskChangeLogs,
+    getTasksHistory,
   };
 };
 
@@ -1999,6 +2001,40 @@ describe('Unit Tests for taskController.js', () => {
       mockReq.params = originalParams;
     });
   });
+  describe('getTasksHistory function()', () => {
+    // eslint-disable-next-line global-require
+    const taskHistoryHelper = require('../helpers/taskHistoryHelper');
+
+    afterEach(() => jest.restoreAllMocks());
+
+    test('returns resolved and deleted tasks for the requested dates', async () => {
+      const { getTasksHistory } = makeSut();
+      const history = [{ action: 'Resolved', actionAt: new Date('2026-12-14') }];
+      const historySpy = jest.spyOn(taskHistoryHelper, 'getTaskHistory').mockResolvedValue(history);
+      mockReq.query = { startDate: '2026-12-13', endDate: '2026-12-19' };
+
+      await getTasksHistory(mockReq, mockRes);
+
+      expect(historySpy).toHaveBeenCalledWith({
+        startDate: new Date('2026-12-13T00:00:00.000Z'),
+        endDate: new Date('2026-12-19T23:59:59.999Z'),
+      });
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      expect(mockRes.json).toHaveBeenCalledWith({ history });
+    });
+
+    test('returns 400 for an invalid date', async () => {
+      const { getTasksHistory } = makeSut();
+      const historySpy = jest.spyOn(taskHistoryHelper, 'getTaskHistory');
+      mockReq.query = { startDate: 'not-a-date' };
+
+      await getTasksHistory(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      expect(historySpy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getResolvedTasks function()', () => {
     beforeEach(() => {
       jest.clearAllMocks();

@@ -37,6 +37,8 @@ const taskChangeLogSchema = new Schema(
         'hours_change',
         'task_created',
         'task_deleted',
+        // Dashboard green check: a member's part of the task was marked as done.
+        'task_resolved',
       ],
       required: true,
     },

@@ -44,6 +44,8 @@ const routes = function (task, userProfile) {
   taskRouter.route('/tasks/resolved').get(controller.getResolvedTasks);
   taskRouter.route('/tasks/extensions/this-week').get(controller.getExtensionsThisWeek);
 
+  taskRouter.route('/tasks/history').get(controller.getTasksHistory);
+
   // New routes for task change logs
   taskRouter.route('/task/:taskId/changeLogs').get(controller.getTaskChangeLogs);
 

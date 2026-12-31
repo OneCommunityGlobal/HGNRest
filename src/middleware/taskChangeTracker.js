@@ -158,7 +158,40 @@ class TaskChangeTracker {
       }
     });
 
+    changes.push(...this.detectResolvedResources(oldTask.resources, newTask.resources));
+
     return changes;
+  }
+
+  /**
+   * The Dashboard green check sets resources[].completedTask = true for one member.
+   * arraysEqual compares members by ID only, so that change needs its own entry:
+   * one 'task_resolved' entry per member newly marked as done.
+   */
+  static detectResolvedResources(oldResources, newResources) {
+    const idOf = (resource) => (resource?.userID ? resource.userID.toString() : null);
+    const previouslyDone = new Set(
+      (oldResources || []).filter((r) => r?.completedTask === true).map(idOf),
+    );
+    const previousMembers = new Set((oldResources || []).map(idOf));
+
+    return (newResources || [])
+      .filter((r) => {
+        const id = idOf(r);
+        return id && r.completedTask === true && previousMembers.has(id) && !previouslyDone.has(id);
+      })
+      .map((r) => {
+        const member = { userID: idOf(r), name: r.name || 'Unknown' };
+        return {
+          type: 'task_resolved',
+          field: 'resources.completedTask',
+          oldValue: { ...member, completedTask: false },
+          newValue: { ...member, completedTask: true },
+          oldValueFormatted: `${member.name}: not done`,
+          newValueFormatted: `${member.name}: done`,
+          description: `Marked task as done for ${member.name}`,
+        };
+      });
   }
 
   static arraysEqual(arr1, arr2) {

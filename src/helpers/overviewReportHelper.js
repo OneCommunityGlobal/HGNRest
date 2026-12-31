@@ -15,6 +15,7 @@ const {
 const TimeEntries = require('../models/timeentry');
 const Task = require('../models/task');
 const Project = require('../models/project');
+const taskHistoryHelper = require('./taskHistoryHelper');
 
 function calculateGrowthPercentage(current, prev) {
   // Handles undefined cases
@@ -1094,6 +1095,16 @@ const overviewReportHelper = function () {
     ]);
   }
 
+  const RESOLVED_ROW = 'Resolved (Dashboard green check)';
+
+  /**
+   * Task stats for the Total Org Summary.
+   * - Assigned: in-progress tasks ('Active' / 'Started') modified in the period.
+   * - Completed: member assignments resolved with the Dashboard green check in the
+   *   period (see taskHistoryHelper). The green check never changes the task status,
+   *   so counting status 'Complete' always showed 0. Removals with the red X are
+   *   not counted.
+   */
   async function getTasksStats(startDate, endDate, comparisonStartDate, comparisonEndDate) {
     if (comparisonStartDate && comparisonEndDate) {
       const taskStats = await Task.aggregate([
@@ -1129,30 +1140,21 @@ const overviewReportHelper = function () {
         },
       ]);
 
-      if (!taskStats.length) {
-        return {
-          active: { current: 0, percentage: 0 },
-          complete: { current: 0, percentage: 0 },
-          raw: { current: [], comparison: [] },
-        };
-      }
+      const [currentComplete, comparisonComplete] = await Promise.all([
+        taskHistoryHelper.countResolvedAssignments(startDate, endDate),
+        taskHistoryHelper.countResolvedAssignments(comparisonStartDate, comparisonEndDate),
+      ]);
 
-      const currentStats = taskStats[0].current || [];
-      const comparisonStats = taskStats[0].comparison || [];
+      const currentStats = taskStats[0]?.current || [];
+      const comparisonStats = taskStats[0]?.comparison || [];
 
       // In-progress tasks use either 'Active' or 'Started' status.
       // Terminal tasks use 'Complete'. Count both in-progress variants for the Assigned bar.
       const currentActive = currentStats
         .filter((x) => x._id === 'Active' || x._id === 'Started')
         .reduce((sum, x) => sum + x.count, 0);
-      const currentComplete = currentStats
-        .filter((x) => x._id === 'Complete')
-        .reduce((sum, x) => sum + x.count, 0);
       const comparisonActive = comparisonStats
         .filter((x) => x._id === 'Active' || x._id === 'Started')
-        .reduce((sum, x) => sum + x.count, 0);
-      const comparisonComplete = comparisonStats
-        .filter((x) => x._id === 'Complete')
         .reduce((sum, x) => sum + x.count, 0);
 
       return {
@@ -1165,8 +1167,9 @@ const overviewReportHelper = function () {
           percentage: calculateGrowthPercentage(currentComplete, comparisonComplete),
         },
         raw: {
-          current: currentStats, // full status breakdown in current range
-          comparison: comparisonStats, // full status breakdown in comparison range
+          // full status breakdown + green-check resolutions, for the CSV export
+          current: [...currentStats, { _id: RESOLVED_ROW, count: currentComplete }],
+          comparison: [...comparisonStats, { _id: RESOLVED_ROW, count: comparisonComplete }],
         },
       };
     }
@@ -1191,14 +1194,12 @@ const overviewReportHelper = function () {
     const active = taskStats
       .filter((x) => x._id === 'Active' || x._id === 'Started')
       .reduce((sum, x) => sum + x.count, 0);
-    const complete = taskStats
-      .filter((x) => x._id === 'Complete')
-      .reduce((sum, x) => sum + x.count, 0);
+    const complete = await taskHistoryHelper.countResolvedAssignments(startDate, endDate);
 
     return {
       active: { current: active },
       complete: { current: complete },
-      raw: { current: taskStats }, // full status breakdown
+      raw: { current: [...taskStats, { _id: RESOLVED_ROW, count: complete }] },
     };
   }
 
