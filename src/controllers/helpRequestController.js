@@ -42,10 +42,9 @@ const checkHelpRequestEligibility = async (req, res) => {
 const checkIfModalShouldShow = async (req, res) => {
   try {
     // Signed-in user from the login check; the :userId in the URL is not used for the lookup
-    const userId = req.user?.requestorId;
+    const userId = String(req.user?.requestorId);
 
     console.log('=== CHECK MODAL DEBUG ===');
-    console.log('userId from params:', req.params.userId);
 
     // FIX ISSUE #5: Check if user has closed permanently
     const permanentlyClosed = await HelpFeedback.findOne({
