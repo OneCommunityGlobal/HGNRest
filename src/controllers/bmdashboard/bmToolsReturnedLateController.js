@@ -4,6 +4,8 @@ const mongoose = require('mongoose');
 const bmToolsReturnedLateController = function () {
   const ToolReturn = require('../../models/bmdashboard/toolReturn');
   const Project = require('../../models/project');
+  const BuildingProject = require('../../models/bmdashboard/buildingProject');
+
 
   const getSingleQueryValue = (value) => {
     if (value === undefined || value === null || value === '') return null;
@@ -28,16 +30,35 @@ const bmToolsReturnedLateController = function () {
       .filter(Boolean);
   };
 
+  // Tool returns store BM Dashboard project ids (buildingProjects, field "name").
+  // Older records may point to main HGN projects (field "projectName").
+  const findProjectNames = async (projectIds) => {
+    const ids = projectIds.map((id) => id.toString());
+    const nameById = {};
+    const buildingProjects = await BuildingProject.find({ _id: { $in: ids } }, '_id name').lean();
+    buildingProjects.forEach((project) => {
+      nameById[project._id.toString()] = project.name;
+    });
+    const missingIds = ids.filter((id) => !nameById[id]);
+    if (missingIds.length > 0) {
+      const hgnProjects = await Project.find(
+        { _id: { $in: missingIds } },
+        '_id projectName',
+      ).lean();
+      hgnProjects.forEach((project) => {
+        nameById[project._id.toString()] = project.projectName;
+      });
+    }
+    return nameById;
+  };
+
   const getProjectNameMap = async () => {
     // Use the complete, stable ID order so filters never rename orphaned projects.
     const projectIds = (await ToolReturn.distinct('projectId'))
       .map((projectId) => projectId.toString())
       .sort();
-    const projectDocs = await Project.find({ _id: { $in: projectIds } }, '_id projectName').lean();
-    const projectNameById = projectDocs.reduce((acc, project) => {
-      acc[project._id.toString()] = project.projectName;
-      return acc;
-    }, {});
+    // BM Dashboard project names first, then main HGN project names for older records
+    const projectNameById = await findProjectNames(projectIds);
 
     projectIds.forEach((currentProjectId, index) => {
       if (!projectNameById[currentProjectId]) {

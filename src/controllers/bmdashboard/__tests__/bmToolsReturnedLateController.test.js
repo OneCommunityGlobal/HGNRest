@@ -2,6 +2,7 @@
 const mockToolReturnFind = jest.fn();
 const mockToolReturnDistinct = jest.fn();
 const mockProjectFind = jest.fn();
+const mockBuildingProjectFind = jest.fn();
 
 jest.mock('mongoose', () => {
   const ObjectId = jest.fn((value) => `oid:${value}`);
@@ -22,6 +23,10 @@ jest.mock('../../../models/bmdashboard/toolReturn', () => ({
 
 jest.mock('../../../models/project', () => ({
   find: mockProjectFind,
+}));
+
+jest.mock('../../../models/bmdashboard/buildingProject', () => ({
+  find: mockBuildingProjectFind,
 }));
 
 const mongoose = require('mongoose');
@@ -88,10 +93,10 @@ describe('bmToolsReturnedLateController', () => {
     mockToolReturnFind.mockReturnValue({
       lean: jest.fn().mockResolvedValue(records),
     });
-    mockProjectFind.mockReturnValue({
+    mockBuildingProjectFind.mockReturnValue({
       lean: jest
         .fn()
-        .mockResolvedValue([{ _id: { toString: () => validProjectId }, projectName: 'Alpha' }]),
+        .mockResolvedValue([{ _id: { toString: () => validProjectId }, name: 'Alpha' }]),
     });
 
     req.query = {
@@ -129,6 +134,70 @@ describe('bmToolsReturnedLateController', () => {
       message: 'Found 1 tools with rental data',
     });
   });
+
+  const leanResult = (docs) => ({ lean: jest.fn().mockResolvedValue(docs) });
+
+  const mockOneRecordFor = (projectId) => {
+    mockToolReturnFind.mockReturnValue(
+      leanResult([
+        {
+          toolName: 'Hammer',
+          projectId: { toString: () => projectId },
+          totalReturns: 2,
+          returnedLate: 1,
+        },
+      ]),
+    );
+  };
+
+  const firstRowProjectName = () => res.json.mock.calls[0][0].data[0].projectName;
+
+  it('falls back to the main HGN project name for older records', async () => {
+    const projectId = '507f1f77bcf86cd799439012';
+    mockOneRecordFor(projectId);
+    mockToolReturnDistinct.mockResolvedValue([projectId]);
+    mockBuildingProjectFind.mockReturnValue(leanResult([]));
+    mockProjectFind.mockReturnValue(
+      leanResult([{ _id: { toString: () => projectId }, projectName: 'Legacy Project' }]),
+    );
+
+    await controller.getToolsReturnedLate(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(firstRowProjectName()).toBe('Legacy Project');
+  });
+
+  it('uses the stable placeholder name when no project is found', async () => {
+    const projectId = '507f1f77bcf86cd799439013';
+    mockOneRecordFor(projectId);
+    mockToolReturnDistinct.mockResolvedValue([projectId]);
+    mockBuildingProjectFind.mockReturnValue(leanResult([]));
+    mockProjectFind.mockReturnValue(leanResult([]));
+
+    await controller.getToolsReturnedLate(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(firstRowProjectName()).toBe('Project 1');
+  });
+
+  it('lists the available projects with their BM Dashboard names, sorted by name', async () => {
+    mockToolReturnDistinct.mockResolvedValue(['id-1', 'id-2']);
+    mockBuildingProjectFind.mockReturnValue(
+      leanResult([
+        { _id: { toString: () => 'id-1' }, name: 'Commercial Test' },
+        { _id: { toString: () => 'id-2' }, name: 'Building 1' },
+      ]),
+    );
+
+    await controller.getAvailableProjects(req, res);
+
+    expect(mockProjectFind).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    const { data } = res.json.mock.calls[0][0];
+    expect(data.map((project) => project.projectName)).toEqual(['Building 1', 'Commercial Test']);
+    expect(data.map((project) => project.projectId)).toEqual(['id-2', 'id-1']);
+  });
+
   it('keeps orphan project names and rates consistent across project, date and tool filters', async () => {
     const ids = ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012'];
     const records = ids.map((projectId, i) => ({
@@ -138,6 +207,7 @@ describe('bmToolsReturnedLateController', () => {
       returnedLate: i + 1,
     }));
     mockToolReturnDistinct.mockResolvedValue([...ids].reverse());
+    mockBuildingProjectFind.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
     mockProjectFind.mockReturnValue({
       sort: jest.fn().mockReturnThis(),
       lean: jest.fn().mockResolvedValue([]),

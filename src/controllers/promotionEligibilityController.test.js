@@ -12,18 +12,15 @@ jest.mock('../models/promotionDetail', () => ({
   bulkWrite: jest.fn().mockResolvedValue({}),
 }));
 
-jest.mock('../models/hgnFormResponse', () => ({
-  find: jest.fn(() => ({
-    lean: jest.fn().mockResolvedValue([]),
-  })),
-}));
-
 const mongoose = require('mongoose');
 const { hasPermission } = require('../utilities/permissions');
 const PromotionDetail = require('../models/promotionDetail');
-require('../models/hgnFormResponse');
 const promotionEligibilityRouter = require('../routes/promotionEligibilityRouter');
 const promotionEligibilityController = require('./promotionEligibilityController');
+
+const QuestionnaireResponses = {
+  find: jest.fn(() => ({ lean: jest.fn().mockResolvedValue([]) })),
+};
 
 const OWNER_ID = '665234c757ca141fe891e1ca';
 const REVIEWER_ID = '637af0c0fb9bbc1e308cff62';
@@ -259,6 +256,8 @@ describe('getPromotionEligibilityData, filtering by reviewer group', () => {
       Task,
       PromotionEligibility,
       ReviewerGroup,
+      null,
+      QuestionnaireResponses,
     );
 
     mockRes = {
@@ -393,6 +392,8 @@ describe('getPromotionEligibilityData, weekly requirements and remaining weeks',
       Task,
       PromotionEligibility,
       null,
+      null,
+      QuestionnaireResponses,
     );
 
     mockRes = {
@@ -1469,6 +1470,8 @@ describe('History column', () => {
         bulkWrite: jest.fn().mockResolvedValue({}),
       },
       null,
+      null,
+      QuestionnaireResponses,
     );
 
     mockRes = {
@@ -1538,6 +1541,8 @@ describe('History column', () => {
         bulkWrite: jest.fn().mockResolvedValue({}),
       },
       null,
+      null,
+      QuestionnaireResponses,
     );
 
     await controller.getPromotionEligibilityData(req(), mockRes);
@@ -1880,7 +1885,7 @@ describe('Review for This Week: current-week counts, graded PR reconciliation, a
       PromotionEligibility,
       null,
       null,
-      null,
+      QuestionnaireResponses,
       PromotionPrEntry,
     );
 
@@ -2006,7 +2011,7 @@ describe('Review for This Week: current-week counts, graded PR reconciliation, a
       PromotionEligibility,
       null,
       null,
-      null,
+      QuestionnaireResponses,
       PromotionPrEntry,
     );
 
