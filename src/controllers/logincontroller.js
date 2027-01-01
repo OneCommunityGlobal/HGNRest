@@ -2,6 +2,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const moment = require('moment');
 const config = require('../config');
+const { signForcePasswordToken } = require('../utilities/forcePasswordToken');
 const userprofile = require('../models/userProfile');
 
 const logincontroller = function () {
@@ -45,6 +46,7 @@ const logincontroller = function () {
           const result = {
             new: true,
             userId: user._id,
+            forcePasswordToken: signForcePasswordToken(user),
           };
           res.status(200).send(result);
         } else if (isPasswordMatch && !isNewUser) {
