@@ -332,16 +332,9 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     return userByEmail;
   };
 
-  const validateBetaCredentials = async (email, password) => {
-    const { verifyProductionCredentials } = require('../services/productionIdentityService');
-    const result = await verifyProductionCredentials(email, password, UserProfile);
-    return result.ok;
-  };
-
   const applyProductionIdentityToUser = (up, identity) => {
     up.firstName = identity.firstName;
     up.lastName = identity.lastName;
-    up.email = identity.email;
     up.linkedProdEmail = String(identity.email).toLowerCase().trim();
     up.productionUserId = String(identity.productionUserId);
     up.actualEmail = identity.email;
@@ -1195,7 +1188,12 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       return;
     }
 
-    if (req.body.role === 'Owner' && !(await checkPermission(req, 'addDeleteEditOwners'))) {
+    const requiresProductionIdentity = isProductionIdentityEnforcementActive();
+    if (
+      req.body.role === 'Owner' &&
+      ((requiresProductionIdentity && req.body.requestor?.role !== 'Owner') ||
+        !(await checkPermission(req, 'addDeleteEditOwners')))
+    ) {
       forbidden(res, 'You are not authorized to create new owners');
       return;
     }
@@ -1205,17 +1203,8 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       return;
     }
 
-    const userByEmail = await validateUserEmail(req.body.email);
-    if (userByEmail) {
-      res.status(400).send({
-        error: 'That email address is already in use. Please choose another email address.',
-        type: 'email',
-      });
-      return;
-    }
-
-    // Production identity enforcement for new Dev accounts (Option B)
-    if (isProductionIdentityEnforcementActive()) {
+    let verifiedIdentity;
+    if (requiresProductionIdentity) {
       const tokenResult = verifyVerificationToken(req.body.productionVerificationToken);
 
       if (!tokenResult.ok) {
@@ -1237,59 +1226,31 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         return;
       }
 
-      const { identity } = tokenResult;
+      if (typeof req.body.email !== 'string' || !req.body.email.trim()) {
+        res.status(400).send({ error: 'A Dev sign-in email is required.', type: 'email' });
+        return;
+      }
 
-      const existingLinkedUser = await UserProfile.findOne({
-        identityLocked: true,
-        $or: [
-          { productionUserId: String(identity.productionUserId) },
-          { linkedProdEmail: identity.email.toLowerCase() },
-        ],
+      verifiedIdentity = tokenResult.identity;
+      req.body.email = req.body.email.trim().toLowerCase();
+    }
+
+    const { firstName, lastName, email, allowsDuplicateName } = req.body;
+    if (!verifiedIdentity && (typeof firstName !== 'string' || typeof lastName !== 'string')) {
+      res.status(400).send({ error: 'First and last names must be text.', type: 'name' });
+      return;
+    }
+
+    const userByEmail = await validateUserEmail(email);
+    const sendDuplicateEmail = () => {
+      res.status(400).send({
+        error: 'That email address is already in use. Please choose another email address.',
+        type: 'email',
       });
-
-      if (existingLinkedUser) {
-        res.status(400).send({
-          error:
-            'A Dev account already exists for this Production identity. Each Production user can only have one linked Dev account.',
-          type: 'production_linkage',
-        });
-        return;
-      }
-
-      if (req.body.email && req.body.email.toLowerCase() !== identity.email.toLowerCase()) {
-        res.status(400).send({
-          error: 'Dev account email must match the verified Production email.',
-          type: 'email',
-        });
-        return;
-      }
-
-      req.body.firstName = identity.firstName;
-      req.body.lastName = identity.lastName;
-      req.body.email = identity.email;
-      req.body.productionUserId = identity.productionUserId;
-      req.body.linkedProdEmail = String(identity.email).toLowerCase().trim();
-      req.body.identityLocked = true;
-    } else if (process.env.dbName === 'hgnData_dev') {
-      // Legacy dev-only validation for Owner/Administrator when feature flag is off
-      if (req.body.role === 'Owner' || req.body.role === 'Administrator') {
-        try {
-          const isValid = await validateBetaCredentials(
-            req.body.actualEmail,
-            req.body.actualPassword,
-          );
-          if (!isValid) {
-            throw new Error('Invalid credentials');
-          }
-        } catch (error) {
-          res.status(400).send({
-            error:
-              'The actual email or password you provided is incorrect. Please enter the actual email and password associated with your account in the Main HGN app.',
-            type: 'credentials',
-          });
-          return;
-        }
-      }
+    };
+    if (userByEmail) {
+      sendDuplicateEmail();
+      return;
     }
 
     const duplicatePhoneNumberCheck = false;
@@ -1306,11 +1267,15 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       }
     }
 
-    const userDuplicateName = await UserProfile.findOne({
-      firstName: req.body.firstName,
-      lastName: req.body.lastName,
-    });
-    if (userDuplicateName && !req.body.allowsDuplicateName) {
+    // Multiple Dev accounts linked to the same identity intentionally share its verified name.
+    if (
+      !verifiedIdentity &&
+      !allowsDuplicateName &&
+      (await UserProfile.findOne({
+        firstName: { $regex: escapeRegex(firstName) },
+        lastName: { $regex: escapeRegex(lastName) },
+      }))
+    ) {
       res.status(400).send({
         error: 'That name is already in use. Please confirm if you want to use this name.',
         type: 'name',
@@ -1320,13 +1285,8 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
     const up = createUserFromRequest(req);
 
-    if (isProductionIdentityEnforcementActive() && req.body.productionUserId) {
-      applyProductionIdentityToUser(up, {
-        productionUserId: req.body.productionUserId,
-        email: req.body.linkedProdEmail || req.body.email,
-        firstName: req.body.firstName,
-        lastName: req.body.lastName,
-      });
+    if (verifiedIdentity) {
+      applyProductionIdentityToUser(up, verifiedIdentity);
     }
 
     try {
@@ -1344,6 +1304,10 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         _id: up._id,
       });
     } catch (error) {
+      if (error.code === 11000 && error.keyPattern?.email) {
+        sendDuplicateEmail();
+        return;
+      }
       res.status(501).send(error);
     }
   };
