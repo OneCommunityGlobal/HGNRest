@@ -565,6 +565,218 @@ describe('Unit Tests: timeEntryController', () => {
       await flush();
       expect(res.status).toHaveBeenCalledWith(400);
     });
+
+    test('403 when non-owner spoofs personId to edit time on a same-day entry (IDOR)', async () => {
+      const attacker = oid();
+      const victim = oid();
+      const req = baseReq();
+      req.body.requestor.requestorId = attacker;
+      req.body.personId = attacker; // spoofed to match the requestor
+      req.body.hours = 99;
+
+      const entry = {
+        personId: victim,
+        totalSeconds: 3600,
+        isTangible: true,
+        projectId: mongoose.Types.ObjectId(req.body.projectId),
+        taskId: null,
+        dateOfWork: req.body.dateOfWork,
+        notes: 'n2',
+        save: jest.fn().mockResolvedValue({}),
+      };
+      TimeEntry.findById = jest.fn().mockResolvedValue(entry);
+      hasPermission.mockReset();
+      hasPermission.mockResolvedValue(false);
+
+      const res = mockRes;
+      await controller.editTimeEntry(req, res);
+      await flush();
+
+      assertResMock(
+        403,
+        { error: 'You do not have permission to edit the time entry time' },
+        undefined,
+        res,
+      );
+      expect(entry.save).not.toHaveBeenCalled();
+      expect(entry.totalSeconds).toBe(3600);
+    });
+
+    test('403 when non-owner spoofs personId to edit description on a same-day entry (IDOR)', async () => {
+      const attacker = oid();
+      const victim = oid();
+      const req = baseReq();
+      req.body.requestor.requestorId = attacker;
+      req.body.personId = attacker; // spoofed
+      req.body.notes = 'injected by attacker';
+
+      const entry = {
+        personId: victim,
+        totalSeconds: 3600, // same as body (1h 0m), so only notes differ
+        isTangible: true,
+        projectId: mongoose.Types.ObjectId(req.body.projectId),
+        taskId: null,
+        dateOfWork: req.body.dateOfWork,
+        notes: 'original',
+        save: jest.fn().mockResolvedValue({}),
+      };
+      TimeEntry.findById = jest.fn().mockResolvedValue(entry);
+      hasPermission.mockReset();
+      hasPermission.mockResolvedValue(false);
+
+      const res = mockRes;
+      await controller.editTimeEntry(req, res);
+      await flush();
+
+      assertResMock(
+        403,
+        { error: 'You do not have permission to edit the time entry description' },
+        undefined,
+        res,
+      );
+      expect(entry.save).not.toHaveBeenCalled();
+      expect(entry.notes).toBe('original');
+    });
+
+    test('owner can edit own same-day entry without edit permissions', async () => {
+      const req = baseReq(); // requestorId 'u1', personId 'u1', dateOfWork today
+      req.body.hours = 2;
+      req.body.notes = 'changed by owner';
+
+      const entry = {
+        personId: 'u1', // stored owner matches requestor
+        totalSeconds: 3600,
+        isTangible: true,
+        projectId: mongoose.Types.ObjectId(req.body.projectId),
+        taskId: null,
+        dateOfWork: req.body.dateOfWork,
+        notes: 'old',
+        save: jest.fn().mockResolvedValue({}),
+      };
+      TimeEntry.findById = jest.fn().mockResolvedValue(entry);
+      hasPermission.mockReset();
+      hasPermission.mockResolvedValue(false);
+
+      UserProfile.findById.mockResolvedValue({
+        _id: 'u1',
+        hoursByCategory: { unassigned: 0 },
+        totalTangibleHrs: 5,
+        totalIntangibleHrs: 0,
+        timeEntryEditHistory: [],
+        infringements: [],
+        save: jest.fn().mockResolvedValue({}),
+        startDate: new Date().toISOString(),
+        role: 'Volunteer',
+        email: 'u@x',
+        firstName: 'A',
+        lastName: 'B',
+      });
+      Project.findById.mockResolvedValue({ category: 'Food' });
+
+      const res = mockRes;
+      await controller.editTimeEntry(req, res);
+      await flush();
+
+      expect(res.status).not.toHaveBeenCalledWith(403);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(entry.notes).toBe('changed by owner');
+    });
+
+    test('ignores body personId: profile side effects load the stored entry owner', async () => {
+      const owner = oid();
+      const attacker = oid();
+      const req = baseReq();
+      req.body.requestor.requestorId = 'admin1';
+      req.body.personId = attacker; // body value must be ignored
+      req.body.hours = 2;
+
+      TimeEntry.findById = jest.fn().mockResolvedValue({
+        personId: owner,
+        totalSeconds: 3600,
+        isTangible: true,
+        projectId: mongoose.Types.ObjectId(req.body.projectId),
+        taskId: null,
+        dateOfWork: req.body.dateOfWork,
+        notes: 'n2',
+        save: jest.fn().mockResolvedValue({}),
+      });
+      hasPermission.mockReset();
+      hasPermission.mockResolvedValue(true); // privileged editor
+      UserProfile.findById.mockResolvedValue(null);
+
+      const res = mockRes;
+      await controller.editTimeEntry(req, res);
+      await flush();
+
+      expect(UserProfile.findById).toHaveBeenCalledWith(owner);
+      expect(UserProfile.findById).not.toHaveBeenCalledWith(attacker);
+    });
+
+    test('403 when non-owner spoofs personId to flip tangibility (uses editTimeEntryToggleTangible, not toggleTangibleTime)', async () => {
+      const attacker = oid();
+      const victim = oid();
+      const req = baseReq();
+      req.body.requestor.requestorId = attacker;
+      req.body.personId = attacker; // spoofed
+      req.body.isTangible = false; // flip true -> false; hours/minutes/notes unchanged
+
+      const entry = {
+        personId: victim,
+        totalSeconds: 3600,
+        isTangible: true,
+        projectId: mongoose.Types.ObjectId(req.body.projectId),
+        taskId: null,
+        dateOfWork: req.body.dateOfWork,
+        notes: 'n2',
+        save: jest.fn().mockResolvedValue({}),
+      };
+      TimeEntry.findById = jest.fn().mockResolvedValue(entry);
+      hasPermission.mockReset();
+      // attacker only holds the "own entries" permission
+      hasPermission.mockImplementation(
+        async (_requestor, permission) => permission === 'toggleTangibleTime',
+      );
+
+      const res = mockRes;
+      await controller.editTimeEntry(req, res);
+      await flush();
+
+      assertResMock(
+        403,
+        { error: 'You do not have permission to edit the time entry isTangible' },
+        undefined,
+        res,
+      );
+      expect(entry.save).not.toHaveBeenCalled();
+    });
+
+    test('owner with only toggleTangibleTime can flip tangibility on own entry', async () => {
+      const req = baseReq(); // requestorId 'u1', personId 'u1'
+      req.body.isTangible = false;
+
+      const entry = {
+        personId: 'u1',
+        totalSeconds: 3600,
+        isTangible: true,
+        projectId: mongoose.Types.ObjectId(req.body.projectId),
+        taskId: null,
+        dateOfWork: req.body.dateOfWork,
+        notes: 'n2',
+        save: jest.fn().mockResolvedValue({}),
+      };
+      TimeEntry.findById = jest.fn().mockResolvedValue(entry);
+      hasPermission.mockReset();
+      hasPermission.mockImplementation(
+        async (_requestor, permission) => permission === 'toggleTangibleTime',
+      );
+      UserProfile.findById.mockResolvedValue(null);
+
+      const res = mockRes;
+      await controller.editTimeEntry(req, res);
+      await flush();
+
+      expect(res.status).not.toHaveBeenCalledWith(403);
+    });
   });
 
   describe('deleteTimeEntry()', () => {
