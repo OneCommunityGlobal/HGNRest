@@ -11,12 +11,15 @@ jest.mock('../models/role');
 jest.mock('../models/userProfile');
 jest.mock('../utilities/permissions');
 jest.mock('../utilities/nodeCache');
+jest.mock('../utilities/logPermissionChangeByAccount', () => jest.fn());
 
 // const cacheManager = require('../utilities/nodeCache');
 const authHelper = require('../utilities/permissions');
 const rolesControllerFactory = require('./rolesController');
 
 const resolvePromises = () => new Promise(setImmediate);
+// The shared request's Administrator requestor, before tests replace the body
+const adminRequestor = mockRequest.body.requestor;
 
 const mockAuthCheck = (isAuthorized) =>
   jest
@@ -212,7 +215,7 @@ describe('Roles Management System', () => {
 
     it('updates role with valid data', async () => {
       mockAuthCheck(true);
-      mockRequest.body = { permissions: ['read', 'write'] };
+      mockRequest.body = { requestor: adminRequestor, permissions: ['read', 'write'] };
 
       const updatedRole = {
         roleName: 'SuperAdmin',
@@ -228,6 +231,7 @@ describe('Roles Management System', () => {
       jest.spyOn(RoleModel.prototype, 'save').mockImplementationOnce(updatedRole.save);
 
       const response = await rolesAPI.updateRole(mockRequest, mockResponse);
+      await resolvePromises();
 
       expect(updatedRole.save).toHaveBeenCalled();
       assertResponseMock(
@@ -240,9 +244,9 @@ describe('Roles Management System', () => {
 
     it('handles database errors during update', async () => {
       mockAuthCheck(true);
-      mockRequest.body = { permissions: ['read'] };
+      mockRequest.body = { requestor: adminRequestor, permissions: ['read'] };
       const dbError = new Error('Update failed');
-      const roleData = { save: jest.fn().mockRejectedValue(dbError) };
+      const roleData = { roleName: 'SuperAdmin', save: jest.fn().mockRejectedValue(dbError) };
 
       jest
         .spyOn(RoleModel, 'findById')

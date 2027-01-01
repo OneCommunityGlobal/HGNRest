@@ -9,6 +9,9 @@ const makeSut = () => {
 };
 
 const flushPromises = () => new Promise(setImmediate);
+// The shared mockReq requestor is an Administrator
+const ownerRequestor = { ...mockReq.body.requestor, role: 'Owner' };
+
 describe('mouseoverText Controller', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -26,6 +29,7 @@ describe('mouseoverText Controller', () => {
         ...mockReq,
         body: {
           ...mockReq.body,
+          requestor: ownerRequestor,
           newMouseoverText: 'some mouseoverText',
         },
       };
@@ -44,6 +48,7 @@ describe('mouseoverText Controller', () => {
         ...mockReq,
         body: {
           ...mockReq.body,
+          requestor: ownerRequestor,
           newMouseoverText: 'new mouseoverText',
         },
       };
@@ -108,7 +113,10 @@ describe('mouseoverText Controller', () => {
       const findByIdSpy = jest
         .spyOn(MouseoverText, 'findById')
         .mockImplementationOnce((_, cb) => cb(true, null));
-      const response = updateMouseoverText(mockReq, mockRes);
+      const response = updateMouseoverText(
+        { ...mockReq, body: { ...mockReq.body, requestor: ownerRequestor } },
+        mockRes,
+      );
       await flushPromises();
 
       assertResMock(500, 'MouseoverText not found with the given ID', response, mockRes);
@@ -124,6 +132,7 @@ describe('mouseoverText Controller', () => {
         ...mockReq,
         body: {
           ...mockReq.body,
+          requestor: ownerRequestor,
           newMouseoverText: 'some new mouseoverText',
         },
       };
@@ -146,6 +155,7 @@ describe('mouseoverText Controller', () => {
         ...mockReq,
         body: {
           ...mockReq.body,
+          requestor: ownerRequestor,
           newMouseoverText: 'some new mouseoverText',
         },
       };
@@ -157,6 +167,41 @@ describe('mouseoverText Controller', () => {
       await flushPromises();
       expect(findByIdSpy).toHaveBeenCalledWith(mockReq.params.id, expect.anything());
       assertResMock(201, data, response, mockRes);
+    });
+  });
+
+  describe('Owner-only writes', () => {
+    test('Ensure createMouseoverText returns 403 and saves nothing when the requestor is not an Owner', async () => {
+      const { createMouseoverText } = makeSut();
+      const saveSpy = jest.spyOn(MouseoverText.prototype, 'save');
+      const newMockReq = {
+        ...mockReq,
+        body: { ...mockReq.body, newMouseoverText: 'some mouseoverText' },
+      };
+      createMouseoverText(newMockReq, mockRes);
+      await flushPromises();
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(mockRes.status).toHaveBeenCalledTimes(1);
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        error: 'You are not authorized to create mouseoverText!',
+      });
+    });
+    test('Ensure updateMouseoverText returns 403 and changes nothing when the requestor is not an Owner', async () => {
+      const { updateMouseoverText } = makeSut();
+      const findByIdSpy = jest.spyOn(MouseoverText, 'findById');
+      const newMockReq = {
+        ...mockReq,
+        body: { ...mockReq.body, newMouseoverText: 'some new mouseoverText' },
+      };
+      updateMouseoverText(newMockReq, mockRes);
+      await flushPromises();
+      expect(findByIdSpy).not.toHaveBeenCalled();
+      expect(mockRes.status).toHaveBeenCalledTimes(1);
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        error: 'You are not authorized to update mouseoverText!',
+      });
     });
   });
 });

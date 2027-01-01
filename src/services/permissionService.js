@@ -1,5 +1,10 @@
 const logUserPermissionChangeByAccount = require('../utilities/logUserPermissionChangeByAccount');
-const { hasPermission, canRequestorUpdateUser } = require('../utilities/permissions');
+const {
+  hasPermission,
+  canRequestorUpdateUser,
+  isGrantRefused,
+  BLUE_SQUARE_EMAILS,
+} = require('../utilities/permissions');
 const logger = require('../startup/logger');
 const cacheClosure = require('../utilities/nodeCache');
 const userHelper = require('../helpers/userHelper')();
@@ -156,9 +161,22 @@ class PermissionService {
     // Find the user
     const user = await this.findUserById(userId);
     const originalInfringements = user.infringements || [];
+    const oldPermissions = [...(user.permissions?.frontPermissions || [])];
+    const oldRemovedDefaults = [...(user.permissions?.removedDefaultPermissions || [])];
 
     // Update permissions
     PermissionService.updateUserPermissions(user, permissions);
+
+    const { frontPermissions, removedDefaultPermissions } = user.permissions;
+    if (await isGrantRefused(requestor, oldPermissions, frontPermissions)) {
+      frontPermissions.pull(BLUE_SQUARE_EMAILS);
+      // The change log reads the list from the request
+      permissions.frontPermissions = [...frontPermissions];
+    }
+    // Taking a default off the removed list gives it back, so those lists are compared in reverse
+    if (await isGrantRefused(requestor, removedDefaultPermissions, oldRemovedDefaults)) {
+      removedDefaultPermissions.push(BLUE_SQUARE_EMAILS);
+    }
 
     // Save the user
     const results = await user.save();

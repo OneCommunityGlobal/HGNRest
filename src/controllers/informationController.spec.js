@@ -41,6 +41,8 @@ const makeMockCache = (method, value) => {
   return { mockCache, cacheObject };
 };
 
+const ownerRequestor = { ...mockReq.body.requestor, role: 'Owner' };
+
 describe('informationController module', () => {
   beforeEach(() => {});
   afterEach(() => {
@@ -53,6 +55,7 @@ describe('informationController module', () => {
         ...mockReq.body,
         body: {
           infoName: 'some infoName',
+          requestor: ownerRequestor,
         },
       };
       jest
@@ -71,6 +74,7 @@ describe('informationController module', () => {
       const newMockReq = {
         body: {
           ...mockReq.body,
+          requestor: ownerRequestor,
           infoName: 'test Info',
         },
       };
@@ -93,6 +97,7 @@ describe('informationController module', () => {
       const newMockReq = {
         body: {
           ...mockReq.body,
+          requestor: ownerRequestor,
           infoName: 'some Info',
         },
       };
@@ -127,6 +132,7 @@ describe('informationController module', () => {
       const newMockReq = {
         body: {
           ...mockReq.body,
+          requestor: ownerRequestor,
           infoName: 'some addInfo',
           infoContent: '1',
           visibility: '1',
@@ -161,6 +167,7 @@ describe('informationController module', () => {
       const newMockReq = {
         body: {
           ...mockReq.body,
+          requestor: ownerRequestor,
           infoName: 'some addInfo',
           infoContent: '1',
           visibility: '1',
@@ -248,7 +255,10 @@ describe('informationController module', () => {
       jest
         .spyOn(Information, 'findOneAndDelete')
         .mockImplementationOnce(() => Promise.reject(new Error(errorMsg)));
-      const response = deleteInformation(mockReq, mockRes);
+      const response = deleteInformation(
+        { ...mockReq, body: { requestor: ownerRequestor } },
+        mockRes,
+      );
       await flushPromises();
 
       assertResMock(400, new Error(errorMsg), response, mockRes);
@@ -264,6 +274,7 @@ describe('informationController module', () => {
       const { deleteInformation } = makeSut();
       const newMockReq = {
         ...mockReq.body,
+        body: { requestor: ownerRequestor },
         params: {
           ...mockReq.params,
           id: '601acda376045c7879d13a77',
@@ -292,6 +303,7 @@ describe('informationController module', () => {
       const { deleteInformation } = makeSut();
       const newMockReq = {
         ...mockReq.body,
+        body: { requestor: ownerRequestor },
         params: {
           ...mockReq.params,
           id: '601acda376045c7879d13a77',
@@ -318,7 +330,10 @@ describe('informationController module', () => {
       jest
         .spyOn(Information, 'findOneAndUpdate')
         .mockImplementationOnce(() => Promise.reject(new Error(errorMsg)));
-      const response = updateInformation(mockReq, mockRes);
+      const response = updateInformation(
+        { ...mockReq, body: { requestor: ownerRequestor } },
+        mockRes,
+      );
       await flushPromises();
 
       assertResMock(400, new Error(errorMsg), response, mockRes);
@@ -337,6 +352,7 @@ describe('informationController module', () => {
           infoName: 'oldInfo',
           infoContent: 'old',
           visibility: '0',
+          requestor: ownerRequestor,
         },
         params: {
           ...mockReq.params,
@@ -372,6 +388,7 @@ describe('informationController module', () => {
           infoName: 'oldInfo',
           infoContent: 'old',
           visibility: '0',
+          requestor: ownerRequestor,
         },
         params: {
           ...mockReq.params,
@@ -389,6 +406,46 @@ describe('informationController module', () => {
       });
       expect(hasCacheMock).toHaveBeenCalledWith('informations');
       expect(removeCacheMock).toHaveBeenCalledWith('informations');
+    });
+  });
+
+  describe('Owner-only writes', () => {
+    const refusal = { error: 'You are not authorized to change info texts' };
+
+    test('Ensure addInformation returns 403 and writes nothing when the requestor is not an Owner', async () => {
+      const { addInformation } = makeSut();
+      const findSpy = jest.spyOn(Information, 'find');
+      const newMockReq = { body: { ...mockReq.body, infoName: 'some addInfo' } };
+      const response = addInformation(newMockReq, mockRes);
+      await flushPromises();
+      expect(findSpy).not.toHaveBeenCalled();
+      assertResMock(403, refusal, response, mockRes);
+    });
+
+    test('Ensure updateInformation returns 403 and writes nothing when the requestor is not an Owner', async () => {
+      const { updateInformation } = makeSut();
+      const findOneUpdateSpy = jest.spyOn(Information, 'findOneAndUpdate');
+      const newMockReq = {
+        body: { ...mockReq.body, infoContent: 'changed' },
+        params: { ...mockReq.params, id: '601acda376045c7879d13a77' },
+      };
+      const response = updateInformation(newMockReq, mockRes);
+      await flushPromises();
+      expect(findOneUpdateSpy).not.toHaveBeenCalled();
+      assertResMock(403, refusal, response, mockRes);
+    });
+
+    test('Ensure deleteInformation returns 403 and deletes nothing when the requestor is not an Owner', async () => {
+      const { deleteInformation } = makeSut();
+      const findOneDeleteSpy = jest.spyOn(Information, 'findOneAndDelete');
+      const newMockReq = {
+        body: { ...mockReq.body },
+        params: { ...mockReq.params, id: '601acda376045c7879d13a77' },
+      };
+      const response = deleteInformation(newMockReq, mockRes);
+      await flushPromises();
+      expect(findOneDeleteSpy).not.toHaveBeenCalled();
+      assertResMock(403, refusal, response, mockRes);
     });
   });
 });

@@ -19,6 +19,11 @@ const assertResMock = (statusCode, message, response) => {
 
 describe('permissionChangeLogsController', () => {
   describe('getPermissionChangeLogs', () => {
+    afterEach(() => {
+      jest.clearAllMocks();
+      jest.restoreAllMocks();
+    });
+
     test('Ensure getPermissionChangeLogs Returns 403 if the user profile could not be found', async () => {
       const { getPermissionChangeLogs } = makeSut();
 
@@ -58,26 +63,43 @@ describe('permissionChangeLogsController', () => {
 
       assertResMock(204, [], response);
     });
+
+    // The decision follows the signed-in user, not the :userId in the URL
+    const callerId = mockReq.body.requestor.requestorId;
+    const urlUserId = mockReq.params.userId;
+    const mockRoles = (ownerId) =>
+      jest.spyOn(UserProfile, 'findOne').mockImplementation(({ _id }) => ({
+        exec: jest.fn().mockResolvedValue({ role: _id === ownerId ? 'Owner' : 'Administrator' }),
+      }));
+
+    test('Ensure getPermissionChangeLogs returns role and user logs, newest first, to an Owner', async () => {
+      const olderRoleLog = { logDateTime: '2026-01-01T00:00:00.000Z', roleName: 'Volunteer' };
+      const newerUserLog = { logDateTime: '2026-02-01T00:00:00.000Z', name: 'Test User' };
+      const roleLogs = { find: jest.fn().mockResolvedValue([olderRoleLog]) };
+      const userLogs = { find: jest.fn().mockResolvedValue([newerUserLog]) };
+      const { getPermissionChangeLogs } = permissionChangeLogController(roleLogs, userLogs);
+      const findOneSpy = mockRoles(callerId);
+
+      const response = await getPermissionChangeLogs(mockReq, mockRes);
+
+      expect(findOneSpy).toHaveBeenCalledWith({ _id: callerId });
+      expect(roleLogs.find).toHaveBeenCalledWith({});
+      expect(userLogs.find).toHaveBeenCalledWith({});
+      assertResMock(200, [newerUserLog, olderRoleLog], response);
+    });
+
+    test('Ensure getPermissionChangeLogs returns 204 to a non-Owner even with an Owner id in the URL', async () => {
+      const roleLogs = { find: jest.fn().mockResolvedValue([]) };
+      const userLogs = { find: jest.fn().mockResolvedValue([]) };
+      const { getPermissionChangeLogs } = permissionChangeLogController(roleLogs, userLogs);
+      const findOneSpy = mockRoles(urlUserId);
+
+      const response = await getPermissionChangeLogs(mockReq, mockRes);
+
+      expect(findOneSpy).toHaveBeenCalledWith({ _id: callerId });
+      expect(roleLogs.find).not.toHaveBeenCalled();
+      expect(userLogs.find).not.toHaveBeenCalled();
+      assertResMock(204, [], response);
+    });
   });
-
-  test.todo(
-    'TODO: Fix ensure getPermissionChangeLogs Returns 200 if the user profile role is Owner',
-  );
-  // test('Ensure getPermissionChangeLogs Returns 200 if the user profile role is Owner', async () => {
-  //   const { getPermissionChangeLogs } = makeSut();
-
-  //   const permissionChangeLogs = [{ id: 1, name: 'test' }];
-  //   mockReq.body.role = 'Owner';
-
-  //   jest.spyOn(UserProfile, 'findOne').mockReturnValueOnce({
-  //     exec: jest.fn().mockResolvedValueOnce({ role: 'Owner' }),
-  //   });
-
-  //   jest
-  //     .spyOn(permissionChangeLog, 'find')
-  //     .mockResolvedValue(Promise.resolve(permissionChangeLogs));
-
-  //   const response = await getPermissionChangeLogs(mockReq, mockRes);
-  //   assertResMock(200, permissionChangeLogs, response);
-  // });
 });

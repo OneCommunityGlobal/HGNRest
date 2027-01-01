@@ -3,7 +3,10 @@ const UserProfile = require('../models/userProfile');
 const permissionChangeLogController = function (PermissionChangeLog, userPermissionChangeLog) {
   const getPermissionChangeLogs = async function (req, res) {
     try {
-      const userProfile = await UserProfile.findOne({ _id: req.params.userId }).exec();
+      // Owners only, checked on the signed-in user, not on the :userId in the URL
+      const userProfile = await UserProfile.findOne({
+        _id: String(req.body.requestor.requestorId),
+      }).exec();
 
       if (userProfile) {
         if (userProfile.role !== 'Owner') {
