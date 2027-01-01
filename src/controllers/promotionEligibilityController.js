@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const { hasPermission } = require('../utilities/permissions');
 const logger = require('../startup/logger');
 const cache = require('../utilities/nodeCache')();
-const { ValidationError } = require('../utilities/errorHandling/customError');
+const { ValidationError, AuthorizationError } = require('../utilities/errorHandling/customError');
 const {
   resolvePrsNeeded,
   summariseWeeks,
@@ -35,6 +35,9 @@ const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const PROMOTED_ROLE = 'Promoted Reviewer';
 
 const PENDING_EXCLUDED_ROLES = ['Owner', 'Administrator', PROMOTED_ROLE];
+
+// The promotion pages never list these roles
+const NOT_PROMOTABLE_ROLES = ['Owner', 'Administrator'];
 
 /**
  * Upper bound on a single bulk PR entries read. The active table is about
@@ -1214,6 +1217,10 @@ const promotionEligibilityController = function (
         }
         const user = await UserProfile.findById(memberId).session(session);
         if (user) {
+          // Owners and Administrators are never promoted, like the promotion pages
+          if (NOT_PROMOTABLE_ROLES.includes(user.role)) {
+            throw new AuthorizationError('You are not authorized to promote this user');
+          }
           user.role = PROMOTED_ROLE;
 
           // Team assignment, only when the caller sent one. Without
@@ -1290,6 +1297,9 @@ const promotionEligibilityController = function (
       logger.logException(error, { endpoint: 'promoteMembers', payload: req.body });
       if (error instanceof ValidationError) {
         return res.status(400).send({ error: error.message });
+      }
+      if (error instanceof AuthorizationError) {
+        return res.status(403).send({ error: error.message });
       }
       res.status(500).send('Error promoting members.');
     }

@@ -884,6 +884,50 @@ describe('promoteMembers, placement is opt-in', () => {
     expect(savedUser.save).not.toHaveBeenCalled();
   });
 
+  describe('roles the promotion pages never list', () => {
+    it.each(['Owner', 'Administrator'])(
+      'refuses to promote an %s and changes nothing',
+      async (role) => {
+        savedUser.role = role;
+
+        await controller.promoteMembers(request({ memberIds: [ID_A] }), mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(403);
+        expect(savedUser.role).toBe(role);
+        expect(savedUser.save).not.toHaveBeenCalled();
+        expect(PromotionEligibility.findOneAndUpdate).not.toHaveBeenCalled();
+      },
+    );
+
+    it('writes nothing when one member in the batch is an Owner', async () => {
+      const ID_B = '637af0c0fb9bbc1e308cff02';
+      const ownerMember = { ...savedUser, _id: ID_B, role: 'Owner', save: jest.fn() };
+      UserProfile.findById = jest.fn((id) => ({
+        session: () => Promise.resolve(String(id) === ID_B ? ownerMember : savedUser),
+      }));
+      const session = await mongoose.startSession();
+
+      await controller.promoteMembers(request({ memberIds: [ID_A, ID_B] }), mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(session.abortTransaction).toHaveBeenCalled();
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+      expect(ownerMember.role).toBe('Owner');
+    });
+
+    it.each(['Manager', 'Mentor', 'Core Team', 'Promoted Reviewer'])(
+      'still promotes a %s',
+      async (role) => {
+        savedUser.role = role;
+
+        await controller.promoteMembers(request({ memberIds: [ID_A] }), mockRes);
+
+        expect(savedUser.role).toBe('Promoted Reviewer');
+        expect(mockRes.status).toHaveBeenCalledWith(200);
+      },
+    );
+  });
+
   afterEach(() => {
     mongoose.startSession.mockRestore();
   });

@@ -47,13 +47,53 @@ const MAX_WEEKS_FOR_CACHE_INVALIDATION = 3;
 const MAX_WEEKS_FOR_CACHE_CLEAR = 10;
 const MAX_WEEKLY_SUMMARIES = 4;
 
-const getCurrentWeekSummaryTemplate = () => ({
-  dueDate: moment().tz('America/Los_Angeles').endOf('week').toDate(),
+// Fields the site saves through PATCH /userProfile/:userId/property, and the permission each needs
+const ONE_PROPERTY_PERMISSIONS = new Map([
+  ['teamCode', 'editTeamCode'],
+  ['weeklySummariesCount', 'totalValidWeeklySummaries'],
+]);
+
+// Editing these roles needs Add/Delete/Edit Owners, the same rule as the profile page
+const OWNER_LEVEL_ROLES = ['Owner', 'Administrator'];
+
+// 'owner' or ' Owner ' counts as Owner too
+const isOwnerRole = (role) => typeof role === 'string' && role.trim().toLowerCase() === 'owner';
+
+// Common fields the site lets people change on their own profile
+const SELF_EDIT_FIELDS = [
+  'jobTitle',
+  'email',
+  'profilePic',
+  'firstName',
+  'lastName',
+  'phoneNumber',
+  'personalLinks',
+  'location',
+  'privacySettings',
+  'weeklySummaries',
+  'mediaUrl',
+  'timeZone',
+];
+
+// Columns the User Management table edits through PATCH /userProfile/update
+const BULK_EDIT_FIELDS = [
+  'firstName',
+  'lastName',
+  'role',
+  'jobTitle',
+  'email',
+  'weeklycommittedHours',
+  'startDate',
+  'endDate',
+];
+
+const getCurrentWeekSummaryTemplate = (now) => ({
+  dueDate: moment(now).tz('America/Los_Angeles').endOf('week').toDate(),
   summary: '',
 });
 
-const normalizeWeeklySummaries = (weeklySummaries) => {
-  const currentWeekDueDate = moment().tz('America/Los_Angeles').endOf('week');
+const normalizeWeeklySummaries = (weeklySummaries, now = moment()) => {
+  const currentWeekDueDate = moment(now).tz('America/Los_Angeles').endOf('week');
   const summaries = Array.isArray(weeklySummaries) ? weeklySummaries : [];
 
   const normalizedSummaries = summaries
@@ -90,7 +130,7 @@ const normalizeWeeklySummaries = (weeklySummaries) => {
   );
 
   if (!hasCurrentWeekEntry) {
-    normalizedSummaries.unshift(getCurrentWeekSummaryTemplate());
+    normalizedSummaries.unshift(getCurrentWeekSummaryTemplate(now));
   } else {
     const currentWeekEntryIndex = normalizedSummaries.findIndex((entry) =>
       moment(entry.dueDate).isSame(currentWeekDueDate, 'week'),
@@ -100,6 +140,32 @@ const normalizeWeeklySummaries = (weeklySummaries) => {
   }
 
   return normalizedSummaries.slice(0, MAX_WEEKLY_SUMMARIES);
+};
+
+const startOfSummaryWeek = (date) => moment(date).tz('America/Los_Angeles').startOf('week');
+
+// Due dates end on Saturday night and can be an hour late after a clock change
+const getSummaryWeek = (entry) => startOfSummaryWeek(moment(entry.dueDate).subtract(2, 'hours'));
+
+// Counts this week and the 3 before it, in Los Angeles time; each week counts once
+const countFilledWeeks = (weeklySummaries, now, skippedTexts = []) => {
+  const filledWeeks = new Set(
+    (weeklySummaries || [])
+      .filter((entry) => entry?.summary && !skippedTexts.includes(entry.summary))
+      .map((entry) => getSummaryWeek(entry).valueOf()),
+  );
+
+  return Array.from({ length: MAX_WEEKLY_SUMMARIES }, (_item, weeksAgo) =>
+    startOfSummaryWeek(now).subtract(weeksAgo, 'weeks').valueOf(),
+  ).filter((week) => filledWeeks.has(week)).length;
+};
+
+const getOlderTexts = (weeklySummaries, now) => {
+  const oldestWeek = startOfSummaryWeek(now).subtract(MAX_WEEKLY_SUMMARIES - 1, 'weeks');
+
+  return (weeklySummaries || [])
+    .filter((entry) => entry?.summary && getSummaryWeek(entry).isBefore(oldestWeek))
+    .map((entry) => entry.summary);
 };
 const { COMPANY_TZ } = require('../constants/company');
 const {
@@ -115,6 +181,7 @@ const {
   LIFECYCLE_PROJECTION,
 } = require('../helpers/userStatusFields');
 
+// Returns false after sending a refusal
 async function ValidatePassword(req, res) {
   const { userId } = req.params;
   const { requestor } = req.body;
@@ -123,7 +190,7 @@ async function ValidatePassword(req, res) {
     res.status(400).send({
       error: 'Bad Request',
     });
-    return;
+    return false;
   }
 
   // Verify correct params in body
@@ -131,7 +198,7 @@ async function ValidatePassword(req, res) {
     res.status(400).send({
       error: 'One of more required fields are missing',
     });
-    return;
+    return false;
   }
 
   const canUpdate = await hasPermission(req.body.requestor, 'updatePassword');
@@ -141,7 +208,7 @@ async function ValidatePassword(req, res) {
     res.status(403).send({
       error: "You are unauthorized to update this user's password",
     });
-    return;
+    return false;
   }
 
   // Verify request is authorized by self or adminsitrator
@@ -149,7 +216,7 @@ async function ValidatePassword(req, res) {
     res.status(403).send({
       error: "You are unauthorized to update this user's password",
     });
-    return;
+    return false;
   }
 
   // Verify new and confirm new password are correct
@@ -157,7 +224,10 @@ async function ValidatePassword(req, res) {
     res.status(400).send({
       error: 'New and confirm new passwords are not same',
     });
+    return false;
   }
+
+  return true;
 }
 
 const sendEmailUponProtectedAccountUpdate = ({
@@ -381,7 +451,6 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     up.collaborationPreference = req.body.collaborationPreference || '';
     up.timeZone = req.body.timeZone || 'America/Los_Angeles';
     up.location = req.body.location;
-    up.permissions = req.body.permissions;
     up.bioPosted = req.body.bioPosted || 'default';
     up.isFirstTimelog = true;
     up.actualEmail = req.body.actualEmail;
@@ -464,7 +533,45 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     return true;
   };
 
-  const updateCommonFields = (req, record) => {
+  // Without full edit, a field needs the permission its own page asks for
+  const canSaveCommonField = (fieldName, value, rights) => {
+    if (fieldName === 'weeklySummariesCount') {
+      return rights.canSetSummaryCount && canSaveCommonField('weeklySummaries', value, rights);
+    }
+
+    if (rights.canFullyEdit || (rights.isSelf && SELF_EDIT_FIELDS.includes(fieldName))) return true;
+
+    switch (fieldName) {
+      case 'personalLinks':
+        return rights.canEditLinks;
+      case 'mediaUrl':
+        return rights.canEditLinks || rights.canEditSummaries;
+      case 'weeklySummaries':
+        return rights.canEditSummaries;
+      case 'infringementCount':
+        // The dashboard icon only clears the counter
+        return value === 0 && (rights.isSelf || rights.canEditImportantInfo);
+      default:
+        return false;
+    }
+  };
+
+  const updateWeeklySummaries = (record, weeklySummaries, rights) => {
+    const now = moment();
+    const filledWeeksBefore = countFilledWeeks(record.weeklySummaries, now);
+    // If the weekly job has not run, the form re-dates old summaries that were counted already
+    const olderTexts = getOlderTexts(record.weeklySummaries, now);
+    record.weeklySummaries = normalizeWeeklySummaries(weeklySummaries, now);
+    if (rights.canSetSummaryCount) return;
+
+    // Without the permission to set the count, it follows the weeks this save fills or clears
+    const { weeklySummariesCount } = record;
+    const storedCount = Number.isFinite(weeklySummariesCount) ? weeklySummariesCount : 0;
+    const filledWeeksAfter = countFilledWeeks(record.weeklySummaries, now, olderTexts);
+    record.weeklySummariesCount = Math.max(0, storedCount + filledWeeksAfter - filledWeeksBefore);
+  };
+
+  const updateCommonFields = (req, record, rights) => {
     const commonFields = [
       'jobTitle',
       'email',
@@ -493,11 +600,13 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     ];
 
     commonFields.forEach((fieldName) => {
-      if (req.body[fieldName] !== undefined) {
-        record[fieldName] =
-          fieldName === 'weeklySummaries'
-            ? normalizeWeeklySummaries(req.body[fieldName])
-            : req.body[fieldName];
+      const value = req.body[fieldName];
+      if (value === undefined || !canSaveCommonField(fieldName, value, rights)) return;
+
+      if (fieldName === 'weeklySummaries') {
+        updateWeeklySummaries(record, value, rights);
+      } else {
+        record[fieldName] = value;
       }
     });
     record.lastModifiedDate = Date.now();
@@ -604,36 +713,29 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     }
   };
 
-  const updateImportantFields = async (req, record, isUserInCache, userData) => {
-    if (!(await hasPermission(req.body.requestor, 'putUserProfileImportantInfo'))) return;
+  const updateImportantFields = async (req, record, rights, { isUserInCache, userData }) => {
+    if (!rights.canEditImportantInfo) return;
 
-    const importantFields = [
-      'role',
-      'isRehireable',
-      'isActive',
-      'weeklySummaries',
-      'weeklySummariesCount',
-      'mediaUrl',
-      'collaborationPreference',
-      'categoryTangibleHrs',
-      'totalTangibleHrs',
-      'timeEntryEditHistory',
-    ];
+    const importantFields = ['isActive', 'collaborationPreference', 'timeEntryEditHistory'];
+    if (rights.canFullyEdit) {
+      importantFields.push('isRehireable', 'categoryTangibleHrs');
 
-    if (req.body.role !== record.role) {
-      record.isVisible = req.body.role !== 'Mentor';
+      // Only a role sent as text, the same as the User Management table
+      if (['string', 'undefined'].includes(typeof req.body.role)) {
+        importantFields.push('role');
+        if (req.body.role !== record.role) {
+          record.isVisible = req.body.role !== 'Mentor';
+        }
+      }
     }
 
     importantFields.forEach((fieldName) => {
       if (req.body[fieldName] !== undefined) {
-        record[fieldName] =
-          fieldName === 'weeklySummaries'
-            ? normalizeWeeklySummaries(req.body[fieldName])
-            : req.body[fieldName];
+        record[fieldName] = req.body[fieldName];
       }
     });
 
-    if (req.body.missedHours !== undefined) {
+    if (rights.canFullyEdit && req.body.missedHours !== undefined) {
       record.missedHours = req.body.role === 'Core Team' ? req.body?.missedHours ?? 0 : 0;
     }
 
@@ -675,12 +777,14 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
     await updateProjects(req, record);
 
-    if (req.body.email !== undefined) {
+    if (req.body.email !== undefined && canSaveCommonField('email', req.body.email, rights)) {
       record.email = req.body.email.toLowerCase();
     }
 
-    updateWeeklyCommittedHours(req, record);
-    updateStartDate(req, record);
+    if (rights.canFullyEdit) {
+      updateWeeklyCommittedHours(req, record);
+      updateStartDate(req, record);
+    }
 
     if (req.body.endDate !== undefined) {
       if (yearMonthDayDateValidator(req.body.endDate)) {
@@ -911,10 +1015,8 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       return { authorized: false, message: 'You are not authorized to update this user' };
     }
 
-    const isRequestorAuthorized = !!(
-      (await hasPermission(req.body.requestor, 'putUserProfile')) ||
-      req.body.requestor.requestorId === userid
-    );
+    const canPutUserProfile = await hasPermission(req.body.requestor, 'putUserProfile');
+    const isRequestorAuthorized = canPutUserProfile || req.body.requestor.requestorId === userid;
 
     const hasEditTeamCodePermission = await hasPermission(req.body.requestor, 'editTeamCode');
     const canManageAdminLinks = await hasPermission(req.body.requestor, 'manageAdminLinks');
@@ -924,16 +1026,39 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     }
 
     if (
-      req.body.role === 'Owner' &&
+      isOwnerRole(req.body.role) &&
       !(await hasPermission(req.body.requestor, 'addDeleteEditOwners'))
     ) {
       return { authorized: false, message: 'You are not authorized to update this user' };
     }
 
-    return { authorized: true, canManageAdminLinks };
+    return { authorized: true, canPutUserProfile, canManageAdminLinks };
   };
 
-  const handleUserProfileUpdate = async (req, record, userid, canManageAdminLinks) => {
+  // What the requestor may change on this stored profile
+  const getProfileSaveRights = async (req, record, { canPutUserProfile, canManageAdminLinks }) => {
+    const { requestor, weeklySummaries, weeklySummariesCount } = req.body;
+    const sendsSummaries = weeklySummaries !== undefined || weeklySummariesCount !== undefined;
+    const canFullyEdit = OWNER_LEVEL_ROLES.includes(record.role)
+      ? await hasPermission(requestor, 'addDeleteEditOwners')
+      : canPutUserProfile;
+    // Without full edit, an Owner's links, summaries and important info stay as they are
+    const isOwnersOnly = record.role === 'Owner' && !canFullyEdit;
+
+    return {
+      isSelf: requestor.requestorId === String(record._id),
+      canFullyEdit,
+      canManageAdminLinks,
+      canEditLinks: !isOwnersOnly && canManageAdminLinks,
+      canEditSummaries: !isOwnersOnly && canPutUserProfile,
+      canSetSummaryCount:
+        sendsSummaries && (await hasPermission(requestor, 'totalValidWeeklySummaries')),
+      canEditImportantInfo:
+        !isOwnersOnly && (await hasPermission(requestor, 'putUserProfileImportantInfo')),
+    };
+  };
+
+  const handleUserProfileUpdate = async (req, record, userid, rights) => {
     let originalRecord = {};
     if (PROTECTED_EMAIL_ACCOUNT.includes(record.email)) {
       originalRecord = objectUtils.deepCopyMongooseObjectWithLodash(record);
@@ -949,7 +1074,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     }
 
     const originalinfringements = record.infringements ? record.infringements : [];
-    updateCommonFields(req, record);
+    updateCommonFields(req, record, rights);
 
     const isUserInCache = cache.hasCache('allusers');
     let allUserData;
@@ -963,15 +1088,16 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
     await updateSummaryFields(req, record);
 
-    if (req.body.adminLinks !== undefined && canManageAdminLinks) {
+    if (req.body.adminLinks !== undefined && rights.canManageAdminLinks) {
       record.adminLinks = req.body.adminLinks;
     }
 
-    if (req.body.isAcknowledged !== undefined && record.permissions) {
+    const canAcknowledge = rights.isSelf || rights.canFullyEdit;
+    if (req.body.isAcknowledged !== undefined && record.permissions && canAcknowledge) {
       record.permissions.isAcknowledged = req.body.isAcknowledged;
     }
 
-    await updateImportantFields(req, record, isUserInCache, userData);
+    await updateImportantFields(req, record, rights, { isUserInCache, userData });
 
     let updatedDiff = null;
     if (PROTECTED_EMAIL_ACCOUNT.includes(record.email)) {
@@ -1195,7 +1321,13 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       return;
     }
 
-    if (req.body.role === 'Owner' && !(await checkPermission(req, 'addDeleteEditOwners'))) {
+    // Only a role sent as text, the same as the User Management table
+    if (typeof req.body.role !== 'string') {
+      res.status(400).send({ error: 'Invalid role value' });
+      return;
+    }
+
+    if (isOwnerRole(req.body.role) && !(await checkPermission(req, 'addDeleteEditOwners'))) {
       forbidden(res, 'You are not authorized to create new owners');
       return;
     }
@@ -1453,6 +1585,13 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         return res.status(404).send('No valid records found');
       }
 
+      // The address can hold the same id in capital letters, so check the stored one too
+      if (!(await canRequestorUpdateUser(req.body.requestor.requestorId, String(record._id)))) {
+        return res.status(403).send('You are not authorized to update this user');
+      }
+
+      const rights = await getProfileSaveRights(req, record, authResult);
+
       if (!Array.isArray(record.summarySubmissionDates)) {
         record.summarySubmissionDates = [];
       } else {
@@ -1468,12 +1607,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         console.log('Setting filterColor:', req.body.filterColor);
       }
 
-      const updateResult = await handleUserProfileUpdate(
-        req,
-        record,
-        userid,
-        authResult.canManageAdminLinks,
-      );
+      const updateResult = await handleUserProfileUpdate(req, record, userid, rights);
 
       if (updateResult?.error) {
         return res.status(updateResult.status).send(updateResult.error);
@@ -1580,6 +1714,12 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       return;
     }
 
+    // One well-formed user id, as the page sends
+    if (typeof userId !== 'string' || !/^[0-9a-fA-F]{24}$/.test(userId)) {
+      res.status(400).send({ error: 'Bad request' });
+      return;
+    }
+
     if (userId === req.body.requestor.requestorId) {
       res.status(403).send({
         error: 'You cannot delete your own account',
@@ -1604,6 +1744,15 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       logger.logInfo(
         `Unauthorized attempt to delete a protected account. Requestor: ${req.body.requestor.requestorId} Target: ${user.email}`,
       );
+      return;
+    }
+
+    // Owners only with Add/Delete/Edit Owners, checked on the stored user like the page
+    if (
+      user.role === 'Owner' &&
+      !(await hasPermission(req.body.requestor, 'addDeleteEditOwners'))
+    ) {
+      res.status(403).send({ error: 'You are not authorized to delete this user' });
       return;
     }
 
@@ -1768,9 +1917,23 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     }
 
     try {
+      // Only the fields the site saves here, each with the permission its box needs
+      const requiredPermission = ONE_PROPERTY_PERMISSIONS.get(key);
+      if (!requiredPermission) {
+        return res.status(400).send({ error: 'This property cannot be updated here' });
+      }
+      if (!(await hasPermission(requestor, requiredPermission))) {
+        return res.status(403).send({ error: 'You are not authorized to update this property' });
+      }
+
       const user = await UserProfile.findById(userId);
       if (!user) {
         return res.status(404).json({ error: 'User not found' });
+      }
+
+      // Protected accounts: same rule as the main profile save
+      if (!(await canRequestorUpdateUser(requestor?.requestorId, String(user._id)))) {
+        return res.status(403).send({ error: 'You are not authorized to update this user' });
       }
 
       // Keep original record for protected accounts
@@ -1881,6 +2044,14 @@ const createControllerMethods = function (UserProfile, Project, cache) {
       replaceCode === undefined
     ) {
       return res.status(400).send({ error: 'Missing property or value' });
+    }
+    // Protected accounts: same rule as the page's team code box
+    const targetIds = [...new Set(userIds.map((id) => id.toLowerCase()))];
+    const canUpdateTargets = await Promise.all(
+      targetIds.map((id) => canRequestorUpdateUser(req.body.requestor?.requestorId, id)),
+    );
+    if (canUpdateTargets.includes(false)) {
+      return res.status(403).send({ error: 'You are not authorized to update this user' });
     }
     const safeUserIds = userIds.map((id) => new mongoose.Types.ObjectId(id));
     try {
@@ -2143,6 +2314,15 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         }
 
         case UserStatusOperations.DEACTIVATE: {
+          // Only an Owner can deactivate an Owner, as on the page
+          if (req.body.requestor?.role !== 'Owner') {
+            const target = await UserProfile.findById(userId, 'role');
+            if (target?.role === 'Owner') {
+              return res
+                .status(403)
+                .send({ error: 'You are not authorized to deactivate an owner.' });
+            }
+          }
           if (!endDate) {
             return res.status(400).send({ error: 'End date is required for deactivation' });
           }
@@ -2600,7 +2780,7 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
   const resetPassword = async function (req, res) {
     try {
-      await ValidatePassword(req);
+      if (!(await ValidatePassword(req, res))) return;
 
       const requestor = await UserProfile.findById(req.body.requestor.requestorId)
         .select('firstName lastName email role')
@@ -2618,6 +2798,12 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
       if (!user) {
         res.status(404).send({ error: 'User not found' });
+        return;
+      }
+
+      // Protected accounts: same rule as the password update
+      if (!(await canRequestorUpdateUser(req.body.requestor.requestorId, String(user._id)))) {
+        res.status(403).send({ error: 'You are not authorized to update this user' });
         return;
       }
 
@@ -3202,12 +3388,30 @@ const createControllerMethods = function (UserProfile, Project, cache) {
     }
   };
 
+  // Same rule as the picture on a profile save: the person, or full edit
+  const canChangePicture = async (req, record) => {
+    const { requestor } = req.body;
+    if (!(await canRequestorUpdateUser(requestor.requestorId, String(record._id)))) return false;
+
+    const canPutUserProfile = await hasPermission(requestor, 'putUserProfile');
+    const rights = await getProfileSaveRights(req, record, { canPutUserProfile });
+    return rights.isSelf || rights.canFullyEdit;
+  };
+
   const removeProfileImage = async (req, res) => {
     try {
       /* eslint-disable camelcase */
       const { user_id } = req.body;
-      await UserProfile.updateOne({ _id: user_id }, { $unset: { profilePic: '' } });
-      cache.removeCache(`user-${user_id}`);
+      const record = await UserProfile.findById(user_id).select('role');
+      if (!record) {
+        return res.status(404).send({ message: 'User not found' });
+      }
+      if (!(await canChangePicture(req, record))) {
+        return res.status(403).send({ message: 'You are not authorized to update this user' });
+      }
+
+      await UserProfile.updateOne({ _id: record._id }, { $unset: { profilePic: '' } });
+      cache.removeCache(`user-${record._id}`);
       return res.status(200).send({ message: 'Image Removed' });
     } catch (err) {
       return res.status(404).send({ message: 'Error Removing Image' });
@@ -3216,14 +3420,22 @@ const createControllerMethods = function (UserProfile, Project, cache) {
   const updateProfileImageFromWebsite = async (req, res) => {
     try {
       const user = req.body;
+      const record = await UserProfile.findById(user.user_id).select('role');
+      if (!record) {
+        return res.status(404).send({ message: 'User not found' });
+      }
+      if (!(await canChangePicture(req, record))) {
+        return res.status(403).send({ message: 'You are not authorized to update this user' });
+      }
+
       await UserProfile.updateOne(
-        { _id: user.user_id },
+        { _id: record._id },
         {
           $set: { profilePic: user.selectedImage },
           $unset: { suggestedProfilePics: '' },
         },
       );
-      cache.removeCache(`user-${user.user_id}`);
+      cache.removeCache(`user-${record._id}`);
       return res.status(200).send({ message: 'Profile Updated' });
     } catch (err) {
       return res.status(404).send({ message: 'Profile Update Failed' });
@@ -3274,7 +3486,41 @@ const createControllerMethods = function (UserProfile, Project, cache) {
         return res.status(400).send({ error: 'No updates provided' });
       }
 
-      const ops = data.map(({ user_id, item, value }) => ({
+      // Only Owners edit the User Management table, same as the page
+      const { requestor } = req.body;
+      if (requestor?.role !== 'Owner') {
+        return res.status(403).send({ error: 'You are not authorized to update users' });
+      }
+
+      // Only the table's columns, on well-formed user ids, with the role as text like the page sends
+      const isTableEdit = (row) =>
+        Boolean(row) &&
+        typeof row.user_id === 'string' &&
+        /^[0-9a-fA-F]{24}$/.test(row.user_id) &&
+        BULK_EDIT_FIELDS.includes(row.item) &&
+        (row.item !== 'role' || typeof row.value === 'string');
+      if (!data.every(isTableEdit)) {
+        return res.status(400).send({ error: 'Invalid update' });
+      }
+
+      // Protected accounts: leave out their rows and save the others
+      const targetIds = [...new Set(data.map((row) => row.user_id.toLowerCase()))];
+      const canUpdateTargets = await Promise.all(
+        targetIds.map((id) => canRequestorUpdateUser(requestor.requestorId, id)),
+      );
+      const allowedIds = targetIds.filter((_id, index) => canUpdateTargets[index]);
+      const rows = data.filter((row) => allowedIds.includes(row.user_id.toLowerCase()));
+      if (rows.length === 0) {
+        return res.status(403).send({ error: 'You are not authorized to update this user' });
+      }
+
+      // New Owners: same rule as the main profile save
+      const makesOwner = rows.some((row) => row.item === 'role' && isOwnerRole(row.value));
+      if (makesOwner && !(await hasPermission(requestor, 'addDeleteEditOwners'))) {
+        return res.status(403).send({ error: 'You are not authorized to update this user' });
+      }
+
+      const ops = rows.map(({ user_id, item, value }) => ({
         updateOne: {
           filter: { _id: user_id },
           update: { $set: { [item]: value } },
@@ -3302,6 +3548,11 @@ const createControllerMethods = function (UserProfile, Project, cache) {
 
   const postClearProjectHistory = async function (req, res) {
     try {
+      if (req.user?.role !== 'Owner') {
+        res.status(403).send({ message: 'You are not authorized to clear project history' });
+        return;
+      }
+
       const result = await UserProfile.updateMany({}, { $set: { projectHistory: [] } });
       res.status(200).send({ message: 'Project history cleared for all users', result });
     } catch (error) {
@@ -3401,6 +3652,13 @@ const createControllerMethods = function (UserProfile, Project, cache) {
   };
 
   const replaceTeamCodeForUsers = async (req, res) => {
+    // Same rule as the page's Replace button: Owners, Administrators and Edit Team Codes holders
+    const { requestor } = req.body;
+    const isOwnerOrAdmin = requestor?.role === 'Owner' || requestor?.role === 'Administrator';
+    if (!isOwnerOrAdmin && !(await hasPermission(requestor, 'editTeamCode'))) {
+      return res.status(403).send({ error: 'You are not authorized to replace team codes' });
+    }
+
     const { oldTeamCodes, newTeamCode, warningUsers } = req.body;
 
     // Validate input

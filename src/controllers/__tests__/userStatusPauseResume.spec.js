@@ -410,3 +410,105 @@ describe('the two pause implementations agree', () => {
     expect(lifecycleFields(legacy.doc)).toEqual(lifecycleFields(lifecycle.doc));
   });
 });
+
+describe('only an Owner can deactivate an Owner', () => {
+  const ADMIN_ID = '507f191e810c19729de860eb';
+  const OWNER_ID = '507f191e810c19729de860ec';
+  const administrator = {
+    requestorId: ADMIN_ID,
+    role: 'Administrator',
+    permissions: { frontPermissions: [] },
+  };
+  const otherOwner = {
+    requestorId: OWNER_ID,
+    role: 'Owner',
+    permissions: { frontPermissions: [] },
+  };
+
+  const storedPausedOwner = () =>
+    storedPausedUser({
+      role: 'Owner',
+      isActive: false,
+      inactiveReason: InactiveReason.PAUSED,
+      deactivatedAt: new Date('2026-08-01T12:00:00.000Z'),
+      reactivationDate: new Date('2026-09-20T07:00:00.000Z'),
+    });
+
+  const changeStatus = async (stored, by, body) => {
+    const model = makeUserProfileModel(stored);
+    const controller = userProfileController(model, {});
+    const res = makeRes();
+    await controller.changeUserStatus(
+      { params: { userId: USER_ID }, body: { requestor: by, ...body } },
+      res,
+    );
+    return { model, res };
+  };
+
+  const deactivate = { action: UserStatusOperations.DEACTIVATE, endDate: '2026-09-01' };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCache.getCache.mockReturnValue(null);
+    mockCache.hasCache.mockReturnValue(false);
+    mockCanRequestorUpdateUser.mockResolvedValue(true);
+    mockHasPermission.mockResolvedValue(true);
+    mockIsProdIdentityEnforced.mockReturnValue(false);
+    mockEmitProductionUserStatusChange.mockResolvedValue();
+    mockUserHelper.getEmailRecipientsForStatusChange.mockResolvedValue(['admin@example.com']);
+    mockUserHelper.checkTeamCodeMismatch.mockResolvedValue(false);
+  });
+
+  test.each([
+    ['an active Owner', () => storedPausedUser({ role: 'Owner' })],
+    ['a paused Owner', storedPausedOwner],
+  ])('refuses an Administrator deactivating %s, and saves nothing', async (_label, stored) => {
+    const { model, res } = await changeStatus(stored(), administrator, deactivate);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(model.saved).toHaveLength(0);
+    expect(mockUserHelper.sendUserSeparatedEmail).not.toHaveBeenCalled();
+    expect(mockEmitProductionUserStatusChange).not.toHaveBeenCalled();
+  });
+
+  test('lets an Owner deactivate an Owner', async () => {
+    const { model, res } = await changeStatus(
+      storedPausedUser({ role: 'Owner' }),
+      otherOwner,
+      deactivate,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(model.saved).toHaveLength(1);
+    expect(model.saved[0].isActive).toBe(false);
+  });
+
+  test('lets an Administrator deactivate someone who is not an Owner', async () => {
+    const { model, res } = await changeStatus(
+      storedPausedUser({ role: 'Volunteer' }),
+      administrator,
+      deactivate,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(model.saved).toHaveLength(1);
+    expect(model.saved[0].isActive).toBe(false);
+  });
+
+  test.each([
+    [
+      'set a final day for',
+      () => storedPausedUser({ role: 'Owner' }),
+      { action: UserStatusOperations.SCHEDULE_DEACTIVATION, endDate: '2026-09-30' },
+    ],
+    ['reactivate', storedPausedOwner, { action: UserStatusOperations.ACTIVATE }],
+  ])(
+    'still lets an Administrator %s an Owner, like the User Management table',
+    async (_label, stored, body) => {
+      const { model, res } = await changeStatus(stored(), administrator, body);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(model.saved).toHaveLength(1);
+    },
+  );
+});
