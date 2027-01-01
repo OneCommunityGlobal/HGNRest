@@ -1,18 +1,25 @@
-const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
+const { verifyForcePasswordToken, isTokenUsed } = require('../utilities/forcePasswordToken');
+
+const LOG_IN_AGAIN = { error: 'Please log in again to set your password' };
 
 const forcePwdcontroller = function (userProfile) {
   const forcePwd = async function forcePwd(req, res) {
-    const { userId, newpassword } = req.body;
+    const { newpassword } = req.body;
+    // The account comes from the token
+    const claims = verifyForcePasswordToken(req.headers.authorization);
 
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).send({ error: 'Bad Request' });
+    if (!claims) {
+      return res.status(401).send(LOG_IN_AGAIN);
     }
 
     try {
-      const user = await userProfile.findById(userId, 'password');
+      const user = await userProfile.findById(claims.sub, 'password');
       if (!user) {
         return res.status(404).send({ error: 'User not found' });
+      }
+      if (isTokenUsed(claims, user)) {
+        return res.status(401).send(LOG_IN_AGAIN);
       }
 
       const passwordMatch = await bcrypt.compare(newpassword, user.password);
@@ -20,7 +27,8 @@ const forcePwdcontroller = function (userProfile) {
         return res.status(400).send({ error: 'Please do not use default password' });
       }
 
-      user.set({ password: newpassword });
+      // A temporary password ends with the change
+      user.set({ password: newpassword, resetPwd: undefined });
 
       try {
         await user.save();
