@@ -17,6 +17,48 @@ const paypalAuthMiddleware = (req, res, next) => {
   next();
 };
 
+// Requests that may skip sign-in, matched on the method and the whole path (no query string).
+// Every other request needs a valid token, so keep this list as short as possible.
+const PUBLIC_ROUTES = [
+  // Sign-in and passwords
+  { methods: ['POST'], path: /^\/api\/login$/ },
+  { methods: ['POST'], path: /^\/api\/forgotpassword$/ },
+  { methods: ['PATCH'], path: /^\/api\/forcepassword$/ },
+  // Listing and Bidding sign-up (its own accounts) and the PayPal webhook
+  { methods: ['POST'], path: /^\/api\/lbdashboard\/register$/ },
+  { methods: ['POST'], path: /^\/api\/lb\/myWebhooks\/?$/ },
+  // Listing and Bidding admin users (requireLBAdmin checks the token and admin role itself)
+  { methods: ['GET'], path: /^\/api\/lbdashboard\/admin\/users$/ },
+  { methods: ['GET', 'PATCH', 'DELETE'], path: /^\/api\/lbdashboard\/admin\/users\/[^/]+$/ },
+  // Production identity, server to server
+  { methods: ['POST'], path: /^\/api\/production-identity\/public-verify$/ },
+  { methods: ['POST'], path: /^\/api\/webhooks\/production-user-status$/ },
+  // New volunteer setup page (checks the emailed one-time token itself)
+  { methods: ['POST'], path: /^\/api\/ProfileInitialSetup$/ },
+  { methods: ['POST'], path: /^\/api\/validateToken$/ },
+  { methods: ['POST'], path: /^\/api\/timezone\/[^/]+\/?$/ },
+  // Number of countries for the setup page
+  { methods: ['GET'], path: /^\/api\/getTotalCountryCount$/ },
+  // Public newsletter
+  { methods: ['POST'], path: /^\/api\/(add|confirm|remove)-non-hgn-email-subscription$/ },
+  // Public job listings, job application forms and FAQs
+  { methods: ['GET'], path: /^\/api\/jobs(\/.*)?$/ },
+  { methods: ['GET'], path: /^\/api\/jobforms\/[^/]+$/ },
+  { methods: ['POST'], path: /^\/api\/jobforms\/[^/]+\/responses$/ },
+  { methods: ['GET'], path: /^\/api\/faqs$/ },
+  // Public analytics
+  { methods: ['POST'], path: /^\/api\/applicant-analytics\/track-(interaction|application)$/ },
+  { methods: ['GET'], path: /^\/api\/map-analytics(\/.*)?$/ },
+  { methods: ['GET'], path: /^\/api\/analytics\/country-applications(\/.*)?$/ },
+  { methods: ['GET'], path: /^\/api\/analytics\/roles$/ },
+  { methods: ['GET'], path: /^\/applications(\/.*)?$/ },
+  // Public server time for time entry dates
+  { methods: ['GET'], path: /^\/api\/servertime$/ },
+];
+
+const isPublicRoute = (method, path) =>
+  PUBLIC_ROUTES.some((route) => route.methods.includes(method) && route.path.test(path));
+
 /* Socket.IO middleware
 function socketMiddleware(socket, next) {
   const { token } = socket.handshake.auth;
@@ -33,142 +75,14 @@ module.exports = function (app) {
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
   app.all('*', (req, res, next) => {
-    const openPaths = ['/api/lb/myWebhooks'];
-
     if (req.originalUrl === '/') {
       res.status(200).send('This is the homepage for rest services');
       return;
     }
 
-    if (
-      (req.originalUrl === '/api/login' || req.originalUrl === '/api/forgotpassword') &&
-      req.method === 'POST'
-    ) {
-      next();
-      return;
-    }
-    if (req.originalUrl === '/api/lbdashboard/register' && req.method === 'POST') {
-      next();
-      return;
-    }
-    // Skip the global HGN JWT check here ONLY because every route under /api/lbdashboard/admin
-    // must be guarded by requireLBAdmin (mounted with router.use('/admin', requireLBAdmin) in
-    // routes/lbdashboard/lbdashboardRoutes.js), which verifies the token and admin role itself.
-    // Never mount an /api/lbdashboard/admin route outside that router.
-    if (req.path.startsWith('/api/lbdashboard/admin')) {
-      next();
-      return;
-    }
-    if (req.originalUrl === '/api/production-identity/public-verify' && req.method === 'POST') {
-      next();
-      return;
-    }
-    if (req.originalUrl === '/api/webhooks/production-user-status' && req.method === 'POST') {
-      next();
-      return;
-    }
-    if (req.originalUrl === '/api/forcepassword' && req.method === 'PATCH') {
-      next();
-      return;
-    }
-    if (
-      ((req.originalUrl === '/api/ProfileInitialSetup' ||
-        req.originalUrl === '/api/validateToken' ||
-        req.originalUrl === '/api/getTimeZoneAPIKeyByToken') &&
-        req.method === 'POST') ||
-      (req.originalUrl === '/api/getTotalCountryCount' && req.method === 'GET') ||
-      (req.originalUrl.includes('/api/timezone') && req.method === 'POST')
-    ) {
-      next();
-      return;
-    }
-    if (
-      req.originalUrl === '/api/add-non-hgn-email-subscription' ||
-      req.originalUrl === '/api/confirm-non-hgn-email-subscription' ||
-      (req.originalUrl === '/api/remove-non-hgn-email-subscription' && req.method === 'POST')
-    ) {
-      next();
-      return;
-    }
-    if (req.originalUrl.startsWith('/api/jobs') && req.method === 'GET') {
-      next();
-      return;
-    }
-
-    const pathOnly = req.originalUrl.split('?')[0];
-
-    // Public job-application apply flow (no login):
-    // - GET form schemas so anonymous applicants can render the form
-    // - POST responses so anyone can submit an application
-    // NOT public: GET /api/jobforms/:formId/responses (applicant PII — JWT + manageJobForms)
-    if (
-      req.method === 'GET' &&
-      (pathOnly === '/api/jobforms/all' || /^\/api\/jobforms\/[^/]+$/.test(pathOnly))
-    ) {
-      next();
-      return;
-    }
-
-    if (pathOnly.match(/^\/api\/jobforms\/[^/]+\/responses$/) && req.method === 'POST') {
-      next();
-      return;
-    }
-
-    // Public FAQ list: the job listing page at /collaboration is reachable without
-    // signing in, and its FAQ section reads from here. Matched exactly so the
-    // search, history and unanswered FAQ routes stay behind authentication.
-    if (req.path === '/api/faqs' && req.method === 'GET') {
-      next();
-      return;
-    }
-
-    if (req.originalUrl.startsWith('/api/bluesky')) {
-      next();
-      return;
-    }
-
-    // Public analytics tracking endpoints (no auth required)
-    if (
-      (req.originalUrl === '/api/applicant-analytics/track-interaction' ||
-        req.originalUrl === '/api/applicant-analytics/track-application') &&
-      req.method === 'POST'
-    ) {
-      next();
-      return;
-    }
-
-    // Public map analytics endpoints (no auth required for GET requests)
-    if (req.originalUrl.startsWith('/api/map-analytics') && req.method === 'GET') {
-      next();
-      return;
-    }
-
-    // Public country analytics endpoints (no auth required for GET requests)
-    if (req.originalUrl.startsWith('/api/analytics/country-applications') && req.method === 'GET') {
-      next();
-      return;
-    }
-
-    // Public roles endpoint (no auth required for GET requests)
-    if (req.originalUrl === '/api/analytics/roles' && req.method === 'GET') {
-      next();
-      return;
-    }
-
-    // Public applications analytics endpoints (no auth required for GET requests)
-    if (req.originalUrl.startsWith('/applications') && req.method === 'GET') {
-      next();
-      return;
-    }
-
-    // Skip auth check for PayPal webhook route
-
-    if (openPaths.includes(req.path)) {
-      return next(); // Allow PayPal requests through
-    }
-
-    // Public server time endpoint
-    if (req.originalUrl === '/api/servertime' && req.method === 'GET') {
+    if (isPublicRoute(req.method, req.path)) {
+      // A public request has no signed-in user, so drop any requestor the caller sent
+      if (req.body && typeof req.body === 'object') delete req.body.requestor;
       next();
       return;
     }

@@ -1,5 +1,6 @@
 const express = require('express');
 const authenticateHelpRequest = require('../middleware/authenticateHelpRequest');
+const ownersOnly = require('../middleware/ownersOnly');
 const {
   createHelpRequest,
   checkIfModalShouldShow,
@@ -13,8 +14,8 @@ const router = express.Router();
 router.post('/create', authenticateHelpRequest, createHelpRequest);
 
 router.get('/check-modal/:userId', checkIfModalShouldShow);
-router.put('/update-date', updateRequestDate);
-router.get('/all', getAllHelpRequests);
+router.put('/update-date', ownersOnly, updateRequestDate);
+router.get('/all', ownersOnly, getAllHelpRequests);
 router.get('/eligibility', authenticateHelpRequest, checkHelpRequestEligibility);
 
 module.exports = router;

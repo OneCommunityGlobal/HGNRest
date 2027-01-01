@@ -8,9 +8,8 @@
 const WebSocket = require('ws');
 const moment = require('moment');
 const cron = require('node-cron');
-const jwt = require('jsonwebtoken');
-const config = require('../config');
 const logger = require('../startup/logger');
+const authenticate = require('./authenticate');
 const {
   insertNewUser,
   removeConnection,
@@ -18,29 +17,6 @@ const {
   hasOtherConn,
 } = require('./TimerService/connectionsHandler');
 const { getClient, handleMessage, action } = require('./TimerService/clientsHandler');
-
-/**
- * Here we authenticate the user.
- * We get the token from the headers and try to verify it.
- * If it fails, we throw an error.
- * Else we check if the token is valid and if it is, we return the user id.
- */
-const authenticate = (req, res) => {
-  const authToken = req.headers?.['sec-websocket-protocol'];
-
-  if (!authToken) {
-    res('401 Unauthorized', null);
-    return;
-  }
-
-  let payload = '';
-  try {
-    payload = jwt.verify(authToken, config.JWT_SECRET);
-    res(null, payload.userid);
-  } catch (error) {
-    res('401 Unauthorized', null);
-  }
-};
 
 /**
  * Here we start the timer service.

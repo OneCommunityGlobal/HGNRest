@@ -55,7 +55,7 @@ describe('helpFeedbackController', () => {
     it('saves the feedback, marks the help request and returns 201', async () => {
       const res = createRes();
 
-      await submitFeedback({ body: validBody }, res);
+      await submitFeedback({ body: validBody, user: { requestorId: 'user1' } }, res);
 
       expect(HelpFeedback).toHaveBeenCalledWith(validBody);
       expect(saveMock).toHaveBeenCalledTimes(1);
@@ -72,7 +72,10 @@ describe('helpFeedbackController', () => {
     it('does not update a help request when helpRequestId is not given', async () => {
       const res = createRes();
 
-      await submitFeedback({ body: { userId: 'user1', receivedHelp: 'no' } }, res);
+      await submitFeedback(
+        { body: { userId: 'user1', receivedHelp: 'no' }, user: { requestorId: 'user1' } },
+        res,
+      );
 
       expect(saveMock).toHaveBeenCalledTimes(1);
       expect(HelpRequest.findByIdAndUpdate).not.toHaveBeenCalled();
@@ -96,7 +99,7 @@ describe('helpFeedbackController', () => {
       saveMock.mockRejectedValue(error);
       const res = createRes();
 
-      await submitFeedback({ body: validBody }, res);
+      await submitFeedback({ body: validBody, user: { requestorId: 'user1' } }, res);
 
       expect(consoleErrorSpy).toHaveBeenCalledWith('Error submitting feedback:', error);
       expect(HelpRequest.findByIdAndUpdate).not.toHaveBeenCalled();
@@ -108,7 +111,7 @@ describe('helpFeedbackController', () => {
       HelpRequest.findByIdAndUpdate.mockRejectedValue(new Error('Update failed'));
       const res = createRes();
 
-      await submitFeedback({ body: validBody }, res);
+      await submitFeedback({ body: validBody, user: { requestorId: 'user1' } }, res);
 
       expect(res.status).toHaveBeenCalledWith(500);
       expect(res.json).toHaveBeenCalledWith({ error: 'Failed to submit feedback' });
@@ -119,7 +122,7 @@ describe('helpFeedbackController', () => {
     it('saves a closed-permanently record and returns 200', async () => {
       const res = createRes();
 
-      await closePermanently({ body: { userId: 'user1' } }, res);
+      await closePermanently({ body: { userId: 'user1' }, user: { requestorId: 'user1' } }, res);
 
       expect(HelpFeedback).toHaveBeenCalledWith({
         userId: 'user1',
@@ -149,7 +152,7 @@ describe('helpFeedbackController', () => {
       saveMock.mockRejectedValue(error);
       const res = createRes();
 
-      await closePermanently({ body: { userId: 'user1' } }, res);
+      await closePermanently({ body: { userId: 'user1' }, user: { requestorId: 'user1' } }, res);
 
       expect(consoleErrorSpy).toHaveBeenCalledWith('Error closing permanently:', error);
       expect(res.status).toHaveBeenCalledWith(500);
@@ -163,7 +166,10 @@ describe('helpFeedbackController', () => {
       HelpFeedback.deleteMany.mockResolvedValue(result);
       const res = createRes();
 
-      await deleteClosePermanently({ body: { userId: 'user1' } }, res);
+      await deleteClosePermanently(
+        { body: { userId: 'user1' }, user: { requestorId: 'user1' } },
+        res,
+      );
 
       expect(HelpFeedback.deleteMany).toHaveBeenCalledWith({
         userId: 'user1',

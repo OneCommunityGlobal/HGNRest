@@ -3,8 +3,9 @@ const HelpRequest = require('../models/helpRequest');
 
 const submitFeedback = async (req, res) => {
   try {
-    const { userId, helpRequestId, receivedHelp, activeMembers, inactiveMembers, comments } =
-      req.body;
+    const { helpRequestId, receivedHelp, activeMembers, inactiveMembers, comments } = req.body;
+    // Signed-in user from the login check, not the userId sent in the body
+    const userId = req.user?.requestorId;
 
     if (!userId || !receivedHelp) {
       return res.status(400).json({
@@ -41,7 +42,8 @@ const submitFeedback = async (req, res) => {
 
 const closePermanently = async (req, res) => {
   try {
-    const { userId } = req.body;
+    // Signed-in user from the login check, not the userId sent in the body
+    const userId = req.user?.requestorId;
 
     if (!userId) {
       return res.status(400).json({ error: 'userId is required' });
@@ -67,7 +69,8 @@ const closePermanently = async (req, res) => {
 // FOR TESTING ONLY - DELETE CLOSE PERMANENTLY RECORD
 const deleteClosePermanently = async (req, res) => {
   try {
-    const { userId } = req.body;
+    // Signed-in user from the login check, not the userId sent in the body
+    const userId = req.user?.requestorId;
 
     const result = await HelpFeedback.deleteMany({
       // CHANGED FROM deleteOne TO deleteMany

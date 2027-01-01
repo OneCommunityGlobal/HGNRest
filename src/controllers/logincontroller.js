@@ -1,8 +1,8 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const moment = require('moment');
 const config = require('../config');
 const userprofile = require('../models/userProfile');
+const { buildTokenPayload, tokenSignOptions } = require('../utilities/tokenPayload');
 
 const logincontroller = function () {
   const { JWT_SECRET } = config;
@@ -48,23 +48,8 @@ const logincontroller = function () {
           };
           res.status(200).send(result);
         } else if (isPasswordMatch && !isNewUser) {
-          const jwtPayload = {
-            userid: user._id,
-            role: user.role,
-            firstName: user.firstName,
-            lastName: user.lastName,
-            permissions: user.permissions,
-            access: {
-              canAccessBMPortal: false,
-            },
-            email: user.email,
-            expiryTimestamp: moment().add(config.TOKEN.Lifetime, config.TOKEN.Units).toISOString(),
-          };
-
-          const token = jwt.sign(jwtPayload, JWT_SECRET, {
-            expiresIn: `${process.env.TOKEN_LIFETIME} ${process.env.TOKEN_LIFETIME_UNITS}`,
-          });
-          // Added expiryTimestamp to the JWT to ensure that the token has a valid expiration time.
+          // expiryTimestamp in the payload and expiresIn in the options both end the token
+          const token = jwt.sign(buildTokenPayload(user), JWT_SECRET, tokenSignOptions());
 
           res.status(200).send({ token });
         } else {
