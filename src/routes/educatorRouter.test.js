@@ -426,7 +426,24 @@ describe('assignment authorization', () => {
     },
   );
 
-  it.each(['Student', 'Volunteer', 'Manager', 'Mentor', 'Core Team'])(
+  it('allows a manager to assign their own plan', async () => {
+    authenticatedRequestor = { requestorId: educatorId, role: 'Manager' };
+    expect((await assign()).status).toBe(200);
+    expect(EducationTask.bulkWrite).toHaveBeenCalledTimes(1);
+    expect(LessonPlanLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({ editorId: educatorId }),
+    );
+  });
+
+  it('rejects a manager assigning another creator’s plan', async () => {
+    authenticatedRequestor = { requestorId: thirdId, role: 'Manager' };
+    const response = await assign();
+    expect(response.status).toBe(403);
+    expect(response.body.message).toBe('You may only assign your own lesson plans');
+    expectNoWrites();
+  });
+
+  it.each(['Student', 'Volunteer', 'Mentor', 'Core Team'])(
     'rejects authenticated role %s before lookup',
     async (role) => {
       authenticatedRequestor = { requestorId: educatorId, role };

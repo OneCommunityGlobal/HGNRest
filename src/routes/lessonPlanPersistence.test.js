@@ -174,13 +174,39 @@ describe('Lesson plan persistence routes', () => {
   test.each([
     ['', 401],
     ['Volunteer', 403],
-    ['Manager', 403],
   ])('blocks role %s on both endpoints', async (role, status) => {
     const app = appFor(role);
     expect((await request(app).post(baseUrl).send(payload())).status).toBe(status);
     expect((await request(app).patch(`${baseUrl}/${planId}`).send(payload())).status).toBe(status);
     expect(save).not.toHaveBeenCalled();
     expect(LessonPlan.findById).not.toHaveBeenCalled();
+    expect(LessonPlan.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  test('manager can create a plan and update their own plan', async () => {
+    const app = appFor('Manager');
+    const created = await request(app).post(baseUrl).send(payload());
+    expect(created.status).toBe(201);
+    expect(created.body.createdBy).toBe(creator);
+
+    const updated = await request(app)
+      .patch(`${baseUrl}/${planId}`)
+      .send({ title: 'Manager edit' });
+    expect(updated.status).toBe(200);
+    // Ownership stays in the write filter, the same as for educators.
+    expect(LessonPlan.findOneAndUpdate.mock.calls[0][0]).toEqual({
+      _id: new MongooseTypes.ObjectId(planId),
+      createdBy: new MongooseTypes.ObjectId(creator),
+      __v: 0,
+    });
+  });
+
+  test('manager cannot update another creator’s plan', async () => {
+    const response = await request(appFor('Manager', otherUser))
+      .patch(`${baseUrl}/${planId}`)
+      .send(payload());
+    expect(response.status).toBe(403);
+    expect(response.body.error).toBe('You may only update your own lesson plans');
     expect(LessonPlan.findOneAndUpdate).not.toHaveBeenCalled();
   });
 

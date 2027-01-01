@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const LessonPlan = require('../models/lessonPlan');
 const Activity = require('../models/activity');
+const { LESSON_PLAN_ROLES, canOnlyUseOwnLessonPlans } = require('../constants/lessonPlanRoles');
 
 const editableFields = ['title', 'theme', 'description', 'startDate', 'endDate', 'subTasks'];
 const isObjectId = (value) => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value);
@@ -12,8 +13,8 @@ const authorizeEditor = (req, res) => {
     res.status(401).json({ error: 'Authentication required' });
     return null;
   }
-  if (!['Educator', 'Administrator', 'Owner'].includes(requestor.role)) {
-    res.status(403).json({ error: 'Educator or administrator access required' });
+  if (!LESSON_PLAN_ROLES.includes(requestor.role)) {
+    res.status(403).json({ error: 'Educator, manager or administrator access required' });
     return null;
   }
   return requestor;
@@ -195,8 +196,8 @@ const lessonPlanController = function () {
     try {
       const lessonPlan = await LessonPlan.findById(id);
       if (!lessonPlan) return res.status(404).json({ error: 'Lesson plan not found' });
-      const isEducator = requestor.role === 'Educator';
-      if (isEducator && String(lessonPlan.createdBy) !== requestor.requestorId) {
+      const ownPlansOnly = canOnlyUseOwnLessonPlans(requestor.role);
+      if (ownPlansOnly && String(lessonPlan.createdBy) !== requestor.requestorId) {
         return res.status(403).json({ error: 'You may only update your own lesson plans' });
       }
       const values = editableValues(req.body);
@@ -212,7 +213,7 @@ const lessonPlanController = function () {
       const filter = {
         _id: new mongoose.Types.ObjectId(id),
         __v: lessonPlan.__v === undefined ? { $exists: false } : lessonPlan.__v,
-        ...(isEducator ? { createdBy: new mongoose.Types.ObjectId(requestor.requestorId) } : {}),
+        ...(ownPlansOnly ? { createdBy: new mongoose.Types.ObjectId(requestor.requestorId) } : {}),
       };
       const savedPlan = await LessonPlan.findOneAndUpdate(
         filter,
