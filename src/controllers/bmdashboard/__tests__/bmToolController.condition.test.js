@@ -69,4 +69,15 @@ describe('bmPurchaseTools keeps the Add Tool condition', () => {
     expect(ToolType.findById).not.toHaveBeenCalled();
     expect(BuildingTool.findOneAndUpdate).toHaveBeenCalled();
   });
+
+  it.each([
+    ['new', 'New'],
+    ['used', 'Used'],
+  ])('saves the form value "%s" as "%s"', async (saved, expected) => {
+    const { BuildingTool, ToolType } = makeModels({ toolType: { condition: saved } });
+
+    await bmToolController(BuildingTool, ToolType).bmPurchaseTools(makeReq(), makeRes());
+
+    expect(BuildingTool.create.mock.calls[0][0].condition).toBe(expected);
+  });
 });

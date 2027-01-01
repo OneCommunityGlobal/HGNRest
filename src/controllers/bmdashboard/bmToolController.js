@@ -13,7 +13,10 @@ const bmToolController = (BuildingTool, ToolType) => {
     try {
       const toolType = await ToolType.findById(toolId);
       const allowed = BuildingTool.schema?.path('condition')?.enumValues || [];
-      return allowed.includes(toolType?.condition) ? toolType.condition : undefined;
+      // The Add Tool form sends lowercase values (new, used); save the model's spelling (New, Used)
+      const saved =
+        typeof toolType?.condition === 'string' ? toolType.condition.toLowerCase() : undefined;
+      return allowed.find((value) => value.toLowerCase() === saved);
     } catch {
       return undefined;
     }
