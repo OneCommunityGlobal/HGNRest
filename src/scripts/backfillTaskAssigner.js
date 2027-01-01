@@ -35,6 +35,25 @@ const findAssigner = (task, userID, logs) => {
   return null;
 };
 
+const saveAssigner = (taskId, userID, { assignedBy, assignedDatetime }) => {
+  const set = { 'resources.$.assignedBy': assignedBy };
+  if (assignedDatetime) set['resources.$.assignedDatetime'] = assignedDatetime;
+  return Task.updateOne({ _id: taskId, 'resources.userID': userID }, { $set: set });
+};
+
+async function backfillTask(task, totals, apply) {
+  const logs = await TaskChangeLog.find({ taskId: task._id, field: 'resources' })
+    .sort({ timestamp: 1 })
+    .lean();
+  const missing = task.resources.filter((r) => r.userID && !r.assignedBy);
+
+  for (const { userID } of missing) {
+    const found = findAssigner(task, userID, logs);
+    totals[found ? found.source : 'unknown'] += 1;
+    if (found && apply) await saveAssigner(task._id, userID, found);
+  }
+}
+
 async function backfill({ apply = false } = {}) {
   const totals = { fromChangeLog: 0, fromCreator: 0, unknown: 0 };
   const cursor = Task.find({
@@ -45,26 +64,7 @@ async function backfill({ apply = false } = {}) {
     .cursor();
 
   for (let task = await cursor.next(); task; task = await cursor.next()) {
-    const logs = await TaskChangeLog.find({ taskId: task._id, field: 'resources' })
-      .sort({ timestamp: 1 })
-      .lean();
-
-    for (const resource of task.resources) {
-      if (!resource.userID || resource.assignedBy) continue;
-
-      const found = findAssigner(task, resource.userID, logs);
-      if (!found) {
-        totals.unknown += 1;
-        continue;
-      }
-      totals[found.source] += 1;
-
-      if (apply) {
-        const set = { 'resources.$.assignedBy': found.assignedBy };
-        if (found.assignedDatetime) set['resources.$.assignedDatetime'] = found.assignedDatetime;
-        await Task.updateOne({ _id: task._id, 'resources.userID': resource.userID }, { $set: set });
-      }
-    }
+    await backfillTask(task, totals, apply);
   }
   return totals;
 }
