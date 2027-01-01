@@ -1,4 +1,4 @@
-const crypto = require('crypto');
+const crypto = require('node:crypto');
 const jwt = require('jsonwebtoken');
 const config = require('../config');
 
@@ -24,7 +24,7 @@ const verifyForcePasswordToken = (token) => {
   try {
     const claims = jwt.verify(token, config.JWT_SECRET);
     return claims.type === TOKEN_TYPE ? claims : null;
-  } catch (error) {
+  } catch {
     return null;
   }
 };
