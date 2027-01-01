@@ -69,6 +69,17 @@ const validateStudentAndAtoms = async (studentId, atomIds, res) => {
     return null;
   }
 
+  // Matches getEnrolledStudents' definition of a real student - role strings for students
+  // aren't reliable in real data (see lessonPlanDraftController's note on the same issue),
+  // so an enrolled education profile is the actual signal, not the generic `role` field.
+  if (!student.educationProfiles?.student?.cohortId) {
+    res.status(400).json({
+      error: 'Atoms can only be assigned to enrolled students',
+      studentId,
+    });
+    return null;
+  }
+
   const atoms = await Atom.find({ _id: { $in: atomIds } });
   const foundAtomIds = atoms.map((atom) => atom._id.toString());
   const missingAtomIds = atomIds.filter((id) => !foundAtomIds.includes(id.toString()));
@@ -416,6 +427,34 @@ const educatorController = function () {
   };
 
   /**
+   * List enrolled students, for educators searching who to assign atoms/tasks to.
+   * @param {Object} req - Request object
+   * @param {Object} res - Response object
+   */
+  const getStudents = async (req, res) => {
+    try {
+      const { requestor } = req.body;
+
+      if (!requestor?.requestorId) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+
+      if (!validRoles.includes(requestor.role)) {
+        return res.status(403).json({
+          error: 'Insufficient permissions. Educator, admin, teacher, or owner role required.',
+          receivedRole: requestor.role,
+          validRoles,
+        });
+      }
+
+      const students = await getEnrolledStudents();
+      return res.status(200).json(students);
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+  };
+
+  /**
    * Assign atoms to students
    * @param {Object} req - Request object
    * @param {Object} res - Response object
@@ -553,6 +592,7 @@ const educatorController = function () {
   return {
     assignTasks,
     getAssignmentSummary,
+    getStudents,
     assignAtoms,
     publishEvaluationResults,
   };

@@ -269,6 +269,7 @@ router.get('/logs/:lessonPlanId', async (req, res) => {
   }
 });
 
+router.get('/students', controller.getStudents);
 router.post('/assign-atoms', controller.assignAtoms);
 router.post('/evaluation-results/publish', controller.publishEvaluationResults);
 

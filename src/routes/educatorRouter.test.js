@@ -3,6 +3,7 @@ const express = require('express');
 const request = require('supertest');
 jest.mock('../controllers/educatorController', () => () => ({
   assignTasks: jest.fn(),
+  getStudents: jest.fn(),
   assignAtoms: jest.fn(),
   publishEvaluationResults: jest.fn(),
 }));
