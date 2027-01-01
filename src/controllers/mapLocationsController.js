@@ -32,10 +32,8 @@ const mapLocationsController = function (MapLocation) {
         lastName: item.lastName,
       }));
 
-      const [mUsers, countryCounts] = await Promise.all([
-        MapLocation.find({}),
-        overviewReportHelper().getCountryCounts(),
-      ]);
+      const mUsers = await MapLocation.find({});
+      const countryCounts = await overviewReportHelper().getCountryCounts(mUsers);
       res.status(200).send({ users: modifiedUsers, mUsers, countryCounts });
     } catch (err) {
       res.status(404).send(err);
