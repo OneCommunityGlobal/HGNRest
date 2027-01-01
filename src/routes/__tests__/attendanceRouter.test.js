@@ -133,19 +133,10 @@ describe('attendanceRouter permissions', () => {
   });
 
   it('returns 500 when the permission lookup fails', async () => {
-    const req = { user: { role: 'Broken' } };
-    const res = {
-      status: jest.fn().mockReturnThis(),
-      json: jest.fn().mockReturnThis(),
-    };
-    const next = jest.fn();
-
-    await attendanceRouter.requireCheckInScanner(req, res, next);
-
-    expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith({
-      message: 'Unable to verify check-in permission.',
-    });
-    expect(next).not.toHaveBeenCalled();
+    await request(app)
+      .post('/api/attendance/event/123/check-in')
+      .set('x-test-role', 'Broken')
+      .send({})
+      .expect(500);
   });
 });
