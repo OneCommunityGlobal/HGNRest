@@ -181,4 +181,80 @@ describe('harvestingController', () => {
       expect(res.send).toHaveBeenCalledWith({ error: 'Internal Server Error' });
     });
   });
+
+  describe('markHarvested', () => {
+    const harvestId = '507f1f77bcf86cd799439011';
+
+    beforeEach(() => {
+      HarvestingEvent.findById = jest.fn();
+    });
+
+    it('returns 400 without querying for a malformed harvesting event ID', async () => {
+      const res = createRes();
+
+      await controller.markHarvested({ params: { id: 'not-a-valid-id' } }, res);
+
+      expect(HarvestingEvent.findById).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.send).toHaveBeenCalledWith({ error: 'Invalid harvesting event ID.' });
+    });
+
+    it('marks a scheduled event as harvested', async () => {
+      const event = { status: 'scheduled', save: jest.fn().mockResolvedValue() };
+      HarvestingEvent.findById.mockResolvedValue(event);
+      const res = createRes();
+
+      await controller.markHarvested({ params: { id: harvestId } }, res);
+
+      expect(HarvestingEvent.findById).toHaveBeenCalledWith(harvestId);
+      expect(event.status).toBe('harvested');
+      expect(event.harvested_date).toBeInstanceOf(Date);
+      expect(event.updated_at).toBeInstanceOf(Date);
+      expect(event.save).toHaveBeenCalledTimes(1);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.send).toHaveBeenCalledWith(event);
+    });
+
+    it('returns an already harvested event without saving it again', async () => {
+      const event = {
+        status: 'harvested',
+        harvested_date: new Date('2026-12-20T12:00:00.000Z'),
+        save: jest.fn(),
+      };
+      HarvestingEvent.findById.mockResolvedValue(event);
+      const res = createRes();
+
+      await controller.markHarvested({ params: { id: harvestId } }, res);
+
+      expect(event.save).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.send).toHaveBeenCalledWith(event);
+    });
+
+    it('returns 404 when the harvesting event does not exist', async () => {
+      HarvestingEvent.findById.mockResolvedValue(null);
+      const res = createRes();
+
+      await controller.markHarvested({ params: { id: harvestId } }, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
+      expect(res.send).toHaveBeenCalledWith({ error: 'Harvesting event not found.' });
+    });
+
+    it('returns 500 when the event cannot be saved', async () => {
+      const error = new Error('Database unavailable');
+      const event = { status: 'scheduled', save: jest.fn().mockRejectedValue(error) };
+      HarvestingEvent.findById.mockResolvedValue(event);
+      const res = createRes();
+
+      await controller.markHarvested({ params: { id: harvestId } }, res);
+
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        'Error marking harvesting event as harvested:',
+        error,
+      );
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.send).toHaveBeenCalledWith({ error: 'Internal Server Error' });
+    });
+  });
 });

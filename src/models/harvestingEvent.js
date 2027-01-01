@@ -16,6 +16,12 @@ const HarvestingEventSchema = new Schema({
   },
   expected_date: { type: Date, required: true },
   yield: { type: Number },
+  status: {
+    type: String,
+    enum: ['scheduled', 'harvested'],
+    default: 'scheduled',
+  },
+  harvested_date: { type: Date, default: null },
   created_at: { type: Date, default: Date.now },
   updated_at: { type: Date, default: Date.now },
 });
