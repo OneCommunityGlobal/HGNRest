@@ -4,6 +4,13 @@
 const escapeRegex = require('../utilities/escapeRegex');
 const cacheClosure = require('../utilities/nodeCache');
 
+// Only Owners add, edit or delete info texts
+const refuseNonOwner = (req, res) => {
+  if (req.body?.requestor?.role === 'Owner') return false;
+  res.status(403).send({ error: 'You are not authorized to change info texts' });
+  return true;
+};
+
 const informationController = function (Information) {
   const cache = cacheClosure();
   const getInformations = function (req, res) {
@@ -22,6 +29,7 @@ const informationController = function (Information) {
   };
 
   const addInformation = function (req, res) {
+    if (refuseNonOwner(req, res)) return;
     Information.find({ infoName: { $regex: escapeRegex(req.body.infoName), $options: 'i' } })
       .then((result) => {
         if (result.length > 0) {
@@ -49,6 +57,7 @@ const informationController = function (Information) {
   };
 
   const deleteInformation = function (req, res) {
+    if (refuseNonOwner(req, res)) return;
     Information.findOneAndDelete({ _id: req.params.id })
       .then((deletedInformation) => {
         // remove cache if cache is available
@@ -62,6 +71,7 @@ const informationController = function (Information) {
 
   // Update existing information by id
   const updateInformation = function (req, res) {
+    if (refuseNonOwner(req, res)) return;
     Information.findOneAndUpdate({ _id: req.params.id }, req.body, { new: true })
       .then((updatedInformation) => {
         if (cache.hasCache('informations')) {

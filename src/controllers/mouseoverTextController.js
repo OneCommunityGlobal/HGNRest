@@ -1,5 +1,10 @@
 const mouseoverTextController = function (MouseoverText) {
   const createMouseoverText = function (req, res) {
+    // Only Owners create or edit the mouseover text
+    if (req.body?.requestor?.role !== 'Owner') {
+      res.status(403).send({ error: 'You are not authorized to create mouseoverText!' });
+      return;
+    }
     const newMouseoverText = new MouseoverText();
     newMouseoverText.mouseoverText = req.body.newMouseoverText;
     newMouseoverText
@@ -20,9 +25,9 @@ const mouseoverTextController = function (MouseoverText) {
   };
 
   const updateMouseoverText = function (req, res) {
-    // if (req.body.requestor.role !== 'Owner') {
-    //     res.status(403).send('You are not authorized to update mouseoverText!');
-    // }
+    if (req.body?.requestor?.role !== 'Owner') {
+      return res.status(403).send({ error: 'You are not authorized to update mouseoverText!' });
+    }
     const { id } = req.params;
 
     return MouseoverText.findById(id, (error, mouseoverText) => {

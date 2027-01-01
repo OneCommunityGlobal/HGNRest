@@ -82,6 +82,22 @@ const hasPermission = async (requestor, action) => {
   return (!defaultRemoved && roleHasPermission) || individualHasPermission;
 };
 
+const BLUE_SQUARE_EMAILS = 'resendBlueSquareAndSummaryEmails';
+
+/**
+ * Blue Square Email Management is given only by Owners and by people who hold it individually,
+ * the same as on the permission pages.
+ * @returns true when the new list adds it and the requestor may not give it
+ */
+const isGrantRefused = async (requestor, oldPermissions, newPermissions) => {
+  const adds =
+    (newPermissions || []).includes(BLUE_SQUARE_EMAILS) &&
+    !(oldPermissions || []).includes(BLUE_SQUARE_EMAILS);
+
+  if (!adds || requestor?.role === 'Owner') return false;
+  return !(await hasIndividualPermission(requestor?.requestorId, BLUE_SQUARE_EMAILS));
+};
+
 function getDistinct(arr1, arr2) {
   // Merge arrays and reduce to distinct elements
   const distinctArray = arr1.concat(arr2).reduce((acc, curr) => {
@@ -148,4 +164,4 @@ const canRequestorUpdateUser = async (requestorId, targetUserId) => {
   );
 };
 
-module.exports = { hasPermission, canRequestorUpdateUser };
+module.exports = { hasPermission, canRequestorUpdateUser, isGrantRefused, BLUE_SQUARE_EMAILS };
