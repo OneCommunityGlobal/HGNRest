@@ -5,6 +5,7 @@ const {
   PHASE3_ROLES,
   COMMUNITY_PORTAL_PERMISSIONS: CP,
 } = require('../constants/communityPortalRoles');
+const { NOTES_PERMISSION, DELETE_NOTES_PERMISSION } = require('./profileNotesPermission');
 
 // Community Portal permissions every Administrator and Owner keeps for all events.
 const communityPortalAdminPermissions = [
@@ -19,6 +20,7 @@ const permissionsRoles = [
   {
     roleName: 'Administrator',
     permissions: [
+      NOTES_PERMISSION,
       // Education Portal: review and approve students' lesson plan drafts
       'reviewLessonPlanDrafts',
       // Reports
@@ -182,6 +184,7 @@ const permissionsRoles = [
   {
     roleName: 'Manager',
     permissions: [
+      NOTES_PERMISSION,
       'getReporteesLimitRoles',
       'postTask',
       'updateTask',
@@ -232,6 +235,8 @@ const permissionsRoles = [
   {
     roleName: 'Owner',
     permissions: [
+      NOTES_PERMISSION,
+      DELETE_NOTES_PERMISSION,
       // Education Portal: review and approve students' lesson plan drafts
       'reviewLessonPlanDrafts',
       'accessPRTeamDashboard',
@@ -393,6 +398,31 @@ const assertUniqueRoleNames = (roles) => {
   });
 };
 
+async function initializeNotesDefaults() {
+  // Add the notes grant once so ordinary restarts preserve administrator revocations.
+  await Role.updateMany(
+    {
+      roleName: {
+        $in: permissionsRoles
+          .filter(({ permissions }) => permissions.includes(NOTES_PERMISSION))
+          .map(({ roleName }) => roleName),
+      },
+      profileNotesDefaultsInitialized: { $ne: true },
+    },
+    {
+      $addToSet: { permissions: NOTES_PERMISSION },
+      $set: { profileNotesDefaultsInitialized: true },
+    },
+  );
+  await Role.updateMany(
+    { roleName: 'Owner', profileNotesDeletionDefaultInitialized: { $ne: true } },
+    {
+      $addToSet: { permissions: DELETE_NOTES_PERMISSION },
+      $set: { profileNotesDeletionDefaultInitialized: true },
+    },
+  );
+}
+
 const createInitialPermissions = async () => {
   assertUniqueRoleNames(permissionsRoles);
 
@@ -420,6 +450,10 @@ const createInitialPermissions = async () => {
   // Add a new permission if the role has been changed in the  permissionsRoles Array
   for (let i = 0; i < permissionsRoles.length; i += 1) {
     const { roleName, permissions } = permissionsRoles[i];
+    const hasNotesDefault = permissions.includes(NOTES_PERMISSION);
+    const repeatableDefaults = permissions.filter(
+      (permission) => ![NOTES_PERMISSION, DELETE_NOTES_PERMISSION].includes(permission),
+    );
 
     if (!onlyUpdateOwner || roleName === 'Owner') {
       // Match case-insensitively so an existing 'visitor' role is reused, not duplicated.
@@ -432,10 +466,13 @@ const createInitialPermissions = async () => {
         const role = new Role();
         role.roleName = roleName;
         role.permissions = permissions;
+        if (hasNotesDefault) role.profileNotesDefaultsInitialized = true;
+        if (permissions.includes(DELETE_NOTES_PERMISSION))
+          role.profileNotesDeletionDefaultInitialized = true;
         promises.push(role.save());
 
         // If role exists in db and does not have every permission, add the missing permissions
-      } else if (!permissions.every((perm) => roleDataBase.permissions.includes(perm))) {
+      } else if (!repeatableDefaults.every((perm) => roleDataBase.permissions.includes(perm))) {
         const roleId = roleDataBase._id;
 
         promises.push(
@@ -444,7 +481,7 @@ const createInitialPermissions = async () => {
             if (!record) {
               throw new Error(`Role ${roleName} was not found while updating permissions.`);
             }
-            permissions.forEach((perm) => {
+            repeatableDefaults.forEach((perm) => {
               if (!record.permissions.includes(perm)) {
                 record.permissions.push(perm);
               }
@@ -494,6 +531,8 @@ const createInitialPermissions = async () => {
     }
   }
   await Promise.all(promises);
+
+  await initializeNotesDefaults();
 };
 module.exports = createInitialPermissions;
 module.exports.permissionsRoles = permissionsRoles;

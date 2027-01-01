@@ -64,7 +64,16 @@ const normalizeRequestor = async (requestor) => {
   return role ? { ...requestor, requestorId, role } : null;
 };
 
-const hasPermission = async (requestor, action) => {
+const hasPermission = async (requestor, action, { rolePermissions } = {}) => {
+  // Callers that already loaded both records can evaluate a single permission snapshot.
+  if (rolePermissions !== undefined) {
+    if (!requestor || !Array.isArray(rolePermissions)) return false;
+    const { frontPermissions = [], removedDefaultPermissions = [] } = requestor.permissions || {};
+    return (
+      frontPermissions.includes(action) ||
+      (rolePermissions.includes(action) && !removedDefaultPermissions.includes(action))
+    );
+  }
   const normalizedRequestor = await normalizeRequestor(requestor);
 
   if (!normalizedRequestor) {
