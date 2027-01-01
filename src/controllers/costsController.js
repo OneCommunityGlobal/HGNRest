@@ -4,7 +4,10 @@ const { COST_CATEGORIES } = require('../models/costs');
 const BuildingProject = require('../models/bmdashboard/buildingProject');
 const cache = require('../utilities/nodeCache')();
 const logger = require('../startup/logger');
-const { runCostAggregation } = require('../services/bmdashboard/costAggregationService');
+const {
+  runCostAggregation,
+  getLaborAndEquipmentCosts,
+} = require('../services/bmdashboard/costAggregationService');
 const {
   getMaterialPurchaseCostByProject,
 } = require('../services/bmdashboard/materialPurchaseCostService');
@@ -73,82 +76,43 @@ function isAdmin(req) {
 }
 
 /**
- * Builds MongoDB match stage for cost queries.
+ * Groups cost rows by category, largest first. With detail, every category is listed and
+ * each one includes its per-project amounts.
  */
-function buildMatchStage(projectId, startDate, endDate) {
-  const matchStage = {};
-  if (projectId) {
-    matchStage.projectId = new mongoose.Types.ObjectId(projectId);
-  }
-  if (startDate || endDate) {
-    matchStage.costDate = {};
-    if (startDate) matchStage.costDate.$gte = new Date(startDate);
-    if (endDate) matchStage.costDate.$lte = new Date(endDate);
-  }
-  return matchStage;
-}
-
-/**
- * Runs detailed aggregation (with per-project breakdown per category).
- */
-async function aggregateWithDetail(matchStage) {
-  const pipeline = [
-    { $match: matchStage },
-    {
-      $group: {
-        _id: { category: '$category', projectId: '$projectId' },
-        amount: { $sum: '$amount' },
-        projectName: { $first: '$projectName' },
-      },
-    },
-    { $sort: { '_id.category': 1, amount: -1 } },
-  ];
-
-  const detailed = await Cost.aggregate(pipeline);
-
-  const categoryMap = new Map();
-  COST_CATEGORIES.forEach((cat) => {
-    categoryMap.set(cat, { category: cat, amount: 0, projectBreakdown: [] });
+function groupByCategory(rows, wantDetail) {
+  const amountByCategory = new Map(wantDetail ? COST_CATEGORIES.map((cat) => [cat, 0]) : []);
+  rows.forEach(({ category, amount }) => {
+    amountByCategory.set(category, (amountByCategory.get(category) || 0) + amount);
   });
 
-  detailed.forEach((row) => {
-    const entry = categoryMap.get(row._id.category);
-    if (!entry) return;
-    entry.amount += row.amount;
-    const pid = row._id.projectId;
-    entry.projectBreakdown.push({
-      projectId: pid && typeof pid.toString === 'function' ? pid.toString() : pid,
-      projectName: row.projectName || 'Unknown',
-      amount: row.amount,
-      percentage: 0,
-    });
-  });
+  return [...amountByCategory]
+    .map(([category, amount]) => {
+      if (!wantDetail) return { category, amount };
 
-  const breakdown = [];
-  categoryMap.forEach((entry) => {
-    if (entry.amount > 0) {
-      entry.projectBreakdown.forEach((pb) => {
-        pb.percentage = Number.parseFloat(((pb.amount / entry.amount) * 100).toFixed(2));
-      });
-    }
-    breakdown.push(entry);
-  });
-
-  breakdown.sort((a, b) => b.amount - a.amount);
-  return breakdown;
-}
-
-/**
- * Runs simple category-level aggregation.
- */
-async function aggregateSimple(matchStage) {
-  const pipeline = [
-    { $match: matchStage },
-    { $group: { _id: '$category', amount: { $sum: '$amount' } } },
-    { $project: { _id: 0, category: '$_id', amount: 1 } },
-    { $sort: { amount: -1 } },
-  ];
-  return Cost.aggregate(pipeline);
+      const byProject = new Map();
+      rows
+        .filter((row) => row.category === category)
+        .forEach((row) => {
+          const project = byProject.get(row.projectId) || {
+            projectId: row.projectId,
+            projectName: row.projectName,
+            amount: 0,
+          };
+          project.amount += row.amount;
+          byProject.set(row.projectId, project);
+        });
+      const projectBreakdown = [...byProject.values()]
+        .sort((a, b) => b.amount - a.amount)
+        .map((project) => ({
+          ...project,
+          percentage:
+            amount > 0
+              ? Number.parseFloat(((project.amount / amount) * PERCENT).toFixed(PERCENT_DECIMALS))
+              : 0,
+        }));
+      return { category, amount, projectBreakdown };
+    })
+    .sort((a, b) => b.amount - a.amount);
 }
 
 /**
@@ -198,8 +162,6 @@ async function getCostBreakdown(req, res) {
       return res.status(200).json(cache.getCache(cacheKey));
     }
 
-    const matchStage = buildMatchStage(projectId, startDate, endDate);
-
     let projectLabel = 'All Projects';
     if (projectId) {
       const proj = await BuildingProject.findById(projectId).select('name').lean();
@@ -207,11 +169,9 @@ async function getCostBreakdown(req, res) {
     }
 
     const wantDetail = categoryDetail === 'true' || categoryDetail === true;
-    const categoryBreakdown = wantDetail
-      ? await aggregateWithDetail(matchStage)
-      : await aggregateSimple(matchStage);
+    const rows = await getLaborAndEquipmentCosts({ projectId, startDate, endDate });
     const breakdown = await withMaterialPurchaseCost(
-      categoryBreakdown,
+      groupByCategory(rows, wantDetail),
       { projectId, startDate, endDate },
       wantDetail,
     );
