@@ -1,7 +1,11 @@
 jest.mock('../../../models/lbdashboard/villages', () => ({ findById: jest.fn() }));
+jest.mock('../../../models/lbdashboard/bidoverview/Bid', () => ({
+  aggregate: jest.fn().mockResolvedValue([]),
+}));
 
 const mongoose = require('mongoose');
 const Village = require('../../../models/lbdashboard/villages');
+const BidOverview = require('../../../models/lbdashboard/bidoverview/Bid');
 const listingsController = require('../listingsController');
 const biddingController = require('../biddingController');
 
@@ -15,6 +19,8 @@ const mockResponse = () => ({
 
 beforeEach(() => {
   Village.findById.mockReturnValue({ select: () => ({ lean: async () => null }) });
+  BidOverview.aggregate.mockReset();
+  BidOverview.aggregate.mockResolvedValue([]);
 });
 
 const makeModel = (rows = []) => {
@@ -194,3 +200,71 @@ it.each(['availableFrom', 'availableTo'])(
     expect(model.find).not.toHaveBeenCalled();
   },
 );
+
+it('returns the highest bid amount for each listing', async () => {
+  const model = makeModel([
+    {
+      _id: 'listing-1',
+      village,
+      price: 100,
+    },
+    {
+      _id: 'listing-2',
+      village,
+      price: 200,
+    },
+  ]);
+
+  BidOverview.aggregate.mockResolvedValueOnce([
+    { _id: 'listing-1', highestBid: 350 },
+    { _id: 'listing-2', highestBid: 450 },
+  ]);
+
+  const res = mockResponse();
+
+  await listingsController(model).getListings(
+    { query: { village: String(village) }, headers: {} },
+    res,
+  );
+
+  const response = res.json.mock.calls[0][0];
+  const { items } = response.data;
+
+  expect(items).toEqual([
+    expect.objectContaining({ _id: 'listing-1', bidAmount: 350 }),
+    expect.objectContaining({ _id: 'listing-2', bidAmount: 450 }),
+  ]);
+
+  expect(BidOverview.aggregate).toHaveBeenCalledTimes(1);
+});
+
+it('uses the listing price when no bids exist', async () => {
+  BidOverview.aggregate.mockResolvedValueOnce([]);
+
+  const model = makeModel([
+    {
+      _id: 'listing-no-bids',
+      village,
+      price: 150,
+    },
+  ]);
+
+  const res = mockResponse();
+
+  await listingsController(model).getListings(
+    { query: { village: String(village) }, headers: {} },
+    res,
+  );
+
+  const response = res.json.mock.calls[0][0];
+  const { items } = response.data;
+
+  expect(items).toEqual([
+    expect.objectContaining({
+      _id: 'listing-no-bids',
+      bidAmount: 150,
+    }),
+  ]);
+
+  expect(BidOverview.aggregate).toHaveBeenCalledTimes(1);
+});
