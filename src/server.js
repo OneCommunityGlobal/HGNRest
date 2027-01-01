@@ -23,6 +23,7 @@ require('./jobs/jobApplicationRetentionJob').startJobApplicationRetentionJob();
 require('./cronjobs/bidWinnerJobs')();
 require('./cronjobs/mastodonScheduleJob').startMastodonScheduleJob();
 require('./cronjobs/weeklyOrgSummaryJob').startWeeklyOrgSummaryJob();
+require('./cronjobs/weeklyConstructionSummaryJob').startWeeklyConstructionSummaryJob();
 
 // Process pending and stuck emails and reload pending scheduled Imgur posts on startup
 mongoose.connection.once('connected', () => {

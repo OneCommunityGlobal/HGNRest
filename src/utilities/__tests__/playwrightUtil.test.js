@@ -33,6 +33,14 @@ describe('openLoggedInBrowser', () => {
     expect(result.page).toBe(page);
   });
 
+  it('gives the dashboard two minutes to load after login', async () => {
+    const { page } = fakeBrowser('http://localhost:5173/dashboard/abc');
+    await openLoggedInBrowser();
+    expect(page.waitForNavigation).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: 120000 }),
+    );
+  });
+
   it.each([
     ['http://localhost:5173/forcePasswordUpdate/6abb3feb', /forcePasswordUpdate/],
     ['http://localhost:5173/login', /\/login/],
