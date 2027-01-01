@@ -20,6 +20,7 @@ const lessonPlanController = require('../controllers/lessonPlanController');
 
 const lessonPlans = lessonPlanController();
 // Global JWT middleware supplies requestor; the controller enforces roles and ownership.
+router.get('/lesson-plans', lessonPlans.getExportLessonPlans);
 router.post('/lesson-plans', lessonPlans.createLessonPlan);
 router.patch('/lesson-plans/:id', lessonPlans.updateLessonPlan);
 
