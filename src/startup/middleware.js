@@ -33,6 +33,7 @@ module.exports = function (app) {
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
   app.all('*', (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/api/social/pinterest/auth/callback') return next();
     const openPaths = ['/api/lb/myWebhooks'];
 
     if (req.originalUrl === '/') {

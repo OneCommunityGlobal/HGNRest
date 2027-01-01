@@ -37,3 +37,6 @@ stub-db.js
 stub-db-strong.js
 # scripts/
 .claude/
+
+/access_token.txt
+/access_token.txt.tmp
