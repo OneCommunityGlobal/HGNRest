@@ -11,6 +11,7 @@ const StudentEvaluation = require('../../models/studentEvaluation');
 const EvaluationTask = require('../../models/evaluationTask');
 const Notification = require('../../models/notification');
 const {
+  markEvaluationResultsViewed,
   publishStudentEvaluationResults,
 } = require('../../services/studentEvaluationResultsService');
 
@@ -164,6 +165,23 @@ describe('evaluation publication persistence', () => {
     expect(await readTasks()).toEqual([]);
     expect(await StudentEvaluation.countDocuments({ studentId })).toBe(1);
     expect(await Notification.countDocuments({ recipient: studentId })).toBe(5);
+  });
+
+  test('notifies with the overall score across all stored categories', async () => {
+    await publish([essay], {
+      evaluations: [{ category: 'Assignments', weightage: 60, percentage: 90, tasks: [] }],
+    });
+    await publish([essay], {
+      evaluations: [{ category: 'Quizzes', weightage: 40, percentage: 60, tasks: [] }],
+    });
+    const notifications = await Notification.find({ recipient: studentId }).sort({ _id: 1 }).lean();
+    expect(notifications.map(({ message }) => message)).toEqual([
+      'New evaluation results are available.<br />Overall score: 90%',
+      'New evaluation results are available.<br />Overall score: 78%',
+    ]);
+
+    await markEvaluationResultsViewed(studentId.toString());
+    expect(await Notification.countDocuments({ recipient: studentId, isRead: false })).toBe(2);
   });
 
   test('rolls back actual category, task, feedback and viewing-state writes after a later failure', async () => {
