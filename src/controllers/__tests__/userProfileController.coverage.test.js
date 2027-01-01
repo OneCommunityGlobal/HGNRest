@@ -38,6 +38,7 @@ const mockLogger = {
 
 jest.mock('../../utilities/nodeCache', () => () => mockCache);
 jest.mock('../../helpers/userHelper', () => () => mockUserHelper);
+jest.mock('../../utilities/emailSender', () => jest.fn());
 jest.mock('../../utilities/permissions', () => ({
   hasPermission: (...args) => mockHasPermission(...args),
   canRequestorUpdateUser: (...args) => mockCanRequestorUpdateUser(...args),
@@ -239,6 +240,45 @@ describe('userProfileController targeted coverage tests', () => {
     expect(MockUserProfile.updateMany).not.toHaveBeenCalled();
   });
 
+  test('does not update team codes when one of the members is a protected account', async () => {
+    const protectedId = '507f191e810c19729de860eb';
+    mockCanRequestorUpdateUser.mockImplementation(async (_requestorId, id) => id !== protectedId);
+    const req = {
+      body: {
+        requestor: { requestorId: '507f191e810c19729de860ec' },
+        userIds: [validUserId, protectedId],
+        replaceCode: 'HaHUS',
+      },
+    };
+    const res = makeRes();
+
+    await controller.updateAllMembersTeamCode(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(MockUserProfile.updateMany).not.toHaveBeenCalled();
+  });
+
+  test('checks protected accounts by the lower-case member id', async () => {
+    const req = {
+      body: {
+        requestor: { requestorId: '507f191e810c19729de860ec' },
+        userIds: [validUserId.toUpperCase()],
+        replaceCode: 'HaHUS',
+      },
+    };
+    const res = makeRes();
+    MockUserProfile.updateMany.mockResolvedValue({ modifiedCount: 1 });
+    MockUserProfile.find.mockResolvedValue([]);
+
+    await controller.updateAllMembersTeamCode(req, res);
+
+    expect(mockCanRequestorUpdateUser).toHaveBeenCalledWith(
+      '507f191e810c19729de860ec',
+      validUserId,
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
   test('returns a server error if the team-code update fails', async () => {
     const req = {
       body: { requestor: {}, userIds: [validUserId], replaceCode: 'HaHUS' },
@@ -405,6 +445,68 @@ describe('userProfileController targeted coverage tests', () => {
     expect(res.send).toHaveBeenCalledWith(
       expect.objectContaining({ _id: '507f191e810c19729de860ea' }),
     );
+  });
+
+  describe('postUserProfile role and permission checks', () => {
+    const createUser = async (role, permissions, extra = {}) => {
+      mockHasPermission.mockImplementation(async (_requestor, key) => permissions.includes(key));
+      MockUserProfile.findOne.mockResolvedValue(null);
+      MockUserProfile.findById.mockReturnValue({
+        select: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({}) }),
+      });
+      const body = {
+        requestor: { requestorId: validUserId },
+        role,
+        firstName: 'New',
+        lastName: 'User',
+        email: 'new.user@example.com',
+        ...extra,
+      };
+      const res = makeRes();
+      await controller.postUserProfile({ body }, res);
+      return res;
+    };
+
+    test.each([
+      ['an object', { _id: 'Owner' }],
+      ['a list', ['Owner']],
+      ['null', null],
+    ])('refuses a role sent as %s', async (_form, role) => {
+      const res = await createUser(role, ['postUserProfile']);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.send).toHaveBeenCalledWith({ error: 'Invalid role value' });
+      expect(MockUserProfile).not.toHaveBeenCalled();
+    });
+
+    test.each(['Owner', 'owner', ' OWNER '])(
+      'refuses a new user with the role "%s" without Add/Delete/Edit Owners',
+      async (role) => {
+        const res = await createUser(role, ['postUserProfile']);
+
+        expect(res.status).toHaveBeenCalledWith(403);
+        expect(MockUserProfile).not.toHaveBeenCalled();
+      },
+    );
+
+    test.each([
+      ['Volunteer', ['postUserProfile']],
+      ['Owner', ['postUserProfile', 'addDeleteEditOwners']],
+    ])('creates a new %s with the right permissions', async (role, permissions) => {
+      const res = await createUser(role, permissions);
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(MockUserProfile.mock.instances[0].role).toBe(role);
+    });
+
+    test('does not take the permissions of a new user from the request', async () => {
+      const res = await createUser('Volunteer', ['postUserProfile'], {
+        permissions: { frontPermissions: ['addDeleteEditOwners'] },
+      });
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(MockUserProfile.mock.instances[0].permissions).toBeUndefined();
+    });
   });
 
   test('changeUserStatus blocks activation when user was deactivated by production sync', async () => {
@@ -575,6 +677,28 @@ describe('userProfileController targeted coverage tests', () => {
   test('deleteUserProfile returns 403 when target account is protected', async () => {
     mockCanRequestorUpdateUser.mockResolvedValue(false);
     MockUserProfile.findById.mockResolvedValue({ _id: validUserId, email: 'jae@example.com' });
+    const req = {
+      body: { userId: validUserId, option: 'delete', requestor: { requestorId: 'other-id' } },
+    };
+    const res = makeRes();
+
+    await controller.deleteUserProfile(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.send).toHaveBeenCalledWith({
+      error: 'Only authorized users can delete protected accounts',
+    });
+    expect(mockLogger.logInfo).toHaveBeenCalled();
+  });
+
+  test('deleteUserProfile gives a protected Owner the protected-account refusal first', async () => {
+    mockCanRequestorUpdateUser.mockResolvedValue(false);
+    mockHasPermission.mockImplementation(async (_requestor, key) => key !== 'addDeleteEditOwners');
+    MockUserProfile.findById.mockResolvedValue({
+      _id: validUserId,
+      email: 'owner@example.com',
+      role: 'Owner',
+    });
     const req = {
       body: { userId: validUserId, option: 'delete', requestor: { requestorId: 'other-id' } },
     };

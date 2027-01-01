@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Role = require('../models/role');
 const UserProfile = require('../models/userProfile');
 const serverCache = require('./nodeCache')();
@@ -142,9 +143,13 @@ const canRequestorUpdateUser = async (requestorId, targetUserId) => {
     protectedEmailAccountIds = serverCache.getCache('protectedEmailAccountIds') || [];
     allowedEmailAccountIds = serverCache.getCache('allowedEmailAccountIds') || [];
   }
+  // The same id can be written in several ways, so compare it as the database reads it
+  const targetId = mongoose.Types.ObjectId.isValid(targetUserId)
+    ? Buffer.from(mongoose.Types.ObjectId(targetUserId).id, 'latin1').toString('hex')
+    : targetUserId;
   // Check requestor edit permission and check target user is protected or not.
   return !(
-    protectedEmailAccountIds.includes(targetUserId) && !allowedEmailAccountIds.includes(requestorId)
+    protectedEmailAccountIds.includes(targetId) && !allowedEmailAccountIds.includes(requestorId)
   );
 };
 
