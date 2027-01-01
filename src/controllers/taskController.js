@@ -7,6 +7,7 @@ const Project = require('../models/project');
 const UserProfile = require('../models/userProfile');
 const TaskChangeLog = require('../models/taskChangeLog');
 const TaskChangeTracker = require('../middleware/taskChangeTracker');
+const { applyAssigner } = require('../helpers/taskAssigner');
 const taskHelper = require('../helpers/taskHelper')();
 const { hasPermission } = require('../utilities/permissions');
 const emailSender = require('../utilities/emailSender');
@@ -434,6 +435,7 @@ const taskController = function (Task) {
       const modifiedDatetime = Date.now();
       const _task = new Task({
         ...task,
+        resources: applyAssigner([], task.resources, req.body?.requestor?.requestorId),
         wbsId,
         createdDatetime,
         modifiedDatetime,
@@ -548,6 +550,7 @@ const taskController = function (Task) {
 
       const _task = new Task({
         ...task,
+        resources: applyAssigner([], task.resources, req.body?.requestor?.requestorId),
         wbsId,
         num,
         level,
@@ -935,6 +938,13 @@ const taskController = function (Task) {
       // (seeNumberOfTimesTimeAdded). The server owns it; clients cannot set it directly.
       delete req.body.deadlineCount;
       const taskUpdate = { ...req.body, modifiedDatetime: Date.now() };
+      if (Array.isArray(req.body.resources)) {
+        taskUpdate.resources = applyAssigner(
+          oldTask?.resources,
+          req.body.resources,
+          req.body.requestor?.requestorId,
+        );
+      }
       if (estimatedHoursIncreased(oldTask, req.body)) {
         // Not $inc: some stored tasks have deadlineCount: null, and $inc on null fails.
         taskUpdate.deadlineCount = (Number(oldTask.deadlineCount) || 0) + 1;
@@ -1363,10 +1373,19 @@ const taskController = function (Task) {
       currentwbs.modifiedDatetime = modifiedDatetime;
       currentProject.modifiedDatetime = modifiedDatetime;
 
+      const statusUpdate = { ...req.body, modifiedDatetime };
+      if (Array.isArray(req.body.resources)) {
+        statusUpdate.resources = applyAssigner(
+          currentTask.resources,
+          req.body.resources,
+          req.body.requestor?.requestorId,
+        );
+      }
+
       await Promise.all([
         currentwbs.save(),
         currentProject.save(),
-        Task.findOneAndUpdate({ _id: taskId }, { ...req.body, modifiedDatetime }),
+        Task.findOneAndUpdate({ _id: taskId }, statusUpdate),
       ]);
 
       return res.status(201).send();

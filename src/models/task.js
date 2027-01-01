@@ -17,6 +17,9 @@ const taskschema = new Schema({
       profilePic: { type: String },
       completedTask: { type: Boolean, default: false },
       reviewStatus: { type: String, default: 'Unsubmitted' },
+      // Who assigned this person, set by the server. Can differ from the task's createdBy.
+      assignedBy: { type: mongoose.SchemaTypes.ObjectId, ref: 'userProfile' },
+      assignedDatetime: { type: Date },
     },
   ],
   isAssigned: { type: Boolean, default: true },
