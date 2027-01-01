@@ -183,8 +183,20 @@ describe('harvestingController', () => {
   });
 
   describe('markHarvested', () => {
+    const harvestId = '507f1f77bcf86cd799439011';
+
     beforeEach(() => {
       HarvestingEvent.findById = jest.fn();
+    });
+
+    it('returns 400 without querying for a malformed harvesting event ID', async () => {
+      const res = createRes();
+
+      await controller.markHarvested({ params: { id: 'not-a-valid-id' } }, res);
+
+      expect(HarvestingEvent.findById).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.send).toHaveBeenCalledWith({ error: 'Invalid harvesting event ID.' });
     });
 
     it('marks a scheduled event as harvested', async () => {
@@ -192,9 +204,9 @@ describe('harvestingController', () => {
       HarvestingEvent.findById.mockResolvedValue(event);
       const res = createRes();
 
-      await controller.markHarvested({ params: { id: 'harvest-id' } }, res);
+      await controller.markHarvested({ params: { id: harvestId } }, res);
 
-      expect(HarvestingEvent.findById).toHaveBeenCalledWith('harvest-id');
+      expect(HarvestingEvent.findById).toHaveBeenCalledWith(harvestId);
       expect(event.status).toBe('harvested');
       expect(event.harvested_date).toBeInstanceOf(Date);
       expect(event.updated_at).toBeInstanceOf(Date);
@@ -212,7 +224,7 @@ describe('harvestingController', () => {
       HarvestingEvent.findById.mockResolvedValue(event);
       const res = createRes();
 
-      await controller.markHarvested({ params: { id: 'harvest-id' } }, res);
+      await controller.markHarvested({ params: { id: harvestId } }, res);
 
       expect(event.save).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(200);
@@ -223,7 +235,7 @@ describe('harvestingController', () => {
       HarvestingEvent.findById.mockResolvedValue(null);
       const res = createRes();
 
-      await controller.markHarvested({ params: { id: 'missing-id' } }, res);
+      await controller.markHarvested({ params: { id: harvestId } }, res);
 
       expect(res.status).toHaveBeenCalledWith(404);
       expect(res.send).toHaveBeenCalledWith({ error: 'Harvesting event not found.' });
@@ -235,7 +247,7 @@ describe('harvestingController', () => {
       HarvestingEvent.findById.mockResolvedValue(event);
       const res = createRes();
 
-      await controller.markHarvested({ params: { id: 'harvest-id' } }, res);
+      await controller.markHarvested({ params: { id: harvestId } }, res);
 
       expect(consoleErrorSpy).toHaveBeenCalledWith(
         'Error marking harvesting event as harvested:',

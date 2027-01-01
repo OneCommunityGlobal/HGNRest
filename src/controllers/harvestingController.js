@@ -1,3 +1,5 @@
+const mongoose = require('mongoose');
+
 const harvestingController = function (HarvestingEvent) {
   const postEvent = async (req, res) => {
     try {
@@ -65,6 +67,10 @@ const harvestingController = function (HarvestingEvent) {
   };
 
   const markHarvested = async (req, res) => {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).send({ error: 'Invalid harvesting event ID.' });
+    }
+
     try {
       const event = await HarvestingEvent.findById(req.params.id);
 
