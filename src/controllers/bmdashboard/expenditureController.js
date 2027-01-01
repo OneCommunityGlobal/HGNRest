@@ -3,17 +3,23 @@ const Expenditure = require('../../models/bmdashboard/expenditure');
 const ProjectBudget = require('../../models/bmdashboard/projectBudget');
 const logger = require('../../startup/logger');
 const { getProjectBudget, toCategoryList } = require('../../utilities/projectBudgetHelper');
+const yearMonthDayDateValidator = require('../../utilities/yearMonthDayDateValidator');
 
 exports.getProjectExpensesPie = async (req, res) => {
   try {
     const { projectId } = req.params;
+    const toDate = req.query?.toDate;
 
     if (!mongoose.Types.ObjectId.isValid(projectId)) {
       return res.status(400).json({ message: 'Invalid project ID' });
     }
+    if (toDate && !yearMonthDayDateValidator(toDate)) {
+      return res.status(400).json({ message: 'toDate must be YYYY-MM-DD' });
+    }
 
     // Actual amounts come from expenditure records; planned amounts come from the project's
     // budget (set on the Project Dashboard), so seeded planned records are no longer used.
+    // toDate only picks the budget: expenditure records have no date to filter by.
     const [data, budget] = await Promise.all([
       Expenditure.aggregate([
         { $match: { projectId: new mongoose.Types.ObjectId(projectId), type: 'actual' } },
@@ -24,7 +30,7 @@ exports.getProjectExpensesPie = async (req, res) => {
           },
         },
       ]),
-      getProjectBudget(projectId),
+      getProjectBudget(projectId, toDate),
     ]);
 
     return res.json({

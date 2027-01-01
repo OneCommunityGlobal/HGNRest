@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const { getProjectBudget, budgetTotal } = require('../../utilities/projectBudgetHelper');
+const yearMonthDayDateValidator = require('../../utilities/yearMonthDayDateValidator');
 const {
   getMaterialPurchaseCostByProject,
 } = require('../../services/bmdashboard/materialPurchaseCostService');
@@ -11,12 +12,17 @@ const sumBy = (rows, field) => rows.reduce((sum, row) => sum + (row[field] || 0)
 
 const getExpensesByProject = async (req, res) => {
   const { projectId } = req.params;
+  const toDate = req.query?.toDate;
 
   if (!mongoose.Types.ObjectId.isValid(projectId)) {
     return res.status(400).json({ error: 'Invalid project ID' });
   }
 
   try {
+    if (toDate && !yearMonthDayDateValidator(toDate)) {
+      return res.status(400).json({ error: 'toDate must be YYYY-MM-DD' });
+    }
+
     const project = await BuildingProject.findById(projectId).lean();
 
     if (!project) {
@@ -42,8 +48,8 @@ const getExpensesByProject = async (req, res) => {
     const totalEquipmentCost = costOf('Total Cost of Equipment');
     const totalActualCost = roundCurrency(laborCost + totalMaterialsCost + totalEquipmentCost);
 
-    // Planned costs come from the budget set on the Project Dashboard; 0 when none is set
-    const budget = await getProjectBudget(projectId);
+    // Planned costs come from the budget in effect on toDate (or today); 0 when there is none
+    const budget = await getProjectBudget(projectId, toDate);
     const planned = budget?.categories || {};
 
     res.json({

@@ -34,10 +34,19 @@ describe('projectCostTrackingController.getProjectCosts plannedBudget', () => {
 
     await getProjectCosts({ params: { id: PROJECT_ID }, query: {} }, res);
 
-    expect(getProjectBudget).toHaveBeenCalledWith(PROJECT_ID);
+    expect(getProjectBudget).toHaveBeenCalledWith(PROJECT_ID, undefined);
     const payload = res.json.mock.calls[0][0];
     expect(payload.plannedBudget).toBe(9000);
     expect(payload.hasBudget).toBe(true);
+  });
+
+  it('uses the budget in effect at the end of the date range', async () => {
+    getProjectBudget.mockResolvedValue(null);
+    const query = { fromDate: '2026-11-01', toDate: '2026-11-30' };
+
+    await getProjectCosts({ params: { id: PROJECT_ID }, query }, makeRes());
+
+    expect(getProjectBudget).toHaveBeenCalledWith(PROJECT_ID, '2026-11-30');
   });
 
   it('returns null instead of a made-up number when no budget is set', async () => {

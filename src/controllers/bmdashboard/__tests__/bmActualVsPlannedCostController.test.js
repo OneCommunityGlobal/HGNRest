@@ -180,7 +180,7 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
 
     const payload = (await callEndpoint()).json.mock.calls[0][0];
 
-    expect(getProjectBudget).toHaveBeenCalledWith(PROJECT_ID);
+    expect(getProjectBudget).toHaveBeenCalledWith(PROJECT_ID, undefined);
     expect(payload.totalPlannedCost).toBe(9000);
     expect(payload.hasBudget).toBe(true);
     expect(plannedByCategory(payload)).toEqual({ Labor: 4000, Equipment: 2000, Materials: 3000 });
@@ -192,6 +192,30 @@ describe('bmActualVsPlannedCostController.getExpensesByProject', () => {
     expect(payload.totalPlannedCost).toBe(0);
     expect(payload.hasBudget).toBe(false);
     expect(plannedByCategory(payload)).toEqual({ Labor: 0, Equipment: 0, Materials: 0 });
+  });
+
+  it('plans with the budget in effect on toDate', async () => {
+    getProjectBudget.mockResolvedValue(null);
+
+    await getExpensesByProject(
+      { params: { projectId: PROJECT_ID }, query: { toDate: '2026-11-30' } },
+      makeRes(),
+    );
+
+    expect(getProjectBudget).toHaveBeenCalledWith(PROJECT_ID, '2026-11-30');
+  });
+
+  it('rejects a toDate that is not a real date', async () => {
+    const res = makeRes();
+
+    await getExpensesByProject(
+      { params: { projectId: PROJECT_ID }, query: { toDate: '2026-02-31' } },
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({ error: 'toDate must be YYYY-MM-DD' });
+    expect(BuildingProject.findById).not.toHaveBeenCalled();
   });
 
   it('returns 400 for an invalid project ID without querying the database', async () => {

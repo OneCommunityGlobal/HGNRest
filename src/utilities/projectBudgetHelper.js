@@ -10,10 +10,27 @@ const CATEGORY_LABELS = {
 
 const EXPENDITURE_TYPE_KEYS = ['plumbing', 'electrical', 'structural', 'mechanical'];
 
-// The project's current budget, or null when none is set (or the id is invalid)
-const getProjectBudget = async (projectId) => {
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+// Effective dates are calendar days stored as UTC midnight, so compare whole UTC days
+const utcDay = (date) => Math.floor(new Date(date).getTime() / MS_PER_DAY);
+
+// The version with the latest effective date on or before the day (today when not given).
+// Versions are listed newest save first, so the newest save wins when dates are equal.
+const budgetInEffect = (budget, day) => {
+  if (!budget) return null;
+  const lastDay = utcDay(day || new Date());
+  const started = [budget, ...(budget.history || [])].filter(
+    ({ effectiveDate }) => effectiveDate && utcDay(effectiveDate) <= lastDay,
+  );
+  started.sort((a, b) => utcDay(b.effectiveDate) - utcDay(a.effectiveDate));
+  return started[0] || null;
+};
+
+// The project's budget in effect on the day, or null when there is none (or the id is invalid)
+const getProjectBudget = async (projectId, day) => {
   if (!mongoose.Types.ObjectId.isValid(projectId)) return null;
-  return ProjectBudget.findOne({ projectId }).lean();
+  return budgetInEffect(await ProjectBudget.findOne({ projectId }).lean(), day);
 };
 
 const budgetTotal = (budget) =>
@@ -31,6 +48,7 @@ const toCategoryList = (budget) =>
 module.exports = {
   CATEGORY_LABELS,
   EXPENDITURE_TYPE_KEYS,
+  budgetInEffect,
   getProjectBudget,
   budgetTotal,
   toCategoryList,

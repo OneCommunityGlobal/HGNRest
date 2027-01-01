@@ -131,7 +131,7 @@ describe('expenditureController', () => {
 
       // Only actual records are aggregated
       expect(Expenditure.aggregate.mock.calls[0][0][0].$match.type).toBe('actual');
-      expect(getProjectBudget).toHaveBeenCalledWith(VALID_ID);
+      expect(getProjectBudget).toHaveBeenCalledWith(VALID_ID, undefined);
       expect(res.json).toHaveBeenCalledWith({
         actual: [
           { category: 'Labor', amount: 1000 },
@@ -146,6 +146,25 @@ describe('expenditureController', () => {
       });
       // status should NOT be explicitly set to 200 (res.json implies 200)
       expect(res.status).not.toHaveBeenCalled();
+    });
+
+    it('asks for the budget in effect on toDate', async () => {
+      Expenditure.aggregate.mockResolvedValue([]);
+
+      const req = { params: { projectId: VALID_ID }, query: { toDate: '2026-11-30' } };
+      await getProjectExpensesPie(req, makeRes());
+
+      expect(getProjectBudget).toHaveBeenCalledWith(VALID_ID, '2026-11-30');
+    });
+
+    it.each(['2026-02-31', '11/30/2026', 'abc'])('returns 400 for toDate %s', async (toDate) => {
+      const res = makeRes();
+
+      await getProjectExpensesPie({ params: { projectId: VALID_ID }, query: { toDate } }, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({ message: 'toDate must be YYYY-MM-DD' });
+      expect(Expenditure.aggregate).not.toHaveBeenCalled();
     });
 
     it('returns no planned data and hasBudget false when no budget is set', async () => {
