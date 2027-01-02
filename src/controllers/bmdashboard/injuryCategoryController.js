@@ -2,6 +2,8 @@
 const mongoose = require('mongoose');
 const InjuryCategory = require('../../models/bmdashboard/buildingInjury');
 const { parseYmdUtc, parseDateFlexibleUTC } = require('../../utilities/bmDateUtils');
+const formInjuryPipeline = require('../../utilities/formInjuryPipeline');
+const FormInjury = require('../../models/bmdashboard/injujrySeverity');
 
 // ---------- helpers ----------
 const parseCSV = (s = '') =>
@@ -86,6 +88,7 @@ exports.getCategoryBreakdown = async (req, res) => {
 
     const results = await InjuryCategory.aggregate([
       { $match: match },
+      formInjuryPipeline(match, true),
       { $addFields: { _nameTrim: { $trim: { input: { $ifNull: ['$projectName', ''] } } } } },
       {
         $group: {
@@ -118,7 +121,26 @@ exports.getCategoryBreakdown = async (req, res) => {
 
 exports.getUniqueSeverities = async (_req, res) => {
   try {
-    const severities = await InjuryCategory.distinct('severity');
+    const [legacySeverities, formSeverities] = await Promise.all([
+      InjuryCategory.distinct('severity'),
+      FormInjury.distinct('severity', {
+        description: { $type: 'string', $ne: '' },
+        workerCategory: { $type: 'string', $ne: '' },
+      }),
+    ]);
+
+    const severityMap = {
+      Minor: 'Low',
+      Major: 'Medium',
+      Critical: 'Serious',
+    };
+
+    const severities = [
+      ...new Set([
+        ...legacySeverities,
+        ...formSeverities.map((severity) => severityMap[severity] || severity),
+      ]),
+    ];
     res.status(200).json(severities.filter(Boolean).sort());
   } catch (err) {
     console.error('[getUniqueSeverities] Error:', err);
@@ -128,7 +150,16 @@ exports.getUniqueSeverities = async (_req, res) => {
 
 exports.getUniqueInjuryTypes = async (_req, res) => {
   try {
-    const types = await InjuryCategory.distinct('injuryType');
+    const [legacyTypes, formTypes] = await Promise.all([
+      InjuryCategory.distinct('injuryType'),
+      FormInjury.distinct('injuryType', {
+        description: { $type: 'string', $ne: '' },
+        workerCategory: { $type: 'string', $ne: '' },
+      }),
+    ]);
+
+    const types = [...new Set([...legacyTypes, ...formTypes])];
+
     res.status(200).json(types.filter(Boolean).sort());
   } catch (err) {
     console.error('[getUniqueInjuryTypes] Error:', err);
@@ -146,6 +177,7 @@ exports.getProjectsWithInjuries = async (req, res) => {
 
     const projects = await InjuryCategory.aggregate([
       { $match: match },
+      formInjuryPipeline(match, true),
       {
         $addFields: {
           _nameTrim: { $trim: { input: { $ifNull: ['$projectName', ''] } } },
@@ -248,6 +280,7 @@ exports.getInjuryTrendData = async (req, res) => {
     // Aggregate by year-month and severity
     const agg = await InjuryCategory.aggregate([
       { $match: match },
+      formInjuryPipeline(match, true),
       {
         $group: {
           _id: {

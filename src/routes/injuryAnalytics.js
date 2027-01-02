@@ -4,6 +4,7 @@ const router = express.Router();
 const mongoose = require('mongoose');
 const { parseISO, endOfDay, isAfter, differenceInDays } = require('date-fns');
 const InjurySeverity = require('../models/injury');
+const formInjuryPipeline = require('../utilities/formInjuryPipeline');
 
 const MAX_DATE_RANGE = 365;
 
@@ -51,8 +52,10 @@ router.get('/injuries/distribution', async (req, res) => {
     // -----------------------------
     // Aggregation
     // -----------------------------
+
     const results = await InjurySeverity.aggregate([
       { $match: query },
+      formInjuryPipeline(query),
       { $group: { _id: groupField, count: { $sum: '$count' } } }, //  sum by "count"
     ]);
 
@@ -68,7 +71,7 @@ router.get('/injuries/distribution', async (req, res) => {
     // Stable sorting
     // -----------------------------
     if (groupBy === 'severity') {
-      const severityOrder = ['Minor', 'Moderate', 'Severe', 'Critical'];
+      const severityOrder = ['Minor', 'Moderate', 'Major', 'Severe', 'Critical'];
       formatted.sort(
         (a, b) => severityOrder.indexOf(a.category) - severityOrder.indexOf(b.category),
       );
@@ -90,6 +93,7 @@ router.get('/injuries/distribution', async (req, res) => {
 router.get('/injuries/projects', async (req, res) => {
   try {
     const projects = await InjurySeverity.aggregate([
+      formInjuryPipeline(),
       {
         $group: {
           _id: '$projectId',
