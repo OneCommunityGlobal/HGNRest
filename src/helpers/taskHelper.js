@@ -7,6 +7,13 @@ const Task = require('../models/task');
 const TaskNotification = require('../models/taskNotification');
 const { hasPermission } = require('../utilities/permissions');
 
+const isTaskCompletedForUser = (task, userIdStr) => {
+  const userResource = (task.resources || []).find((r) => r.userID?.toString() === userIdStr);
+  return Boolean(userResource && userResource.completedTask === true);
+};
+
+const isTaskActiveForUser = (task, userIdStr) => !isTaskCompletedForUser(task, userIdStr);
+
 const taskHelper = function () {
   const getTasksForTeams = async function (userId, requestor) {
     const userid = mongoose.Types.ObjectId(userId);
@@ -222,6 +229,7 @@ const taskHelper = function () {
       });
 
       const taskByPerson = {};
+      const completedCountByPerson = {};
       teamMemberTasks.forEach((teamMemberTask) => {
         const projId = teamMemberTask.wbsId?.projectId;
         const _teamMemberTask = { ...teamMemberTask._doc };
@@ -230,16 +238,37 @@ const taskHelper = function () {
 
         teamMemberTask.resources.forEach((resource) => {
           const resourceIdStr = resource.userID?.toString();
+          if (!resourceIdStr) return;
+
+          if (isTaskCompletedForUser(_teamMemberTask, resourceIdStr)) {
+            completedCountByPerson[resourceIdStr] =
+              (completedCountByPerson[resourceIdStr] || 0) + 1;
+            // Keep a minimal completed entry so the existing Dashboard badge,
+            // which counts completed tasks from user.tasks, stays correct
+            // without downloading the full resolved task.
+            const completedPlaceholder = {
+              _id: _teamMemberTask._id,
+              status: 'Complete',
+              isAssigned: 'false',
+              resources: [{ userID: resource.userID, completedTask: true }],
+            };
+            if (taskByPerson[resourceIdStr]) {
+              taskByPerson[resourceIdStr].push(completedPlaceholder);
+            } else {
+              taskByPerson[resourceIdStr] = [completedPlaceholder];
+            }
+            return;
+          }
+
           const taskNdUserID = `${taskIdStr},${resourceIdStr}`;
-          // initialize taskNotifications if not exists
-          if (!_teamMemberTask.taskNotifications) _teamMemberTask.taskNotifications = [];
-          // push all notifications into the list if taskNdUserId key exists
-          if (taskNotificationByTaskNdUser[taskNdUserID])
-            _teamMemberTask.taskNotifications.push(...taskNotificationByTaskNdUser[taskNdUserID]);
+          const taskForUser = { ..._teamMemberTask, taskNotifications: [] };
+          if (taskNotificationByTaskNdUser[taskNdUserID]) {
+            taskForUser.taskNotifications.push(...taskNotificationByTaskNdUser[taskNdUserID]);
+          }
           if (taskByPerson[resourceIdStr]) {
-            taskByPerson[resourceIdStr].push(_teamMemberTask);
+            taskByPerson[resourceIdStr].push(taskForUser);
           } else {
-            taskByPerson[resourceIdStr] = [_teamMemberTask];
+            taskByPerson[resourceIdStr] = [taskForUser];
           }
         });
       });
@@ -260,6 +289,7 @@ const taskHelper = function () {
           totaltangibletime_hrs: tangible / 3600,
           totaltime_hrs: total / 3600,
           tasks: taskByPerson[teamMember._id.toString()] || [],
+          completedTasksCount: completedCountByPerson[teamMember._id.toString()] || 0,
           timeOffFrom: teamMember.timeOffFrom || null,
           timeOffTill: teamMember.timeOffTill || null,
           teamCode: teamMember.teamCode || null,
@@ -721,16 +751,89 @@ const taskHelper = function () {
         },
       },
       {
-        $project: {
-          tasks: {
-            $filter: {
-              input: '$tasks',
-              as: 'task',
-              cond: {
-                $ne: ['$$task.isActive', false],
+        $addFields: {
+          completedTasksCount: {
+            $size: {
+              $filter: {
+                input: '$tasks',
+                as: 'task',
+                cond: {
+                  $anyElementTrue: {
+                    $map: {
+                      input: '$$task.resources',
+                      as: 'res',
+                      in: {
+                        $and: [
+                          { $eq: ['$$res.userID', '$personId'] },
+                          { $eq: ['$$res.completedTask', true] },
+                        ],
+                      },
+                    },
+                  },
+                },
               },
             },
           },
+          tasks: {
+            $map: {
+              input: {
+                $filter: {
+                  input: '$tasks',
+                  as: 'task',
+                  cond: {
+                    $or: [
+                      { $ne: ['$$task.isActive', false] },
+                      {
+                        $anyElementTrue: {
+                          $map: {
+                            input: { $ifNull: ['$$task.resources', []] },
+                            as: 'res',
+                            in: {
+                              $and: [
+                                { $eq: ['$$res.userID', '$personId'] },
+                                { $eq: ['$$res.completedTask', true] },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              as: 'task',
+              in: {
+                $cond: [
+                  {
+                    $anyElementTrue: {
+                      $map: {
+                        input: { $ifNull: ['$$task.resources', []] },
+                        as: 'res',
+                        in: {
+                          $and: [
+                            { $eq: ['$$res.userID', '$personId'] },
+                            { $eq: ['$$res.completedTask', true] },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                  {
+                    _id: '$$task._id',
+                    status: 'Complete',
+                    isAssigned: 'false',
+                    resources: [{ userID: '$personId', completedTask: true }],
+                  },
+                  '$$task',
+                ],
+              },
+            },
+          },
+        },
+      },
+      // Exclusion-only projection (do not mix with inclusions — Mongo Location31253).
+      {
+        $project: {
           'tasks.resources.profilePic': 0,
         },
       },
@@ -759,6 +862,7 @@ const taskHelper = function () {
           },
         },
       },
+      // Exclusion-only: keep completedTasksCount from the prior $addFields stage.
       {
         $project: {
           projectId: 0,
@@ -830,3 +934,5 @@ const taskHelper = function () {
 };
 
 module.exports = taskHelper;
+module.exports.isTaskActiveForUser = isTaskActiveForUser;
+module.exports.isTaskCompletedForUser = isTaskCompletedForUser;
