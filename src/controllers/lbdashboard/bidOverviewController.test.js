@@ -205,8 +205,8 @@ describe('bidOverviewController', () => {
       body: {
         requestor: { requestorId: VALID_USER_ID },
         bid_amount: 150,
-        start_date: '2026-01-01',
-        end_date: '2026-02-01',
+        start_date: new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+        end_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
         ...overrides,
       },
     });
@@ -229,7 +229,8 @@ describe('bidOverviewController', () => {
     it('bids as the logged-in user and ignores ids sent in the body', async () => {
       Listing.findById.mockResolvedValue({ title: 'Cabin', price: 100 });
 
-      await placeBid(buildReq({ user_id: OTHER_USER_ID, property_id: OTHER_USER_ID }), res);
+      const req = buildReq({ user_id: OTHER_USER_ID, property_id: OTHER_USER_ID });
+      await placeBid(req, res);
 
       expect(Listing.findById).toHaveBeenCalledWith(VALID_LISTING_ID);
       expect(res.json).toHaveBeenCalledWith(
@@ -238,9 +239,49 @@ describe('bidOverviewController', () => {
             user_id: VALID_USER_ID,
             property_id: VALID_LISTING_ID,
             bid_amount: 150,
-            start_date: '2026-01-01',
-            end_date: '2026-02-01',
+            start_date: req.body.start_date,
+            end_date: req.body.end_date,
           }),
+        }),
+      );
+    });
+
+    it('rejects a bid with a start date less than 14 days from today', async () => {
+      const startDate = new Date();
+      startDate.setUTCDate(startDate.getUTCDate() + 13);
+
+      const req = buildReq({
+        start_date: startDate.toISOString().slice(0, 10),
+      });
+
+      await placeBid(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'The start date must be at least 14 days from today.',
+      });
+      expect(Listing.findById).not.toHaveBeenCalled();
+      expect(mockBidSave).not.toHaveBeenCalled();
+    });
+
+    it('accepts a bid starting exactly 14 days from today', async () => {
+      const startDate = new Date();
+      startDate.setUTCDate(startDate.getUTCDate() + 14);
+
+      Listing.findById.mockResolvedValue({ title: 'Cabin', price: 100 });
+      mockBidSave.mockResolvedValue(true);
+
+      const req = buildReq({
+        start_date: startDate.toISOString().slice(0, 10),
+      });
+
+      await placeBid(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(mockBidSave).toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Bid placed successfully',
         }),
       );
     });

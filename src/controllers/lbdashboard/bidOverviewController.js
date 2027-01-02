@@ -45,6 +45,16 @@ const parseBid = (body) => {
   if (Number.isNaN(startTime) || Number.isNaN(endTime)) {
     return { error: 'Valid start and end dates are required' };
   }
+  const today = new Date();
+  const minimumStartDate = Date.UTC(
+    today.getUTCFullYear(),
+    today.getUTCMonth(),
+    today.getUTCDate() + 14,
+  );
+
+  if (startTime < minimumStartDate) {
+    return { error: 'The start date must be at least 14 days from today.' };
+  }
   if (endTime <= startTime) {
     return { error: 'End date must be after start date' };
   }
