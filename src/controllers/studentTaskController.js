@@ -11,6 +11,7 @@ require('../models/atom');
 require('../models/subject');
 const { uploadFileToAzureBlobStorage } = require('../utilities/AzureBlobImages');
 const config = require('../config');
+const localFiles = require('../utilities/localTaskFiles');
 
 // Roles allowed to manage student task assignments
 const STUDENT_TASK_ALLOWED_ROLES = new Set([
@@ -616,7 +617,33 @@ const studentTaskController = function () {
     }
   };
 
+  const downloadLocalFile = async (req, res) => {
+    const { taskId, fileId } = req.params;
+    if (!localFiles.enabled() || !mongoose.Types.ObjectId.isValid(taskId)) return res.sendStatus(404);
+    let studentId;
+    try {
+      studentId = jwt.verify(req.header(config.REQUEST_AUTHKEY), config.JWT_SECRET).userid;
+    } catch {
+      return res.sendStatus(401);
+    }
+    if (!studentId) return res.sendStatus(401);
+    try {
+      const task = await EducationTask.findOne({
+        _id: taskId,
+        studentId,
+        uploads: { $elemMatch: { kind: 'file', url: `local-task:${fileId}` } },
+      }).select('_id').lean();
+      if (!task) return res.sendStatus(404);
+      const data = await localFiles.read(fileId);
+      if (!data) return res.sendStatus(404);
+      return res.set('Cache-Control', 'no-store').attachment().send(data);
+    } catch {
+      return res.sendStatus(500);
+    }
+  };
+
   const uploadFile = async (req, res) => {
+    let localFile;
     try {
       const { taskId } = req.params;
 
@@ -659,7 +686,12 @@ const studentTaskController = function () {
         if (fileError) return res.status(400).json({ error: fileError });
 
         const blobName = `tasks/${taskId}/${studentId}/${file.originalname}-${Date.now()}`;
-        uploadedUrl = await uploadFileToAzureBlobStorage(file, blobName);
+        if (localFiles.useLocalStorage()) {
+          localFile = await localFiles.write(file.buffer);
+          uploadedUrl = localFile.url;
+        } else {
+          uploadedUrl = await uploadFileToAzureBlobStorage(file, blobName);
+        }
         uploadMeta = {
           kind: 'file',
           name: file.originalname,
@@ -694,6 +726,7 @@ const studentTaskController = function () {
       if (!Array.isArray(task.uploads)) task.uploads = [];
       task.uploads.push(upload);
       await task.save();
+      localFile = null;
 
       return res.json({
         upload: toUploadResponse(task.uploads[task.uploads.length - 1]),
@@ -706,6 +739,7 @@ const studentTaskController = function () {
         uploadUrls: task.uploadUrls,
       });
     } catch (error) {
+      if (localFile) await localFile.remove().catch(console.error);
       console.error(error);
       res.status(500).json({ error: 'Internal Server Error. Upload failed' });
     }
@@ -813,6 +847,7 @@ const studentTaskController = function () {
     getStudentTaskById,
     uploadFile,
     getTaskUploads,
+    downloadLocalFile,
     logHours,
   };
 };

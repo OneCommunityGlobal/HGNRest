@@ -381,3 +381,60 @@ describe('getTaskUploads', () => {
     expect(res.json).toHaveBeenCalledWith({ error: 'Failed to load uploaded documents' });
   });
 });
+
+describe('development file storage', () => {
+  const originalEnv = process.env;
+  beforeEach(() => {
+    process.env = { ...originalEnv, NODE_ENV: 'development', LOCAL_TASK_FILES: 'true' };
+    delete process.env.AZURE_STORAGE_CONNECTION_STRING;
+    delete process.env.AZURE_STORAGE_CONTAINER_NAME;
+    req.file.buffer = Buffer.from('local file contents');
+    res.sendStatus = jest.fn();
+    res.set = jest.fn().mockReturnThis();
+    res.attachment = jest.fn().mockReturnThis();
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it('saves locally, reloads history and checks ownership before downloading', async () => {
+    const controller = studentTaskController();
+    await uploadFile(req, res);
+    expect(uploadFileToAzureBlobStorage).not.toHaveBeenCalled();
+    const { url: localUrl } = task.uploads[0];
+    expect(localUrl).toMatch(/^local-task:/);
+    req.params.fileId = localUrl.slice('local-task:'.length);
+    req.user = { requestorId: studentId };
+    const query = (result) => ({ select: () => ({ lean: async () => result }) });
+    try {
+      EducationTask.findOne.mockReturnValue(query(task));
+      await controller.getTaskUploads(req, res);
+      expect(res.json).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          uploads: expect.arrayContaining([expect.objectContaining({ url: localUrl })]),
+        }),
+      );
+      await controller.downloadLocalFile(req, res);
+      expect(EducationTask.findOne).toHaveBeenLastCalledWith({
+        _id: taskId,
+        studentId,
+        uploads: { $elemMatch: { kind: 'file', url: localUrl } },
+      });
+      expect(res.send).toHaveBeenCalledWith(req.file.buffer);
+      EducationTask.findOne.mockReturnValue(query(null));
+      await controller.downloadLocalFile(req, res);
+      expect(res.sendStatus).toHaveBeenCalledWith(404);
+      expect(res.send).toHaveBeenCalledTimes(1);
+    } finally {
+      const fs = require('fs').promises;
+      await fs.unlink(`.local-task-files/${req.params.fileId}`);
+    }
+  });
+
+  it('keeps production on Azure even with the local flag', async () => {
+    process.env.NODE_ENV = 'production';
+    await uploadFile(req, res);
+    expect(uploadFileToAzureBlobStorage).toHaveBeenCalled();
+  });
+});
