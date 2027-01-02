@@ -8,6 +8,7 @@ const routes = function () {
   studentTaskRouter.route('/student/tasks').get(controller.getStudentTasks);
 
   studentTaskRouter.route('/student/tasks/:taskId/uploads').get(controller.getTaskUploads);
+  studentTaskRouter.route('/student/tasks/:taskId').get(controller.getStudentTaskById);
 
   studentTaskRouter.route('/student/tasks/:taskId/log-hours').post(controller.logHours);
 

@@ -256,6 +256,131 @@ describe('createTask', () => {
       message: 'Tasks created successfully',
       tasks: [{ _id: 't1' }],
       group_name: null,
+      skipped_students: [],
+    });
+  });
+
+  describe('duplicate assignments', () => {
+    const atomA = new mongoose.Types.ObjectId();
+    const atomB = new mongoose.Types.ObjectId();
+
+    const setupGroup = (members) => {
+      const groupId = new mongoose.Types.ObjectId().toString();
+      LessonPlan.findById.mockResolvedValue({ _id: 'lp1' });
+      StudentGroup.findById.mockResolvedValue({
+        _id: groupId,
+        name: 'Group A',
+        educator_id: { toString: () => 'educator1' },
+      });
+      StudentGroupMember.find.mockReturnValue({
+        select: jest.fn().mockResolvedValue(members.map((id) => ({ student_id: id }))),
+      });
+      return groupId;
+    };
+
+    test('looks for an existing task with the same name, lesson, type and students', async () => {
+      const groupId = setupGroup(['s1', 's2']);
+      const existingQuery = makeChain([]);
+      EducationTask.find.mockReturnValueOnce(existingQuery).mockReturnValue(makeChain([]));
+      EducationTask.insertMany.mockResolvedValue([]);
+      const res = mockRes();
+
+      await controller.createTask(
+        { body: { ...baseBody, name: '  Essay 1  ', groupId }, user: 'educator1' },
+        res,
+      );
+
+      expect(EducationTask.find).toHaveBeenNthCalledWith(1, {
+        name: 'Essay 1',
+        lessonPlanId: 'lp1',
+        type: 'read',
+        studentId: { $in: ['s1', 's2'] },
+      });
+      expect(existingQuery.select).toHaveBeenCalledWith('studentId atomIds');
+    });
+
+    test('skips students who already have the same task and creates it for the rest', async () => {
+      const groupId = setupGroup(['s1', 's2', 's3']);
+      Atom.find.mockResolvedValue([{ _id: atomA }, { _id: atomB }]);
+      EducationTask.find
+        .mockReturnValueOnce(
+          makeChain([
+            // same atoms in a different order: a duplicate
+            { studentId: { toString: () => 's1' }, atomIds: [atomB, atomA] },
+            // different atoms: not a duplicate
+            { studentId: { toString: () => 's2' }, atomIds: [atomA] },
+          ]),
+        )
+        .mockReturnValue(makeChain([{ _id: 't2' }, { _id: 't3' }]));
+      EducationTask.insertMany.mockResolvedValue([{ _id: 't2' }, { _id: 't3' }]);
+      const res = mockRes();
+
+      await controller.createTask(
+        { body: { ...baseBody, groupId, atomIds: [atomA, atomB] }, user: 'educator1' },
+        res,
+      );
+
+      const inserted = EducationTask.insertMany.mock.calls[0][0].map((t) => t.studentId);
+      expect(inserted).toEqual(['s2', 's3']);
+      expect(res.status).toHaveBeenCalledWith(201);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ skipped_students: ['s1'], group_name: 'Group A' }),
+      );
+    });
+
+    test('returns 409 and inserts nothing when every student already has the task', async () => {
+      LessonPlan.findById.mockResolvedValue({ _id: 'lp1' });
+      UserProfile.findById.mockResolvedValue({ _id: 's1' });
+      EducationTask.find.mockReturnValueOnce(makeChain([{ studentId: 's1' }]));
+      const res = mockRes();
+
+      await controller.createTask({ body: { ...baseBody, studentId: 's1' } }, res);
+
+      expect(EducationTask.insertMany).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'This task is already assigned to the selected student(s)',
+        skipped_students: ['s1'],
+      });
+    });
+
+    test.each([
+      ['creates a second task of the same type when the name is different', 'Essay 2', 201, 1],
+      ['skips a real repeat even with extra spaces around the name', ' Essay 1 ', 409, 0],
+    ])('%s', async (_label, name, status, inserts) => {
+      const existing = [{ name: 'Essay 1', studentId: 's1' }];
+      LessonPlan.findById.mockResolvedValue({ _id: 'lp1' });
+      UserProfile.findById.mockResolvedValue({ _id: 's1' });
+      EducationTask.find
+        .mockImplementationOnce((query) =>
+          makeChain(existing.filter((task) => !('name' in query) || task.name === query.name)),
+        )
+        .mockReturnValue(makeChain([{ _id: 't2' }]));
+      EducationTask.insertMany.mockResolvedValue([{ _id: 't2' }]);
+      const res = mockRes();
+
+      await controller.createTask(
+        { body: { ...baseBody, type: 'write', name, studentId: 's1' } },
+        res,
+      );
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(EducationTask.insertMany).toHaveBeenCalledTimes(inserts);
+    });
+
+    test('still creates the task when the existing one has other atoms', async () => {
+      LessonPlan.findById.mockResolvedValue({ _id: 'lp1' });
+      UserProfile.findById.mockResolvedValue({ _id: 's1' });
+      EducationTask.find
+        .mockReturnValueOnce(makeChain([{ studentId: 's1', atomIds: [atomA] }]))
+        .mockReturnValue(makeChain([{ _id: 't1' }]));
+      EducationTask.insertMany.mockResolvedValue([{ _id: 't1' }]);
+      const res = mockRes();
+
+      await controller.createTask({ body: { ...baseBody, studentId: 's1' } }, res);
+
+      expect(EducationTask.insertMany).toHaveBeenCalledTimes(1);
+      expect(res.status).toHaveBeenCalledWith(201);
     });
   });
 

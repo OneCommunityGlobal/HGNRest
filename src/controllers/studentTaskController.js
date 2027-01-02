@@ -1,8 +1,47 @@
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
+const StudentTask = require('../models/bmdashboard/studentTask');
+const StudentAtom = require('../models/studentAtom');
 const EducationTask = require('../models/educationTask');
+const UserProfile = require('../models/userProfile');
+const Task = require('../models/task');
+const LessonPlan = require('../models/lessonPlan');
+// Registered here so populate() works regardless of which router loaded first
+require('../models/atom');
+require('../models/subject');
 const { uploadFileToAzureBlobStorage } = require('../utilities/AzureBlobImages');
 const config = require('../config');
+
+// Roles allowed to manage student task assignments
+const STUDENT_TASK_ALLOWED_ROLES = new Set([
+  'Administrator',
+  'Owner',
+  'Educator',
+  'Program Manager',
+]);
+const STUDENT_TASK_STATUSES = new Set(['incomplete', 'in_progress', 'completed', 'graded']);
+
+const hasStudentTaskAccess = (requestor) =>
+  !!requestor?.role && STUDENT_TASK_ALLOWED_ROLES.has(requestor.role);
+
+/**
+ * Record atom progress when a student task is completed. StudentTask.taskId is a Task id,
+ * so resolve the Task's atomId first; tasks without a linked atom have no atom progress.
+ */
+const markLinkedAtomCompleted = async (studentTask, requestor, completedAt) => {
+  const linkedTask = await Task.findById(studentTask.taskId).select('atomId').lean();
+  if (!linkedTask?.atomId) return null;
+
+  return StudentAtom.findOneAndUpdate(
+    { studentId: studentTask.studentId, atomId: linkedTask.atomId },
+    {
+      $set: { status: 'completed', completedAt },
+      // assignedBy is required: on first insert, attribute it to the user completing the task
+      $setOnInsert: { assignedBy: requestor?.requestorId },
+    },
+    { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
+  );
+};
 
 const validateUploadFile = (file) => {
   const MAX_SIZE = 10 * 1024 * 1024;
@@ -77,6 +116,182 @@ const legacyUrlToUpload = (url) => {
 };
 
 const studentTaskController = function () {
+  // Utility function to calculate deadline
+  const calculateDeadline = (assignmentDate, offsetDays = 7) => {
+    const deadline = new Date(assignmentDate);
+    deadline.setDate(deadline.getDate() + offsetDays);
+    return deadline;
+  };
+
+  // Create a new student task
+  const createStudentTask = async (req, res) => {
+    try {
+      const { requestor } = req.body;
+      if (!hasStudentTaskAccess(requestor)) {
+        return res.status(403).json({
+          error: 'Access restricted to admin, owner, educator, or program manager roles.',
+        });
+      }
+
+      const {
+        studentId,
+        taskId,
+        lessonPlanId,
+        subject,
+        colorLevel,
+        activityGroup,
+        teachingStrategy,
+        lifeStrategy,
+        isAutoAssigned,
+        deadlineOffsetDays = 7,
+      } = req.body;
+
+      if (!studentId || !taskId || !lessonPlanId) {
+        return res.status(400).json({
+          error: 'studentId, taskId, and lessonPlanId are required',
+        });
+      }
+
+      const objectIdFields = {
+        studentId,
+        taskId,
+        lessonPlanId,
+        ...(subject && { subject }),
+        ...(activityGroup && { activityGroup }),
+        ...(teachingStrategy && { teachingStrategy }),
+        ...(lifeStrategy && { lifeStrategy }),
+      };
+      const invalidField = Object.keys(objectIdFields).find(
+        (field) => !mongoose.Types.ObjectId.isValid(objectIdFields[field]),
+      );
+      if (invalidField) {
+        return res.status(400).json({ error: `${invalidField} is not a valid id` });
+      }
+
+      if (!Number.isFinite(Number(deadlineOffsetDays))) {
+        return res.status(400).json({ error: 'deadlineOffsetDays must be a number' });
+      }
+
+      const [student, task, lessonPlan] = await Promise.all([
+        UserProfile.findById(studentId).select('_id'),
+        Task.findById(taskId).select('_id'),
+        LessonPlan.findById(lessonPlanId).select('_id'),
+      ]);
+      if (!student) return res.status(404).json({ error: 'studentId does not exist' });
+      if (!task) return res.status(404).json({ error: 'taskId does not exist' });
+      if (!lessonPlan) return res.status(404).json({ error: 'lessonPlanId does not exist' });
+
+      const existingAssignment = await StudentTask.findOne({ studentId, taskId });
+      if (existingAssignment) {
+        return res.status(409).json({ error: 'This task is already assigned to this student' });
+      }
+
+      const assignment = new StudentTask({
+        studentId,
+        taskId,
+        lessonPlanId,
+        subject,
+        colorLevel,
+        activityGroup,
+        teachingStrategy,
+        lifeStrategy,
+        isAutoAssigned,
+        status: 'incomplete',
+        assignment_timestamp: new Date(),
+        deadline: calculateDeadline(new Date(), Number(deadlineOffsetDays)),
+      });
+
+      await assignment.save();
+
+      res.status(201).json({
+        message: 'Task assigned successfully',
+        assignment,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  };
+
+  // Get all student tasks
+  const getAllStudentTasks = async (req, res) => {
+    try {
+      if (!hasStudentTaskAccess(req.body.requestor)) {
+        return res.status(403).json({
+          error: 'Access restricted to admin, owner, educator, or program manager roles.',
+        });
+      }
+
+      const tasks = await StudentTask.find();
+      res.json(tasks);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  };
+
+  // Get tasks for a specific student
+  const getTasksByStudent = async (req, res) => {
+    try {
+      if (!hasStudentTaskAccess(req.body.requestor)) {
+        return res.status(403).json({
+          error: 'Access restricted to admin, owner, educator, or program manager roles.',
+        });
+      }
+
+      const { studentId } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(studentId)) {
+        return res.status(400).json({ error: 'studentId is not a valid id' });
+      }
+
+      const tasks = await StudentTask.find({ studentId });
+      res.json(tasks);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  };
+
+  // Update task status
+  const updateStudentTask = async (req, res) => {
+    try {
+      if (!hasStudentTaskAccess(req.body.requestor)) {
+        return res.status(403).json({
+          error: 'Access restricted to admin, owner, educator, or program manager roles.',
+        });
+      }
+
+      const { id } = req.params;
+      const { status } = req.body;
+
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ error: 'id is not a valid id' });
+      }
+      if (!STUDENT_TASK_STATUSES.has(status)) {
+        return res.status(400).json({
+          error: `status must be one of: ${[...STUDENT_TASK_STATUSES].join(', ')}`,
+        });
+      }
+
+      const isCompleted = status === 'completed';
+      const now = new Date();
+
+      // completedAt is only meaningful for completed tasks; clear it on any other status
+      const task = await StudentTask.findByIdAndUpdate(
+        id,
+        { status, updatedAt: now, completedAt: isCompleted ? now : null },
+        { new: true, runValidators: true },
+      );
+
+      if (!task) return res.status(404).json({ message: 'Task not found' });
+
+      if (isCompleted) {
+        await markLinkedAtomCompleted(task, req.body.requestor, now);
+      }
+
+      res.json({ message: 'Task updated successfully', task });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  };
+
   const groupTasks = (tasks) => {
     const grouped = {};
 
@@ -293,6 +508,57 @@ const studentTaskController = function () {
       return res.status(500).json({
         error: 'Internal server error',
       });
+    }
+  };
+
+  /**
+   * GET /student/tasks/:taskId
+   * Returns one of the requestor's tasks with its lesson plan, atoms and sibling tasks.
+   */
+  const getStudentTaskById = async (req, res) => {
+    try {
+      const { taskId } = req.params;
+      const studentId = req.user?.requestorId;
+
+      if (!studentId || !mongoose.Types.ObjectId.isValid(studentId)) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      if (!mongoose.Types.ObjectId.isValid(taskId)) {
+        return res.status(400).json({ error: 'Invalid Task ID' });
+      }
+
+      const ownerId = mongoose.Types.ObjectId(studentId);
+      const task = await EducationTask.findOne({
+        _id: mongoose.Types.ObjectId(taskId),
+        studentId: ownerId,
+      })
+        .populate('lessonPlanId', 'title theme description')
+        .populate({
+          path: 'atomIds',
+          select: 'name description difficulty subjectId',
+          populate: { path: 'subjectId', select: 'name' },
+        })
+        .lean();
+
+      if (!task) {
+        return res.status(404).json({ error: 'Task not found' });
+      }
+
+      const { lessonPlanId: lessonPlan, atomIds: atoms, ...fields } = task;
+      const lessonPlanTasks = lessonPlan
+        ? await EducationTask.find({ lessonPlanId: lessonPlan._id, studentId: ownerId })
+            .select('name type status dueAt')
+            .sort({ dueAt: 1 })
+            .lean()
+        : [];
+
+      return res.status(200).json({
+        task: { ...fields, lessonPlan, atoms: atoms || [] },
+        lessonPlanTasks,
+      });
+    } catch (error) {
+      console.error('Error fetching student task:', error);
+      return res.status(500).json({ error: 'Internal server error' });
     }
   };
 
@@ -539,7 +805,12 @@ const studentTaskController = function () {
   };
 
   return {
+    createStudentTask,
+    getAllStudentTasks,
+    getTasksByStudent,
+    updateStudentTask,
     getStudentTasks,
+    getStudentTaskById,
     uploadFile,
     getTaskUploads,
     logHours,

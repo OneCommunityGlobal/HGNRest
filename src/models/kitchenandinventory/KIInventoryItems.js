@@ -19,7 +19,23 @@ const KIInventoryItemSchema = new mongoose.Schema({
   location: { type: String, optional: true },
   onsite: { type: Boolean, default: false },
   lastHarvestDate: { type: Date, optional: true, max: Date.now },
-  nextHarvestDate: { type: Date, optional: true, min: Date.now },
+  nextHarvestDate: {
+    type: Date,
+    optional: true,
+    validate: {
+      // Only enforce "not in the past" when nextHarvestDate is actually being
+      // set/changed. A static `min: Date.now` re-checks this path on every
+      // save of the document, so a harvest date that was valid when first
+      // scheduled would start failing unrelated saves (e.g. reordering stock)
+      // once that date passed.
+      validator(value) {
+        if (value === null || value === undefined) return true;
+        if (!this.isNew && !this.isModified('nextHarvestDate')) return true;
+        return value.getTime() >= Date.now();
+      },
+      message: 'nextHarvestDate must not be in the past.',
+    },
+  },
   nextHarvestQuantity: { type: Number, optional: true },
 });
 

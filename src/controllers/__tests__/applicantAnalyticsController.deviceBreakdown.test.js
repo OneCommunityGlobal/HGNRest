@@ -94,20 +94,20 @@ describe('applicantAnalyticsController - getDeviceBreakdown', () => {
     const response = res.json.mock.calls[0][0];
     expect(response.deviceBreakdown).toHaveLength(3);
 
-    const desktop = response.deviceBreakdown.find(d => d.name === 'Desktop');
+    const desktop = response.deviceBreakdown.find((d) => d.name === 'Desktop');
     expect(desktop.sessions).toBe(80);
     expect(desktop.bounceRate).toBe(25);
     expect(desktop.avgEngagementTime).toBe(300);
     expect(desktop.value).toBe(80);
     expect(desktop.previousValue).toBe(60);
 
-    const mobile = response.deviceBreakdown.find(d => d.name === 'Mobile');
+    const mobile = response.deviceBreakdown.find((d) => d.name === 'Mobile');
     expect(mobile.sessions).toBe(20);
     expect(mobile.bounceRate).toBe(75);
     expect(mobile.value).toBe(20);
     expect(mobile.previousValue).toBe(0);
 
-    const tablet = response.deviceBreakdown.find(d => d.name === 'Tablet');
+    const tablet = response.deviceBreakdown.find((d) => d.name === 'Tablet');
     expect(tablet.sessions).toBe(0);
     expect(tablet.bounceRate).toBe(0);
     expect(tablet.previousValue).toBe(40);
@@ -122,7 +122,7 @@ describe('applicantAnalyticsController - getDeviceBreakdown', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     const response = res.json.mock.calls[0][0];
     expect(response.deviceBreakdown).toHaveLength(3);
-    response.deviceBreakdown.forEach(device => {
+    response.deviceBreakdown.forEach((device) => {
       expect(device.sessions).toBe(0);
       expect(device.bounceRate).toBe(0);
       expect(device.value).toBe(0);

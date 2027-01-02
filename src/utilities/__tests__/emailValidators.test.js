@@ -51,6 +51,7 @@ describe('getEmailDomainError', () => {
     const huge = `a@${'.'.repeat(1000000)}@`;
     const started = Date.now();
     expect(getEmailDomainError(huge)).toBe('Please enter a valid email address.');
-    expect(Date.now() - started).toBeLessThan(50);
+    // Takes about 1 ms here and minutes if the format check runs first, so 1 s is safe on a busy CI machine
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });
