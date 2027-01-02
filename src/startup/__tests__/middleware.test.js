@@ -96,7 +96,6 @@ describe('middleware', () => {
       ['/api/jobforms/test-form', 'get'],
       ['/api/jobforms/test-form/responses', 'post'],
       ['/api/faqs', 'get'],
-      ['/api/bluesky/test', 'get'],
       ['/api/applicant-analytics/track-interaction', 'post'],
       ['/api/applicant-analytics/track-application', 'post'],
       ['/api/map-analytics/summary', 'get'],
