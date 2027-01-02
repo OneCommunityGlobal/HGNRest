@@ -4,7 +4,7 @@ const mongoose = require('mongoose');
 const { Schema } = mongoose; // This line was likely causing an error before
 
 const promotionEligibilitySchema = new Schema({
-  reviewerId: { type: Schema.Types.ObjectId, ref: 'userProfiles', required: true },
+  reviewerId: { type: Schema.Types.ObjectId, ref: 'userProfiles', required: true, unique: true },
   reviewerName: { type: String, required: true },
   pledgedHours: { type: Number, required: true },
   requiredPRs: { type: Number, required: true },
@@ -19,6 +19,10 @@ const promotionEligibilitySchema = new Schema({
   // Joined a week ago or less, which is the spec's split between the table's
   // "New Members" and "Existing Members" sections.
   isNewMember: { type: Boolean, required: true },
+
+  // Qualifying PR reviews completed in the current week, alongside whether
+  // that count meets `prsNeeded` for the current period.
+  currentWeekReviews: { type: Number, default: 0 },
 
   // Whether the requirement is met for the current week. Not a synonym for
   // being eligible to promote, which is `remainingWeeks === 0`.

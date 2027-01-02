@@ -51,6 +51,14 @@ module.exports = function (app) {
       next();
       return;
     }
+    // Skip the global HGN JWT check here ONLY because every route under /api/lbdashboard/admin
+    // must be guarded by requireLBAdmin (mounted with router.use('/admin', requireLBAdmin) in
+    // routes/lbdashboard/lbdashboardRoutes.js), which verifies the token and admin role itself.
+    // Never mount an /api/lbdashboard/admin route outside that router.
+    if (req.path.startsWith('/api/lbdashboard/admin')) {
+      next();
+      return;
+    }
     if (req.originalUrl === '/api/production-identity/public-verify' && req.method === 'POST') {
       next();
       return;
@@ -83,6 +91,25 @@ module.exports = function (app) {
       return;
     }
     if (req.originalUrl.startsWith('/api/jobs') && req.method === 'GET') {
+      next();
+      return;
+    }
+
+    const pathOnly = req.originalUrl.split('?')[0];
+
+    // Public job-application apply flow (no login):
+    // - GET form schemas so anonymous applicants can render the form
+    // - POST responses so anyone can submit an application
+    // NOT public: GET /api/jobforms/:formId/responses (applicant PII — JWT + manageJobForms)
+    if (
+      req.method === 'GET' &&
+      (pathOnly === '/api/jobforms/all' || /^\/api\/jobforms\/[^/]+$/.test(pathOnly))
+    ) {
+      next();
+      return;
+    }
+
+    if (pathOnly.match(/^\/api\/jobforms\/[^/]+\/responses$/) && req.method === 'POST') {
       next();
       return;
     }
@@ -140,6 +167,12 @@ module.exports = function (app) {
       return next(); // Allow PayPal requests through
     }
 
+    // Public server time endpoint
+    if (req.originalUrl === '/api/servertime' && req.method === 'GET') {
+      next();
+      return;
+    }
+
     //  HEADER EXTRACTION
     const authHeader = req.header('Authorization');
     const payload = jwtVerificationLogic(authHeader, res);
@@ -157,9 +190,11 @@ module.exports = function (app) {
 
     req.user = requestor;
 
-    if (req.body) {
-      req.body.requestor = requestor;
+    // Always attach requestor so GET handlers (e.g. viewing applications) can authorize
+    if (!req.body) {
+      req.body = {};
     }
+    req.body.requestor = requestor;
 
     return next();
   });

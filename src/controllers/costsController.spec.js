@@ -8,7 +8,6 @@ const mockCache = {
 
 jest.mock('../models/costs', () => {
   const mock = jest.fn();
-  mock.aggregate = jest.fn();
   mock.findById = jest.fn();
   mock.deleteOne = jest.fn();
   mock.find = jest.fn();
@@ -30,12 +29,22 @@ jest.mock('../startup/logger', () => ({
 }));
 jest.mock('../services/bmdashboard/costAggregationService', () => ({
   runCostAggregation: jest.fn(),
+  getLaborAndEquipmentCosts: jest.fn(),
+}));
+jest.mock('../services/bmdashboard/materialPurchaseCostService', () => ({
+  getMaterialPurchaseCostByProject: jest.fn().mockResolvedValue([]),
 }));
 
 const Cost = require('../models/costs');
 const BuildingProject = require('../models/bmdashboard/buildingProject');
 const logger = require('../startup/logger');
-const { runCostAggregation } = require('../services/bmdashboard/costAggregationService');
+const {
+  runCostAggregation,
+  getLaborAndEquipmentCosts,
+} = require('../services/bmdashboard/costAggregationService');
+const {
+  getMaterialPurchaseCostByProject,
+} = require('../services/bmdashboard/materialPurchaseCostService');
 const costsController = require('./costsController');
 
 const cache = mockCache;
@@ -107,9 +116,9 @@ async function expectError(method, overrides, status, body) {
   expectStatusAndJson(res, status, body);
 }
 
-function setupBreakdownNoCache(aggregateResult = []) {
+function setupBreakdownNoCache(costRows = []) {
   cache.hasCache.mockReturnValue(false);
-  Cost.aggregate = jest.fn().mockResolvedValue(aggregateResult);
+  getLaborAndEquipmentCosts.mockResolvedValue(costRows);
 }
 
 describe('costsController', () => {
@@ -174,7 +183,10 @@ describe('costsController', () => {
     test('A.7 — returns 200 with "All Projects" when no projectId, no detail', async () => {
       setupBreakdownNoCache([
         { category: 'Total Cost of Labor', amount: 500 },
-        { category: 'Total Cost of Materials', amount: 300 },
+      ]);
+      // Materials comes from approved purchases
+      getMaterialPurchaseCostByProject.mockResolvedValueOnce([
+        { project: VALID_OID, totalCost: 300 },
       ]);
       const { res } = await callController(controller.getCostBreakdown, { query: {} });
       expect(res.status).toHaveBeenCalledWith(200);
@@ -198,9 +210,22 @@ describe('costsController', () => {
     test('A.9 — returns 200 with projectBreakdown when categoryDetail=true', async () => {
       setupBreakdownNoCache([
         {
-          _id: { category: 'Total Cost of Labor', projectId: VALID_OID },
-          amount: 500,
+          category: 'Total Cost of Labor',
+          projectId: VALID_OID,
           projectName: 'Project A',
+          amount: 100,
+        },
+        {
+          category: 'Total Cost of Labor',
+          projectId: VALID_OID_2,
+          projectName: 'Project B',
+          amount: 300,
+        },
+        {
+          category: 'Total Cost of Labor',
+          projectId: VALID_OID,
+          projectName: 'Project A',
+          amount: 400,
         },
       ]);
       const { res } = await callController(controller.getCostBreakdown, {
@@ -209,14 +234,16 @@ describe('costsController', () => {
       expect(res.status).toHaveBeenCalledWith(200);
       const response = res.json.mock.calls[0][0];
       const laborEntry = response.breakdown.find((b) => b.category === 'Total Cost of Labor');
-      expect(laborEntry).toBeDefined();
-      expect(laborEntry.projectBreakdown).toBeDefined();
-      expect(laborEntry.projectBreakdown.length).toBeGreaterThanOrEqual(1);
+      expect(laborEntry.amount).toBe(800);
+      expect(laborEntry.projectBreakdown).toEqual([
+        { projectId: VALID_OID, projectName: 'Project A', amount: 500, percentage: 62.5 },
+        { projectId: VALID_OID_2, projectName: 'Project B', amount: 300, percentage: 37.5 },
+      ]);
     });
 
     test('A.10 — returns 500 when aggregation throws', async () => {
       setupBreakdownNoCache();
-      Cost.aggregate = jest.fn().mockRejectedValue(new Error('DB error'));
+      getLaborAndEquipmentCosts.mockRejectedValue(new Error('DB error'));
       await expectError(controller.getCostBreakdown, { query: {} }, 500, {
         error: 'Failed to fetch cost breakdown',
       });
@@ -254,19 +281,33 @@ describe('costsController', () => {
       });
     });
 
-    test('A.extra — detailed aggregation row with unknown category is skipped', async () => {
-      setupBreakdownNoCache([
-        {
-          _id: { category: 'Unknown Category', projectId: VALID_OID },
-          amount: 100,
-          projectName: 'X',
-        },
+    test('A.extra — Materials detail lists each project from approved purchases', async () => {
+      setupBreakdownNoCache([]);
+      getMaterialPurchaseCostByProject.mockResolvedValueOnce([
+        { project: VALID_OID, totalCost: 300 },
+        { project: VALID_OID_2, totalCost: 100 },
       ]);
+      BuildingProject.find.mockReturnValueOnce({
+        select: () => ({
+          lean: () =>
+            Promise.resolve([
+              { _id: VALID_OID, name: 'Project Alpha' },
+              { _id: VALID_OID_2, name: 'Project Beta' },
+            ]),
+        }),
+      });
       const { res } = await callController(controller.getCostBreakdown, {
         query: { categoryDetail: 'true' },
       });
       expect(res.status).toHaveBeenCalledWith(200);
-      expect(res.json.mock.calls[0][0].totalCost).toBe(0);
+      const materials = res.json.mock.calls[0][0].breakdown.find(
+        (b) => b.category === 'Total Cost of Materials',
+      );
+      expect(materials.amount).toBe(400);
+      expect(materials.projectBreakdown).toEqual([
+        { projectId: VALID_OID, projectName: 'Project Alpha', amount: 300, percentage: 75 },
+        { projectId: VALID_OID_2, projectName: 'Project Beta', amount: 100, percentage: 25 },
+      ]);
     });
 
     test('A.extra — project findById returns null uses All Projects for label', async () => {

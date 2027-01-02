@@ -22,6 +22,11 @@ To test this backend PR you need to checkout the #XXX frontend PR.
 5. go to dashboard→ Tasks→ task→…
 6. verify function “A” (feel free to include screenshot here)
 
+## Tests:
+- [ ] Added or updated unit tests for the changed controllers/helpers/services (new files need tests to pass CI)
+- [ ] `npm test` passes locally
+- [ ] Checked the "Unit Tests and Coverage" summary on this PR for the coverage of the changed files
+
 ## Screenshots or videos of changes:
 
 ## Note:

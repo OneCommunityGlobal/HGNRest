@@ -1,6 +1,7 @@
 /* eslint-disable no-restricted-syntax */
 /* eslint-disable radix */
 const mongoose = require('mongoose');
+const moment = require('moment-timezone');
 const WBS = require('../models/wbs');
 const Project = require('../models/project');
 const UserProfile = require('../models/userProfile');
@@ -16,18 +17,23 @@ const taskController = function (Task) {
   const canSeeTaskExtensionCount = async (requestor) =>
     await hasPermission(requestor, 'seeNumberOfTimesTimeAdded');
 
-  const removeTaskExtensionCounts = (value) => {
+  const stripDeadlineCounts = (value) => {
     if (Array.isArray(value)) {
-      value.forEach(removeTaskExtensionCounts);
-      return value;
+      value.forEach(stripDeadlineCounts);
+    } else if (value && typeof value === 'object') {
+      delete value.deadlineCount;
+      Object.values(value).forEach(stripDeadlineCounts);
     }
-    if (value && typeof value === 'object') {
-      if (Object.prototype.hasOwnProperty.call(value, 'deadlineCount')) {
-        delete value.deadlineCount;
-      }
-      Object.values(value).forEach(removeTaskExtensionCounts);
-    }
-    return value;
+  };
+
+  // Returns a plain copy without deadlineCount. Mongoose documents point back at their
+  // parents, so walking them directly recursed forever (400 on every volunteer dashboard);
+  // the JSON copy is what res.send would serialize anyway and has no cycles.
+  const removeTaskExtensionCounts = (value) => {
+    if (value === undefined || value === null) return value;
+    const plain = JSON.parse(JSON.stringify(value));
+    stripDeadlineCounts(plain);
+    return plain;
   };
   const getTasks = async (req, res) => {
     const { level } = req.params;
@@ -551,16 +557,13 @@ const taskController = function (Task) {
       });
 
       const saveTask = _task.save();
-      const saveWbs = WBS.findById(wbsId).then((currentwbs) => {
-        currentwbs.modifiedDatetime = Date.now();
-        return currentwbs.save();
-      });
-      const saveProject = (async () => {
-        const currentwbs = await WBS.findById(wbsId);
-        const currentProject = await Project.findById(currentwbs.projectId);
-        currentProject.modifiedDatetime = Date.now();
-        return currentProject.save();
-      })();
+      const currentWbs = await WBS.findById(wbsId);
+      currentWbs.modifiedDatetime = Date.now();
+      const saveWbs = currentWbs.save();
+
+      const currentProject = await Project.findById(currentWbs.projectId);
+      currentProject.modifiedDatetime = Date.now();
+      const saveProject = currentProject.save();
 
       Promise.all([saveTask, saveWbs, saveProject])
         .then(async ([savedTask]) => {
@@ -795,6 +798,36 @@ const taskController = function (Task) {
     });
   };
 
+  // Only increases count: lowering the estimate is not extra time granted on the task.
+  const estimatedHoursIncreased = (oldTask, body) => {
+    if (!oldTask || body.estimatedHours === undefined || body.estimatedHours === null) {
+      return false;
+    }
+    const next = Number(body.estimatedHours);
+    return Number.isFinite(next) && next > Number(oldTask.estimatedHours || 0);
+  };
+
+  // Jae 12/07: extra hours mean more work is coming, so a check mark (done) goes back to green.
+  // The new progress is the green box's baseline for the next 50/75/90/100% threshold.
+  const reopenDoneFollowUps = async (taskId, updatedTask) => {
+    try {
+      const task = updatedTask?.toObject?.() ?? updatedTask ?? {};
+      const progress = Number(((task.hoursLogged / task.estimatedHours) * 100).toFixed(2)) || 0;
+      await followUp.updateMany(
+        { taskId, markedComplete: true },
+        {
+          $set: {
+            markedComplete: false,
+            acknowledgedPercentage: null,
+            followUpPercentageDeadline: progress,
+          },
+        },
+      );
+    } catch (err) {
+      logger.logException(err);
+    }
+  };
+
   const updateTask = async (req, res) => {
     if (
       !(await hasPermission(req.body.requestor, 'updateTask')) &&
@@ -898,11 +931,16 @@ const taskController = function (Task) {
         delete req.body.createdBy;
       }
 
-      Task.findOneAndUpdate(
-        { _id: taskId },
-        { ...req.body, modifiedDatetime: Date.now() },
-        { new: true, runValidators: true },
-      )
+      // deadlineCount is the "times estimated hours changed" number on Dashboard > Tasks
+      // (seeNumberOfTimesTimeAdded). The server owns it; clients cannot set it directly.
+      delete req.body.deadlineCount;
+      const taskUpdate = { ...req.body, modifiedDatetime: Date.now() };
+      if (estimatedHoursIncreased(oldTask, req.body)) {
+        // Not $inc: some stored tasks have deadlineCount: null, and $inc on null fails.
+        taskUpdate.deadlineCount = (Number(oldTask.deadlineCount) || 0) + 1;
+      }
+
+      Task.findOneAndUpdate({ _id: taskId }, taskUpdate, { new: true, runValidators: true })
         .then(async (updatedTask) => {
           // Ensure WBS and Project modifiedDatetime are updated and awaited so tests observe the calls
           try {
@@ -926,6 +964,10 @@ const taskController = function (Task) {
             }
           } catch (err) {
             logger.logException(err);
+          }
+
+          if (estimatedHoursIncreased(oldTask, req.body)) {
+            await reopenDoneFollowUps(taskId, updatedTask);
           }
 
           console.log('DEBUG: logging check', {
@@ -1095,9 +1137,8 @@ const taskController = function (Task) {
       });
 
       const canSeeCount = await canSeeTaskExtensionCount(req.body.requestor);
-      if (!canSeeCount) removeTaskExtensionCounts(task);
 
-      return res.status(200).send(task);
+      return res.status(200).send(canSeeCount ? task : removeTaskExtensionCounts(task));
     } catch (error) {
       return res.status(500).send({ error: 'Internal Server Error', details: error.message });
     }
@@ -1327,6 +1368,7 @@ const taskController = function (Task) {
         currentProject.save(),
         Task.findOneAndUpdate({ _id: taskId }, { ...req.body, modifiedDatetime }),
       ]);
+
       return res.status(201).send();
     } catch (error) {
       return res.status(404).send(error);
@@ -1465,8 +1507,8 @@ const taskController = function (Task) {
   const getTaskChangeLogs = async (req, res) => {
     try {
       const { taskId } = req.params;
-      const page = parseInt(req.query.page, 10) || 1;
-      const limit = parseInt(req.query.limit, 10) || 50;
+      const page = Number.parseInt(req.query.page, 10) || 1;
+      const limit = Number.parseInt(req.query.limit, 10) || 50;
       const skip = (page - 1) * limit;
 
       const changeLogs = await TaskChangeLog.find({ taskId })
@@ -1493,12 +1535,57 @@ const taskController = function (Task) {
     }
   };
 
+  const getResolvedTasks = async (req, res) => {
+    try {
+      const page = Number.parseInt(req.query.page, 10) || 1;
+      const limit = Number.parseInt(req.query.limit, 10) || 50;
+      const skip = (page - 1) * limit;
+
+      const changeLogs = await TaskChangeLog.find({
+        changeType: 'status_change',
+        newValue: { $in: ['Complete', 'Resolved', 'Closed'] },
+      })
+        .sort({ timestamp: -1 })
+        .skip(skip)
+        .limit(limit)
+        .populate({
+          path: 'taskId',
+          select: 'taskName num resources projectId',
+          populate: {
+            path: 'resources.userID',
+            model: 'userProfile',
+            select: 'email',
+          },
+        })
+        .populate('userId', 'firstName lastName email')
+        .lean();
+
+      const total = await TaskChangeLog.countDocuments({
+        changeType: 'status_change',
+        newValue: { $in: ['Complete', 'Resolved', 'Closed'] },
+      });
+
+      res.status(200).json({
+        tasks: changeLogs,
+        pagination: {
+          page,
+          limit,
+          total,
+          pages: Math.ceil(total / limit),
+        },
+      });
+    } catch (error) {
+      console.error('Error fetching resolved tasks:', error);
+      res.status(500).json({ error: error.message });
+    }
+  };
+
   // New endpoint to get change logs for a user across all tasks
   const getUserTaskChangeLogs = async (req, res) => {
     try {
       const { userId } = req.params;
-      const page = parseInt(req.query.page, 10) || 1;
-      const limit = parseInt(req.query.limit, 10) || 50;
+      const page = Number.parseInt(req.query.page, 10) || 1;
+      const limit = Number.parseInt(req.query.limit, 10) || 50;
       const skip = (page - 1) * limit;
 
       const changeLogs = await TaskChangeLog.find({ userId })
@@ -1538,6 +1625,35 @@ const taskController = function (Task) {
     }
   };
 
+  // Deadline Administration > "Extensions Granted This Week". An extension is one increase of a
+  // task's estimated hours, read from the change log. The week is Sunday to Saturday, Pacific Time.
+  const getExtensionsThisWeek = async (req, res) => {
+    try {
+      const { requestor } = req.body;
+      const canView =
+        ['Administrator', 'Owner', 'Core Team'].includes(requestor?.role) ||
+        (await hasPermission(requestor, 'viewAndInteractWithTaskDeadlinesBoxes'));
+      if (!canView) {
+        return res.status(403).send({ error: 'You are not authorized to view task extensions.' });
+      }
+
+      const now = moment().tz('America/Los_Angeles');
+      const weekStart = now.clone().startOf('week').toDate();
+      const weekEnd = now.clone().endOf('week').toDate();
+      const count = await TaskChangeLog.countDocuments({
+        changeType: 'hours_change',
+        field: 'estimatedHours',
+        timestamp: { $gte: weekStart, $lte: weekEnd },
+        $expr: { $gt: ['$newValue', '$oldValue'] },
+      });
+
+      return res.status(200).send({ count, weekStart, weekEnd });
+    } catch (error) {
+      logger.logException(error);
+      return res.status(500).send({ error: 'Could not count task extensions.' });
+    }
+  };
+
   return {
     postTask,
     getTasks,
@@ -1560,7 +1676,9 @@ const taskController = function (Task) {
     fixTaskOverrides,
     getTaskChangeLogs,
     getUserTaskChangeLogs,
+    getResolvedTasks,
     replicateTasks,
+    getExtensionsThisWeek,
   };
 };
 

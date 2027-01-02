@@ -7,6 +7,21 @@
 const mongoose = require('mongoose');
 
 const bmToolController = (BuildingTool, ToolType) => {
+  // Condition chosen in Add Tool for this tool type, if it's a valid tool item condition.
+  // A failed lookup never blocks the purchase; the item then keeps the model default.
+  const getToolTypeCondition = async (toolId) => {
+    try {
+      const toolType = await ToolType.findById(toolId);
+      const allowed = BuildingTool.schema?.path('condition')?.enumValues || [];
+      // The Add Tool form sends lowercase values (new, used); save the model's spelling (New, Used)
+      const saved =
+        typeof toolType?.condition === 'string' ? toolType.condition.toLowerCase() : undefined;
+      return allowed.find((value) => value.toLowerCase() === saved);
+    } catch {
+      return undefined;
+    }
+  };
+
   const fetchAllTools = (req, res) => {
     const populateFields = [
       {
@@ -125,6 +140,8 @@ const bmToolController = (BuildingTool, ToolType) => {
     } = req.body;
     try {
       const newPurchaseRecord = {
+        // Record when the request was submitted (not the schema's default).
+        date: new Date(),
         quantity,
         priority,
         estUsageTime,
@@ -139,6 +156,10 @@ const bmToolController = (BuildingTool, ToolType) => {
           project: projectId,
           purchaseRecord: [newPurchaseRecord],
         };
+        // Keep the condition chosen in Add Tool (it was saved on the tool type but not
+        // copied, so every new tool item got the model default "Like New").
+        const condition = await getToolTypeCondition(toolId);
+        if (condition) newDoc.condition = condition;
 
         // eslint-disable-next-line no-await-in-loop
         BuildingTool.create(newDoc)
@@ -157,6 +178,82 @@ const bmToolController = (BuildingTool, ToolType) => {
         .catch((error) => res.status(500).send(error));
     } catch (error) {
       res.status(500).send(error);
+    }
+  };
+
+  const bmUpdateToolPurchaseStatus = async function (req, res) {
+    const { purchaseId, status, quantity } = req.body;
+
+    if (!purchaseId || !mongoose.Types.ObjectId.isValid(purchaseId)) {
+      return res.status(400).send('Invalid purchase ID format.');
+    }
+
+    if (!['Approved', 'Rejected'].includes(status)) {
+      return res.status(400).send('A valid status (Approved/Rejected) is required.');
+    }
+
+    if (status === 'Approved' && (quantity === null || quantity === undefined || quantity <= 0)) {
+      return res.status(400).send('A positive quantity is required when approving a purchase.');
+    }
+
+    const requestorRole = req.user?.role;
+    if (!['Owner', 'Administrator'].includes(requestorRole)) {
+      return res.status(403).send('You are not authorized to approve or reject purchases.');
+    }
+
+    try {
+      const purchaseObjectId = new mongoose.Types.ObjectId(purchaseId);
+      const tool = await BuildingTool.findOne({ 'purchaseRecord._id': purchaseObjectId });
+
+      if (!tool) {
+        return res.status(404).send('Purchase not found.');
+      }
+
+      const purchaseRecord = tool.purchaseRecord.find(
+        (record) => record._id.toString() === purchaseId,
+      );
+
+      if (!purchaseRecord) {
+        return res.status(404).send('Purchase record not found.');
+      }
+
+      if (purchaseRecord.status !== 'Pending') {
+        return res
+          .status(400)
+          .send(
+            `Purchase status can only be updated from 'Pending'. Current status is '${purchaseRecord.status}'.`,
+          );
+      }
+
+      const setUpdates = { 'purchaseRecord.$.status': status };
+      if (status === 'Approved') {
+        setUpdates.purchaseStatus = 'Purchased';
+      }
+
+      const updatedTool = await BuildingTool.findOneAndUpdate(
+        {
+          purchaseRecord: {
+            $elemMatch: {
+              _id: purchaseObjectId,
+              status: 'Pending',
+            },
+          },
+        },
+        { $set: setUpdates },
+        { new: true },
+      );
+
+      if (!updatedTool) {
+        return res
+          .status(400)
+          .send(
+            "Purchase status can only be updated from 'Pending'. The record may have already been updated.",
+          );
+      }
+
+      return res.status(200).send(`Purchase ${status.toLowerCase()} successfully`);
+    } catch (error) {
+      return res.status(500).send(error);
     }
   };
 
@@ -328,6 +425,7 @@ const bmToolController = (BuildingTool, ToolType) => {
     fetchAllTools,
     fetchSingleTool,
     bmPurchaseTools,
+    bmUpdateToolPurchaseStatus,
     bmLogTools,
     updateToolById,
   };

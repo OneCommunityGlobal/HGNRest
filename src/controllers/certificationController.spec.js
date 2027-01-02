@@ -289,6 +289,22 @@ describe('certificationController', () => {
       },
     );
 
+    it('clears the certification description when explicitly emptied', async () => {
+      EducatorCertification.findOne.mockResolvedValue({
+        save: jest.fn(),
+        populate: jest.fn().mockReturnThis(),
+        execPopulate: jest.fn(),
+      });
+      const cert = { description: 'Old description', save: jest.fn() };
+      Certification.findById.mockResolvedValue(cert);
+
+      const res = await edit({ description: '' });
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(cert.description).toBe('');
+      expect(cert.save).toHaveBeenCalledTimes(1);
+    });
+
     it('does not create or change a certification for an unmatched edit', async () => {
       EducatorCertification.findOne.mockResolvedValue(null);
       const res = await edit({ description: 'Changed' });

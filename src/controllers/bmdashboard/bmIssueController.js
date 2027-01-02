@@ -1,6 +1,5 @@
 const { ObjectId } = require('mongoose').Types;
 const { endOfDay } = require('date-fns');
-const BuildingProject = require('../../models/bmdashboard/buildingProject');
 const logger = require('../../startup/logger');
 const { getUniqueProjectsWithNames } = require('../../utilities/bmProjectAggregation');
 
@@ -10,44 +9,25 @@ const VALID_ISSUE_TYPES = ['Safety', 'Labor', 'Weather', 'Other', 'METs quality 
 
 const MIN_YEAR = 1000;
 const MAX_YEAR = 9999;
-
-const MAX_ISSUE_TITLE_LENGTH = 50;
-const MAX_ISSUE_TEXT_LENGTH = 500;
-const MAX_IMAGE_URL_LENGTH = 2048;
-const MAX_PERSON_FIELD_LENGTH = 200;
-
-const toSanitizedStringArray = (value, maxLen) => {
-  if (!Array.isArray(value) || value.length === 0) return null;
-  const out = value
-    .filter((item) => item !== null && item !== undefined)
-    .map((item) => String(item).slice(0, maxLen));
-  return out.length > 0 ? out : null;
-};
+const DEC_MONTH_INDEX = 11;
+const DEC_LAST_DAY = 31;
+const END_OF_DAY_HOUR = 23;
+const END_OF_DAY_MINUTE = 59;
+const END_OF_DAY_SECOND = 59;
+const END_OF_DAY_MS = 999;
+const MS_PER_DAY = 86400000;
+const TOP_ISSUES_LIMIT = 5;
 
 const buildOpenOrClosedAfter = (start) => [{ status: 'open' }, { closedDate: { $gte: start } }];
 
-const getProjectFilterIds = (projectsParam) =>
-  projectsParam ? projectsParam.split(',').map((id) => id.trim()) : [];
-
-const filterProjectIdsByDates = async (datesParam, currentProjectIds) => {
-  if (!datesParam) {
-    return currentProjectIds;
+// End of the selected day. A plain 'YYYY-MM-DD' is treated as that calendar day in UTC,
+// so the whole day is included regardless of the server's local time zone.
+const ISO_DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const endOfSelectedDay = (value) => {
+  if (typeof value === 'string' && ISO_DATE_ONLY_REGEX.test(value)) {
+    return new Date(`${value}T23:59:59.999Z`);
   }
-
-  const [start, end] = datesParam.split(',').map((d) => d.trim());
-  const matchingProjects = await BuildingProject.find({
-    dateCreated: { $gte: new Date(start), $lte: new Date(end) },
-    isActive: true,
-  })
-    .select('_id')
-    .lean();
-
-  const dateIds = matchingProjects.map((p) => p._id.toString());
-  if (currentProjectIds.length === 0) {
-    return dateIds;
-  }
-
-  return currentProjectIds.filter((id) => dateIds.includes(id));
+  return endOfDay(new Date(value));
 };
 
 const omitUndefined = (obj) =>
@@ -71,9 +51,11 @@ const buildBuildingIssuePayload = (body = {}) => ({
   issueTitle: body.issueTitle,
   issueText: body.issueText,
   issueType: body.issueType,
+  issueConsequences: body.issueConsequences,
   imageUrl: body.imageUrl,
   projectId: body.projectId,
-  status: body.status,
+  status: body.status ?? (body.issueResolved === true ? 'closed' : undefined),
+  closedDate: body.status === 'closed' || body.issueResolved === true ? new Date() : undefined,
   tag: body.tag,
 });
 
@@ -211,6 +193,46 @@ function validatePostBody(body) {
   return null;
 }
 
+function buildIssueFilterQuery(reqQuery, dateField, baseQuery) {
+  const { projectIds, projects, endDate, dates } = reqQuery;
+  const query = { ...baseQuery };
+  const rawProjects = projectIds || projects;
+
+  if (rawProjects) {
+    const ids = rawProjects
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    if (ids.length > 0) query.projectId = { $in: ids };
+  }
+
+  const parsedEnd = dates ? dates.split(',').map((d) => d.trim())[1] : endDate;
+
+  if (parsedEnd) {
+    const end = endOfSelectedDay(parsedEnd);
+    if (Number.isNaN(end.getTime())) {
+      const err = new Error('Invalid date format.');
+      err.statusCode = 400;
+      throw err;
+    }
+    query[dateField] = { $lte: end };
+  }
+
+  return query;
+}
+
+const extractFirstNonEmptyString = (val) => {
+  const raw = Array.isArray(val) ? val[0] : val;
+  return typeof raw === 'string' ? raw.trim() : '';
+};
+
+const resolveIssueTitle = (issue) =>
+  extractFirstNonEmptyString(issue.issueTitle) ||
+  extractFirstNonEmptyString(issue.description) ||
+  extractFirstNonEmptyString(issue.issueText) ||
+  'Untitled';
+
+/* eslint-disable-next-line max-lines-per-function */
 const bmIssueController = function (BuildingIssue, injuryIssue) {
   /* -------------------- GET ALL ISSUES -------------------- */
   const bmGetIssue = async (req, res) => {
@@ -334,7 +356,17 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
           return res.status(400).json({ error: 'Invalid year. Must be a 4-digit integer.' });
         }
         const startOfYear = new Date(Date.UTC(yearNum, 0, 1));
-        const endOfYear = new Date(Date.UTC(yearNum, 11, 31, 23, 59, 59, 999));
+        const endOfYear = new Date(
+          Date.UTC(
+            yearNum,
+            DEC_MONTH_INDEX,
+            DEC_LAST_DAY,
+            END_OF_DAY_HOUR,
+            END_OF_DAY_MINUTE,
+            END_OF_DAY_SECOND,
+            END_OF_DAY_MS,
+          ),
+        );
         match.issueDate = { $gte: startOfYear, $lte: endOfYear };
       }
 
@@ -382,7 +414,21 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
 
   const bmGetInjuryIssue = async (req, res) => {
     try {
-      const issues = await injuryIssue.find().populate('assignedTo', 'firstName lastName _id');
+      const [injuries, buildingIssues] = await Promise.all([
+        injuryIssue.find().populate('assignedTo', 'firstName lastName _id').lean(),
+        BuildingIssue.find().lean(),
+      ]);
+      const issues = [
+        ...injuries,
+        ...buildingIssues.map((issue) => ({
+          ...issue,
+          name: issue.issueTitle?.[0] || issue.issueText?.[0] || issue.issueType,
+          openDate: issue.issueDate,
+          category: issue.issueType,
+        })),
+      ].sort(
+        (a, b) => new Date(b.createdDate || b.openDate) - new Date(a.createdDate || a.openDate),
+      );
       return res.status(200).json(issues);
     } catch (err) {
       return res.status(500).json({ error: err.message });
@@ -392,7 +438,8 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
   const bmDeleteInjuryIssue = async (req, res) => {
     try {
       const { id } = req.params;
-      const deleted = await injuryIssue.findByIdAndDelete(id);
+      const deleted =
+        (await injuryIssue.findByIdAndDelete(id)) || (await BuildingIssue.findByIdAndDelete(id));
       if (!deleted) {
         return res.status(404).json({ message: 'Issue not found' });
       }
@@ -403,22 +450,38 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
   };
 
   const bmRenameInjuryIssue = async (req, res) => {
+    const MAX_ISSUE_TITLE_LENGTH = 50;
     try {
       const { id } = req.params;
       const { newName } = req.body;
       if (!newName) {
         return res.status(400).json({ message: 'newName is required' });
       }
-      const updated = await injuryIssue.findByIdAndUpdate(
+      const updatedInjury = await injuryIssue.findByIdAndUpdate(
         id,
         { name: newName },
         { new: true, runValidators: true },
       );
+      if (!updatedInjury && newName.length > MAX_ISSUE_TITLE_LENGTH) {
+        return res
+          .status(400)
+          .json({ message: `Issue name must be ${MAX_ISSUE_TITLE_LENGTH} characters or fewer` });
+      }
+      const updated =
+        updatedInjury ||
+        (await BuildingIssue.findByIdAndUpdate(
+          id,
+          { issueTitle: [newName] },
+          { new: true, runValidators: true },
+        ));
       if (!updated) {
         return res.status(404).json({ message: 'Issue not found' });
       }
       return res.status(200).json({ message: 'Renamed successfully', updated });
     } catch (err) {
+      if (err.name === 'ValidationError') {
+        return res.status(400).json({ message: err.message });
+      }
       return res.status(500).json({ error: err.message });
     }
   };
@@ -428,7 +491,18 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
       const { id } = req.params;
       const original = await injuryIssue.findById(id).lean();
       if (!original) {
-        return res.status(404).json({ message: 'Issue not found' });
+        const building = await BuildingIssue.findById(id).lean();
+        if (!building) {
+          return res.status(404).json({ message: 'Issue not found' });
+        }
+        const { _id, __v, ...fields } = building;
+        const title = building.issueTitle?.[0] || building.issueType;
+        const copy = await BuildingIssue.create({
+          ...fields,
+          issueTitle: [`${title.slice(0, 43)} (Copy)`],
+          createdDate: new Date(),
+        });
+        return res.status(201).json({ message: 'Copied successfully', copy });
       }
 
       const copyData = {
@@ -450,38 +524,28 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
   /* -------------------- LONGEST OPEN ISSUES -------------------- */
   const getLongestOpenIssues = async (req, res) => {
     try {
-      const { projectIds, startDate, endDate } = req.query;
-      const query = { status: 'open' };
-
-      if (projectIds) {
-        const ids = projectIds
-          .split(',')
-          .map((id) => id.trim())
-          .filter(Boolean);
-        if (ids.length > 0) query.projectId = { $in: ids };
-      }
-
-      if (startDate || endDate) {
-        query.issueDate = {};
-        if (startDate) query.issueDate.$gte = new Date(startDate);
-        if (endDate) query.issueDate.$lte = new Date(endDate);
-      }
-
+      const query = buildIssueFilterQuery(req.query, 'issueDate', { status: 'open' });
       const today = new Date();
-      const issues = await BuildingIssue.find(query).select('issueTitle issueDate').lean();
+      const issues = await BuildingIssue.find(query)
+        .select('issueTitle issueText description issueDate projectId')
+        .lean();
 
       const result = issues
         .map((issue) => ({
           issueId: issue._id,
-          title: Array.isArray(issue.issueTitle) ? issue.issueTitle[0] : issue.issueTitle,
-          daysOpen: Math.floor((today - new Date(issue.issueDate)) / (1000 * 60 * 60 * 24)),
+          projectId: issue.projectId,
+          title: resolveIssueTitle(issue),
+          daysOpen: Math.floor((today - new Date(issue.issueDate)) / MS_PER_DAY),
         }))
         .sort((a, b) => b.daysOpen - a.daysOpen)
-        .slice(0, 5);
+        .slice(0, TOP_ISSUES_LIMIT);
 
       return res.json({ data: result });
     } catch (error) {
-      console.error('Error fetching longest open issues:', error);
+      if (error.statusCode === 400) {
+        return res.status(400).json({ error: error.message });
+      }
+      logger.logException(error, { context: 'getLongestOpenIssues' });
       return res.status(500).json({ message: 'Error fetching longest open issues' });
     }
   };
@@ -489,40 +553,35 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
   /* -------------------- MOST EXPENSIVE ISSUES -------------------- */
   const getMostExpensiveIssues = async (req, res) => {
     try {
-      const { projectIds, startDate, endDate } = req.query;
-      const query = {};
-
-      if (projectIds) {
-        const ids = projectIds
-          .split(',')
-          .map((id) => id.trim())
-          .filter(Boolean);
-        if (ids.length > 0) query.projectId = { $in: ids };
-      }
-
-      if (startDate || endDate) {
-        query.openDate = {};
-        if (startDate) query.openDate.$gte = new Date(startDate);
-        if (endDate) query.openDate.$lte = new Date(endDate);
-      }
-
+      const query = buildIssueFilterQuery(req.query, 'openDate', {});
       const today = new Date();
-      const issues = await injuryIssue.find(query).select('name openDate totalCost').lean();
+      const issues = await injuryIssue
+        .find(query)
+        .select('name openDate totalCost projectId')
+        .lean();
 
       const result = issues
-        .filter((issue) => issue.totalCost != null)
+        .filter((issue) => issue.totalCost !== null && issue.totalCost !== undefined)
         .map((issue) => ({
           issueId: issue._id,
+          projectId: issue.projectId,
           title: issue.name,
+          issueName: issue.name,
+          name: issue.name,
+          openDate: issue.openDate,
           totalCost: issue.totalCost,
-          daysOpen: Math.floor((today - new Date(issue.openDate)) / (1000 * 60 * 60 * 24)),
+          cost: issue.totalCost,
+          daysOpen: Math.floor((today - new Date(issue.openDate)) / MS_PER_DAY),
         }))
         .sort((a, b) => b.totalCost - a.totalCost)
-        .slice(0, 5);
+        .slice(0, TOP_ISSUES_LIMIT);
 
       return res.json({ data: result });
     } catch (error) {
-      console.error('Error fetching most expensive issues:', error);
+      if (error.statusCode === 400) {
+        return res.status(400).json({ error: error.message });
+      }
+      logger.logException(error, { context: 'getMostExpensiveIssues' });
       return res.status(500).json({ message: 'Error fetching most expensive issues' });
     }
   };
@@ -546,3 +605,4 @@ const bmIssueController = function (BuildingIssue, injuryIssue) {
 };
 
 module.exports = bmIssueController;
+module.exports.buildIssueFilterQuery = buildIssueFilterQuery;

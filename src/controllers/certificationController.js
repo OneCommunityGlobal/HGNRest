@@ -57,7 +57,7 @@ const updateAssignment = async (educatorId, body, res) => {
   if (status !== undefined) assignment.status = status;
   if (expiryDate !== undefined) assignment.expiryDate = expiryDate;
   await assignment.save();
-  if (description && description !== cert.description) {
+  if (typeof description === 'string' && description !== cert.description) {
     cert.description = description;
     await cert.save();
   }
