@@ -1362,18 +1362,23 @@ const overviewReportHelper = function () {
     return daysInRange >= 4;
   }
 
+  // Actual Hours Worked brackets. Ids are upper limits; hours are compared after
+  // rounding to 2 decimals, the precision the Leaderboard shows, so the brackets
+  // don't overlap: '10' = 0.01-10, '20' = 10.01-20, '30' = 20.01-30, '30+' = over 30.
+  const WORKED_HOURS_BUCKETS = ['10', '20', '30', '30+'];
+
   /**
-   * Helper function to assign a user's weekly average to a bucket
+   * Assigns a user's weekly average hours to a bracket.
    * @param {number} weeklyAverage - The user's weekly average hours
-   * @returns {string} - The bucket label
+   * @returns {string|null} The bracket id, or null when the user logged no time (0.00 hrs).
    */
   function assignToBucket(weeklyAverage) {
-    if (weeklyAverage <= 10) return '10';
-    if (weeklyAverage <= 20) return '20';
-    if (weeklyAverage <= 30) return '30';
-    if (weeklyAverage <= 40) return '40';
-    if (weeklyAverage <= 50) return '50';
-    return '50+';
+    const hours = Math.round(weeklyAverage * 100) / 100;
+    if (hours <= 0) return null;
+    if (hours <= 10) return '10';
+    if (hours <= 20) return '20';
+    if (hours <= 30) return '30';
+    return '30+';
   }
 
   /**
@@ -1397,8 +1402,10 @@ const overviewReportHelper = function () {
    * - Calculate weekly average only for weeks where user logged time
    * - Week is Sunday to Saturday
    * - Count week only if 4+ days in range (exception: current week always counts)
-   * - Round user's average to upper bucket limit
-   * - Buckets: 10, 20, 30, 40, 50, 50+
+   * - Same time entries as Total Hours Worked and the Leaderboard: every entry type,
+   *   inactive (deleted) entries excluded
+   * - Users who logged 0.00 hours are not counted
+   * - Brackets (2-decimal hours): 0.01-10, 10.01-20, 20.01-30, over 30
    */
   async function getHoursStats(startDate, endDate, comparisonStartDate, comparisonEndDate) {
     // Validate date parameters
@@ -1447,6 +1454,8 @@ const overviewReportHelper = function () {
                   {
                     $lte: ['$$entry.dateOfWork', endDate],
                   },
+                  // Deleted entries don't count, matching getTotalHoursWorked / the Leaderboard.
+                  { $ne: ['$$entry.isActive', false] },
                 ],
               },
             },
@@ -1482,7 +1491,7 @@ const overviewReportHelper = function () {
           if (!weeklyHours[weekKey]) {
             weeklyHours[weekKey] = 0;
           }
-          weeklyHours[weekKey] += (entry.totalSeconds || 0) / 3600; // Convert to hours
+          weeklyHours[weekKey] += Math.max(entry.totalSeconds || 0, 0) / 3600; // Convert to hours
         }
       }
 
@@ -1492,35 +1501,20 @@ const overviewReportHelper = function () {
         const totalHours = weeksWithTime.reduce((sum, week) => sum + weeklyHours[week], 0);
         const weeklyAverage = totalHours / weeksWithTime.length;
 
-        // Assign to bucket
+        // Assign to bucket (null when the user logged 0.00 hours)
         const bucket = assignToBucket(weeklyAverage);
-        userBuckets.push(bucket);
+        if (bucket) userBuckets.push(bucket);
       }
     }
 
     // Count users in each bucket
-    const bucketCounts = {
-      10: 0,
-      20: 0,
-      30: 0,
-      40: 0,
-      50: 0,
-      '50+': 0,
-    };
+    const bucketCounts = Object.fromEntries(WORKED_HOURS_BUCKETS.map((id) => [id, 0]));
 
     for (const bucket of userBuckets) {
-      bucketCounts[bucket]++;
+      bucketCounts[bucket] += 1;
     }
 
-    // Format as expected output
-    const hoursStats = [
-      { _id: '10', count: bucketCounts['10'] },
-      { _id: '20', count: bucketCounts['20'] },
-      { _id: '30', count: bucketCounts['30'] },
-      { _id: '40', count: bucketCounts['40'] },
-      { _id: '50', count: bucketCounts['50'] },
-      { _id: '50+', count: bucketCounts['50+'] },
-    ];
+    const hoursStats = WORKED_HOURS_BUCKETS.map((id) => ({ _id: id, count: bucketCounts[id] }));
 
     return hoursStats;
   }
