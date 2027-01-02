@@ -1626,7 +1626,7 @@ describe('assignBlueSquareForTimeNotMet', () => {
     expect(userProfile.find).toHaveBeenNthCalledWith(
       1,
       { isActive: true },
-      '_id weeklycommittedHours weeklySummaries missedHours startDate role totalTangibleHrs totalIntangibleHrs',
+      '_id weeklycommittedHours weeklySummaries missedHours startDate role totalTangibleHrs totalIntangibleHrs infringements',
     );
 
     // Verify emailSender was called (if any emails were generated or processed)
@@ -1649,7 +1649,7 @@ describe('assignBlueSquareForTimeNotMet', () => {
     expect(userProfile.find).toHaveBeenNthCalledWith(
       1,
       { _id: targetUserId },
-      '_id weeklycommittedHours weeklySummaries missedHours startDate role totalTangibleHrs totalIntangibleHrs',
+      '_id weeklycommittedHours weeklySummaries missedHours startDate role totalTangibleHrs totalIntangibleHrs infringements',
     );
   });
 
